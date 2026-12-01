@@ -116,7 +116,10 @@ def _seccomp_filter(network=False) -> bytes:
 def _lockdown(cfg: dict) -> None:
     import resource
     lim = cfg["limits"]
-    for name, value in (("RLIMIT_CORE", 0), ("RLIMIT_AS", lim["memory_bytes"]), ("RLIMIT_CPU", lim["cpu_seconds"]),
+    # Memory: RLIMIT_DATA bounds the memory a run actually writes (heap, anonymous mappings); address
+    # space is only a loose backstop, since ML runtimes reserve far more of it than they ever use.
+    for name, value in (("RLIMIT_CORE", 0), ("RLIMIT_DATA", lim["memory_bytes"]),
+                        ("RLIMIT_AS", max(3 * lim["memory_bytes"], 16 * 1024 ** 3)), ("RLIMIT_CPU", lim["cpu_seconds"]),
                         ("RLIMIT_FSIZE", lim["file_bytes"]), ("RLIMIT_NOFILE", lim["open_files"]),
                         ("RLIMIT_NPROC", lim["processes"])):
         resource.setrlimit(getattr(resource, name), (value, value))

@@ -939,6 +939,10 @@ def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = Non
         if made and any(v["ok"] and v["block"] == u["block"] and v["tree"] is not None
                         and made in _names(v["tree"], ast.Load) for v in units[t + 1:]):
             continue   # setup: its result feeds a later step of the same example (img -> model.infer_image(img))
+        later = [k for k in range(t + 1, len(units)) if units[k]["ok"] and units[k]["block"] == u["block"]
+                 and units[k]["tree"] is not None and units[k].get("related") and units[k]["value"] is not None]
+        if any(t in _slice(units, k) for k in later):
+            continue   # setup: a later step of the same example depends on it (model.load_state_dict(...))
         if only and u.get("label") != only:
             continue
         try:
