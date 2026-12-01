@@ -502,24 +502,52 @@ def _run_units(snippets, ns: dict, rec: "Recorder", pkg: str) -> List[dict]:
             continue
         unit["tree"] = tree
         rec.current_expect = expect
+        import contextlib
+        import io
+        buf = io.StringIO()
         try:
             expr, target = _value_node(tree)
-            if expr is not None and target is None:
-                unit["value"] = eval(compile(ast.fix_missing_locations(ast.Expression(expr)), "<example>", "eval"), ns)  # noqa: S307
-            else:
-                exec(compile(tree, "<example>", "exec"), ns)  # noqa: S102 - untrusted README code, inside the sandbox
-                unit["value"] = ns.get(target) if target else None
+            with contextlib.redirect_stdout(buf):
+                if expr is not None and target is None:
+                    unit["value"] = eval(compile(ast.fix_missing_locations(ast.Expression(expr)), "<example>", "eval"), ns)  # noqa: S307
+                else:
+                    exec(compile(tree, "<example>", "exec"), ns)  # noqa: S102 - untrusted README code, in the sandbox
+                    unit["value"] = ns.get(target) if target else None
             unit["ok"] = True
+            if unit["value"] is None and buf.getvalue().strip():   # it prints its result (doctests, loops, with)
+                unit["value"], unit["printed"] = _printed(buf.getvalue()), True
             unit["related"] = (_related(_main_call(expr), ns, pkg) if expr is not None else False) or \
-                (unit["value"] is not None and _owner_module(unit["value"]).split(".")[0] == pkg)
+                (unit["value"] is not None and _owner_module(unit["value"]).split(".")[0] == pkg) or \
+                (unit.get("printed", False) and _mentions(tree, ns, pkg))
             call = _main_call(expr) if expr is not None else None
-            unit["label"] = _callee(call.func) if call is not None else (target or "result")
+            unit["label"] = _callee(call.func) if call is not None else (target or _first_call(tree, ns, pkg) or "run")
             unit["callee"] = call
         except BaseException as exc:  # noqa: BLE001
             unit["error"] = f"{type(exc).__name__}: {exc}"[:200]
         finally:
             rec.current_expect = None
     return units
+
+
+def _printed(text: str) -> Any:
+    lines = [l.rstrip() for l in text.strip("\n").splitlines()]
+    return lines[0] if len(lines) == 1 else lines
+
+
+def _mentions(tree, ns: dict, pkg: str) -> bool:
+    """Does this statement use the package (its module, functions, or objects it made)?"""
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name) and n.id in ns:
+            if _owner_module(ns[n.id]).split(".")[0] == pkg:
+                return True
+    return False
+
+
+def _first_call(tree, ns: dict, pkg: str) -> Optional[str]:
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and _pure_chain(n.func) and _related(n, ns, pkg):
+            return _callee(n.func)
+    return None
 
 
 def _names(tree, kind) -> set:
@@ -720,7 +748,8 @@ def _imports_for(program: str, ns: dict) -> str:
         tree = ast.parse(program)
     except SyntaxError:
         return ""
-    free = _names(tree, ast.Load) - _names(tree, ast.Store) - set(dir(builtins)) - {"__cognex_in__", "__cognex_extra__"}
+    free = _names(tree, ast.Load) - _names(tree, ast.Store) - set(dir(builtins)) - {
+        "__cognex_in__", "__cognex_extra__", "__cognex_printed__"}
     out = []
     for name in sorted(free):
         obj = ns.get(name)
@@ -754,6 +783,14 @@ def _use_case(units: List[dict], t: int, ns: dict, pkg: str) -> dict:
     for j in [t] + [k for k in keep if k != t]:   # the documented call names its inputs first
         tree = trees[j]
         tr.in_target = j == t
+        if j == t and units[t].get("printed"):
+            import textwrap
+            body = ast.unparse(ast.fix_missing_locations(tr.visit(tree)))
+            done[j] = ("import contextlib as __cognex_ctx__, io as __cognex_io__\n"
+                       "__cognex_buf__ = __cognex_io__.StringIO()\n"
+                       "with __cognex_ctx__.redirect_stdout(__cognex_buf__):\n" + textwrap.indent(body, "    ") +
+                       "\n__cognex_result__ = __cognex_printed__(__cognex_buf__.getvalue())")
+            continue
         if j == t:
             expr, target = _value_node(tree)
             if target is None and expr is not None:
@@ -816,7 +853,8 @@ def run_workflow(spec: dict, inputs: dict) -> Any:
     ns = {"__name__": "__cognex_workflow__"}
     module = importlib.import_module(spec["module"].split(".")[0])
     ns.update({k: getattr(module, k) for k in dir(module) if not k.startswith("_")})
-    ns.update({spec["module"].split(".")[0]: module, "__cognex_in__": values, "__cognex_extra__": extra})
+    ns.update({spec["module"].split(".")[0]: module, "__cognex_in__": values, "__cognex_extra__": extra,
+               "__cognex_printed__": _printed})
     exec(compile(spec["program"], "<workflow>", "exec"), ns)  # noqa: S102 - the documented use case, in the sandbox
     return ns.get("__cognex_result__")
 
@@ -841,6 +879,10 @@ def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = Non
         if len(json.dumps(want)) > 200_000:
             continue
         expected, has_expected = _parse_expect(u["expect"])
+        if u.get("printed") and u["expect"]:
+            has_expected = True
+            expected = want if " ".join(u["expect"].split()) == " ".join(
+                "\n".join(want if isinstance(want, list) else [want]).split()) else u["expect"]
         if has_expected and not _close(want, expected):
             tried.append(f"{u['label']}(): returned {json.dumps(want)[:80]}, the documentation says {u['expect'][:80]}")
             continue
@@ -1053,9 +1095,10 @@ def _statements(block: str) -> List[Tuple[str, Optional[str]]]:
             return []
     out: List[Tuple[str, Optional[str]]] = []
     pending: List[str] = []
-    for line in block.splitlines():
+    lines = block.splitlines()
+    for k, line in enumerate(lines):
         m = re.match(r"^\s*(?:>>|#\s*=>|#\s*->|# Output:|# returns)\s*(.+)$", line)
-        if m and out:
+        if m and out and not pending:
             src, _ = out[-1]
             out[-1] = (src, m.group(1).split("#")[0].strip())
             continue
@@ -1065,6 +1108,9 @@ def _statements(block: str) -> List[Tuple[str, Optional[str]]]:
             ast.parse(src)
         except SyntaxError:
             continue
+        nxt = next((l for l in lines[k + 1:] if l.strip() and not l.lstrip().startswith("#")), None)
+        if nxt is not None and (nxt[:1] in (" ", "\t") or re.match(r"(else|elif|except|finally)\b", nxt)):
+            continue   # the indented body (or else/except part) of this statement continues
         if src.strip():
             out.append((src, None))
         pending = []

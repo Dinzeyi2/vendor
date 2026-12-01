@@ -915,3 +915,23 @@ def test_a_doctest_that_relies_on_an_earlier_import_runs_in_a_fresh_process():
     imp = ready(c, "fuzzdoc")                       # README.rst: the import and the call in separate blocks
     assert imp["status"] == "ready" and imp["operation"] == "fuzzdoc.ratio", imp.get("failure")
     assert call(key, imp["operation"], {"a": "abcd", "b": "abcx"})["output"] == {"result": 75}
+
+
+def test_a_with_and_for_block_that_prints_is_a_use_case_with_a_file_input():
+    import base64
+    c = new_customer()
+    key = key_for(c, credits=1)
+    imp = ready(c, "tracks")
+    assert imp["status"] == "ready" and imp["operation"] == "tracks.open", imp.get("failure")
+    assert imp["input_schema"]["required"] == ["file"]
+    mine = base64.b64encode(b"1.5,2.5\n").decode()
+    out = call(key, imp["operation"], {"file": {"base64": mine, "filename": "mine.trk"}})["output"]
+    assert out == {"result": "Point at (1.5,2.5)"}
+
+
+def test_a_doctest_whose_result_is_printed_output_is_checked_and_replayed():
+    c = new_customer()
+    key = key_for(c, credits=1)
+    imp = ready(c, "simclock")                      # env.run(until=2) returns nothing; the doctest shows its output
+    assert imp["status"] == "ready" and imp["operation"] == "simclock.run", imp.get("failure")
+    assert call(key, imp["operation"], {"until": 3})["output"] == {"result": ["tick 0", "tick 1", "tick 2"]}
