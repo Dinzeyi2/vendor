@@ -1539,6 +1539,11 @@ def discover(payload: dict) -> dict:
     # Ready only for a documented use case (an example that runs and returns its documented result through
     # the production path) or an operation the user explicitly chose. Otherwise: ask.
     found, tried_docs = _documented(units, ns, pkg, only=entry.split(".")[-1] if entry else None)
+    if not tried_docs:   # nothing got as far as a replay: say what the examples themselves raised
+        for u in units:
+            if u.get("error") and u["tree"] is not None and (_mentions(u["tree"], ns, pkg) or pkg in ast.unparse(u["tree"])):
+                first = ast.unparse(u["tree"]).splitlines()[0][:100]
+                tried_docs.append(f"documented example {u['i'] + 1} `{first}` raised {u['error'][:200]}")
     if found is not None:
         found["candidates"] = ranked
         return found
@@ -1546,7 +1551,9 @@ def discover(payload: dict) -> dict:
         usable = [c["name"] for c in scored if c["params"] is not None and not UTILITY.match(c["attr"])]
         names = usable[:12] or [c["name"] for c in scored[:12]]
         why = ("None of the documented examples ran and returned a result Cognex could check"
-               + (" (" + "; ".join(tried_docs[:3]) + ")" if tried_docs else
+               + (" (" + "; ".join(tried_docs[-3:] if not any("replaying" in t or "documentation says" in t
+                                                               for t in tried_docs) else tried_docs[:3]) + ")"
+                  if tried_docs else
                   " (no runnable example that calls the package was found in the README or docstrings)"))
         return {"ok": False, "code": "choose_operation", "candidates": names, "tried": tried_docs[:10],
                 "reason": (why + ", so Cognex can't tell which operation is intended. Choose one with entry_point: "
