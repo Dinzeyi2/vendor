@@ -712,6 +712,37 @@ def _extra_params(unit: dict, ns: dict, taken: set) -> List[dict]:
     return out[:MAX_PARAMS]
 
 
+def _imports_for(program: str, ns: dict) -> str:
+    """Imports for every name the replayed example uses but doesn't define (doctests rely on names
+    already in scope; a fresh call process has none of them): from where each lived at discovery."""
+    import builtins
+    try:
+        tree = ast.parse(program)
+    except SyntaxError:
+        return ""
+    free = _names(tree, ast.Load) - _names(tree, ast.Store) - set(dir(builtins)) - {"__cognex_in__", "__cognex_extra__"}
+    out = []
+    for name in sorted(free):
+        obj = ns.get(name)
+        if obj is None:
+            continue
+        try:
+            obj = inspect.unwrap(obj)
+        except (ValueError, TypeError):
+            pass
+        if inspect.ismodule(obj):
+            out.append(f"import {obj.__name__} as {name}" if obj.__name__ != name else f"import {name}")
+            continue
+        mod, qual = getattr(obj, "__module__", None), getattr(obj, "__qualname__", None)
+        if isinstance(mod, str) and isinstance(qual, str) and "." not in qual and "<" not in qual:
+            try:
+                if inspect.unwrap(getattr(importlib.import_module(mod), qual)) is obj:
+                    out.append(f"from {mod} import {qual}" + (f" as {name}" if qual != name else ""))
+            except (ImportError, AttributeError, ValueError, TypeError):
+                pass
+    return "\n".join(out)
+
+
 def _use_case(units: List[dict], t: int, ns: dict, pkg: str) -> dict:
     """The workflow (spec) that replays use case `t` with its literal values as inputs."""
     import copy
@@ -740,6 +771,9 @@ def _use_case(units: List[dict], t: int, ns: dict, pkg: str) -> dict:
         else:
             done[j] = ast.unparse(ast.fix_missing_locations(tr.visit(tree)))
     lines = [done[j] for j in keep]
+    preamble = _imports_for("\n".join(lines), ns)
+    if preamble:
+        lines.insert(0, preamble)
     params = list(extras)
     for name, p in tr.params.items():
         v = p["value"]

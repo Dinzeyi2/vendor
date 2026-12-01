@@ -907,3 +907,11 @@ def test_missing_modules_are_read_from_service_errors():
         ("python_multipart", "python-multipart")
     assert _missing_from_log("ModuleNotFoundError: No module named 'easydict'") == ("easydict", None)
     assert _missing_from_log("all good") is None
+
+
+def test_a_doctest_that_relies_on_an_earlier_import_runs_in_a_fresh_process():
+    c = new_customer()
+    key = key_for(c, credits=1)
+    imp = ready(c, "fuzzdoc")                       # README.rst: the import and the call in separate blocks
+    assert imp["status"] == "ready" and imp["operation"] == "fuzzdoc.ratio", imp.get("failure")
+    assert call(key, imp["operation"], {"a": "abcd", "b": "abcx"})["output"] == {"result": 75}
