@@ -539,6 +539,17 @@ def _value_node(tree):
     return None, None
 
 
+def _progress(text: str) -> None:
+    """What the run is doing now, in <scratch>/.progress: a run the kernel kills still says where."""
+    scratch = os.environ.get("COGNEX_SCRATCH")
+    if scratch:
+        try:
+            with open(os.path.join(scratch, ".progress"), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        except OSError:
+            pass
+
+
 def _run_units(snippets, ns: dict, rec: "Recorder", pkg: str) -> List[dict]:
     """Run the documented examples in order (shared namespace, like a reader would), recording each
     statement: did it run, what it returned, does it call the package."""
@@ -551,6 +562,7 @@ def _run_units(snippets, ns: dict, rec: "Recorder", pkg: str) -> List[dict]:
         except (SyntaxError, ValueError, RecursionError):
             continue
         unit["tree"] = tree
+        _progress(f"running documented example {i + 1}: {src.strip().splitlines()[0][:150]}")
         rec.current_expect = expect
         import contextlib
         import io
@@ -964,6 +976,7 @@ def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = Non
         spec = _use_case(units, t, ns, pkg)
         if len(spec["program"]) > MAX_PROGRAM:
             continue
+        _progress(f"replaying documented example {t + 1} ({u.get('label')}) to check its result")
         sample = {p["name"]: p["default"] for p in spec["params"]
                   if not p.get("extra") and (p["required"] or not p.get("file"))}
         if len(json.dumps(sample)) > 250_000:
@@ -1490,6 +1503,9 @@ def _attempt(chosen: dict) -> dict:
 
 def discover(payload: dict) -> dict:
     pkg, repo_name = payload["module"], payload.get("repo_name", "")
+    if payload.get("scratch"):
+        os.environ["COGNEX_SCRATCH"] = payload["scratch"]
+    _progress(f"importing {pkg}")
     try:
         module = importlib.import_module(pkg)
     except ModuleNotFoundError as exc:

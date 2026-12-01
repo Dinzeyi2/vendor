@@ -145,6 +145,38 @@ def _lockdown(cfg: dict) -> None:
         raise OSError(ctypes.get_errno(), "PR_SET_SECCOMP")
 
 
+def _watch_memory(scratch) -> None:
+    """Keep the peak memory in <scratch>/.mem, so a run the kernel kills still says how much it used."""
+    import threading
+    import time
+    if not scratch or not os.path.isdir("/proc/self"):
+        return
+
+    def loop():
+        path = os.path.join(scratch, ".mem")
+        while True:
+            try:
+                with open("/proc/self/status") as fh:
+                    st = dict(l.split(":", 1) for l in fh if ":" in l)
+                peak = int(st.get("VmHWM", "0 kB").split()[0]) // 1024
+                kids = 0
+                for pid in os.listdir("/proc"):   # child processes the code started (same uid)
+                    if pid.isdigit() and int(pid) != os.getpid():
+                        try:
+                            with open(f"/proc/{pid}/status") as fh:
+                                kst = dict(l.split(":", 1) for l in fh if ":" in l)
+                            if kst.get("PPid", "").strip() == str(os.getpid()):
+                                kids += int(kst.get("VmRSS", "0 kB").split()[0]) // 1024
+                        except (OSError, ValueError):
+                            pass
+                with open(path, "w") as fh:
+                    fh.write(f"{peak} {kids}")
+            except (OSError, ValueError):
+                return
+            time.sleep(0.25)
+    threading.Thread(target=loop, daemon=True).start()
+
+
 def main() -> None:
     cfg = json.loads(sys.stdin.buffer.read())
     out = os.fdopen(os.dup(1), "w", encoding="utf-8")
@@ -179,6 +211,7 @@ def main() -> None:
         sys.path.insert(0, p)
     sys.dont_write_bytecode = True
     payload = cfg["payload"]
+    _watch_memory(payload.get("scratch"))
     if cfg["mode"] in ("discover", "call", "chain"):   # Python code: weight caches + the repo folder
         for k, v in (payload.get("run_env") or {}).items():
             os.environ[str(k)] = str(v)

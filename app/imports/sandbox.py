@@ -130,6 +130,7 @@ def run(sandbox_mode: str, payload: Dict[str, Any], *, paths: List[str], timeout
         if not isinstance(result, dict):
             tail = err_path.read_bytes()[-600:].decode("utf-8", "replace") if err_path.exists() else ""
             why = _crash_reason(proc.returncode, tail, memory_mb or prof["memory_mb"], int(cpu_seconds or timeout + 5))
+            why += _crash_context(Path(scratch))
             return {"ok": False, "error_type": "worker_crashed", "code": "sandbox_crashed",
                     "error": why, "reason": why, "stderr_tail": tail}
         return result
@@ -137,6 +138,43 @@ def run(sandbox_mode: str, payload: Dict[str, Any], *, paths: List[str], timeout
         if owns and writable:
             _own([Path(p) for p in writable], 0)
         shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _server_memory() -> str:
+    """The container's memory limit and use (cgroup v2, else v1), else the machine's."""
+    for limit, used in (("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current"),
+                        ("/sys/fs/cgroup/memory/memory.limit_in_bytes", "/sys/fs/cgroup/memory/memory.usage_in_bytes")):
+        try:
+            lim = Path(limit).read_text().strip()
+            cur = int(Path(used).read_text().strip()) // (1024 * 1024)
+            lim_mb = "no limit" if lim == "max" or int(lim) > 1 << 50 else f"{int(lim) // (1024 * 1024)} MB"
+            return f"the server's memory: {cur} MB in use of {lim_mb}"
+        except (OSError, ValueError):
+            continue
+    try:
+        info = dict(l.split(":", 1) for l in Path("/proc/meminfo").read_text().splitlines() if ":" in l)
+        total, avail = (int(info[k].split()[0]) // 1024 for k in ("MemTotal", "MemAvailable"))
+        return f"the server's memory: {avail} MB available of {total} MB"
+    except (OSError, KeyError, ValueError):
+        return ""
+
+
+def _crash_context(scratch: Path) -> str:
+    """Peak memory and the step that was running, from the files the run kept up to date."""
+    parts = []
+    try:
+        peak, kids = (int(x) for x in (scratch / ".mem").read_text().split())
+        parts.append(f"peak memory {peak} MB" + (f" (+{kids} MB in processes it started)" if kids else ""))
+    except (OSError, ValueError):
+        pass
+    try:
+        parts.append("while " + (scratch / ".progress").read_text(encoding="utf-8")[:200])
+    except OSError:
+        pass
+    server = _server_memory()
+    if server:
+        parts.append(server)
+    return ("; " + "; ".join(parts)) if parts else ""
 
 
 def _crash_reason(code: Optional[int], tail: str, memory_mb: int, cpu_seconds: int) -> str:
