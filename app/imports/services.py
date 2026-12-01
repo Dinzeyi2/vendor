@@ -10,8 +10,8 @@ Shared by every service repo, no per-repo code:
             from its route declarations (@app.get("/x"), app.post('/y', ...))
   sample    OpenAPI examples, else values generated from the schema, else a parameterless GET
   call      start, send one HTTP request from outside the sandbox, return {status, body}, stop
-Several plausible endpoints -> the first one (a POST with a body first). The entry-point picker saves
-another ("POST /predict") as the repo configuration's entry_point.
+Several plausible endpoints -> choose_operation with the candidates; the choice ("POST /predict") is
+saved as the repo configuration's entry_point.
 """
 from __future__ import annotations
 
@@ -272,10 +272,12 @@ def choose(endpoints: List[Dict[str, Any]], entry: Optional[str]) -> Dict[str, A
         raise NeedsConfig("The service exposes no endpoint besides health, docs or static files.",
                           [{"field": "entry_point", "why": "the endpoint to expose, as 'METHOD /path'"}],
                           {"entry_point": "POST /path"}, candidates=[_label(e) for e in endpoints[:15]])
-    posts = [e for e in useful if e["method"] in ("POST", "PUT") and (e.get("body_schema") is not None)]
-    if len(posts) == 1:
-        return posts[0]
-    return (posts or useful)[0]   # several endpoints: the first (others listed as alternatives; the picker switches)
+    raise NeedsConfig("The service has several endpoints that could be the operation: "
+                      + ", ".join(_label(e) for e in useful[:10]) + ". Choose one (entry_point); the choice is saved "
+                      "as the repo's configuration.", [{"field": "entry_point", "why": "the endpoint to expose, as "
+                                                                                       "'METHOD /path'"}],
+                      {"entry_point": _label(useful[0])}, code="choose_operation",
+                      candidates=[_label(e) for e in useful[:15]])
 
 
 def input_schema(ep: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:

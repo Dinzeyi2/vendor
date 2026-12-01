@@ -58,9 +58,22 @@ def to_json(value: Any, depth: int = 0) -> Any:
     if isinstance(value, complex):
         return {"real": value.real, "imag": value.imag}
     mod = type(value).__module__
+    if mod.startswith("torch") and hasattr(value, "detach"):
+        value, mod = value.detach().cpu().numpy(), "numpy"
     if mod.startswith("numpy"):
+        if getattr(value, "ndim", 0) >= 2:
+            img = _image_json(value)
+            if img is not None:
+                return img
         if hasattr(value, "tolist"):
             return to_json(value.tolist(), depth + 1)
+    if mod.startswith("PIL") and hasattr(value, "save") and hasattr(value, "size"):
+        import base64
+        import io
+        buf = io.BytesIO()
+        value.save(buf, format="PNG")
+        return {"image_png_base64": base64.b64encode(buf.getvalue()).decode(), "size": list(value.size),
+                "mode": getattr(value, "mode", None)}
     if isinstance(value, dict):
         return {str(to_json(k, depth + 1)): to_json(v, depth + 1) for k, v in value.items()}
     if hasattr(value, "_asdict"):
@@ -198,6 +211,8 @@ def schema_for_value(v: Any) -> Tuple[Optional[dict], Optional[str]]:
 def convert_in(value: Any, conv: Optional[str]) -> Any:
     if conv is None or value is None:
         return value
+    if conv in ("file", "pil") or conv.startswith(("fileobj:", "image:")):
+        return _file_input(value, conv)
     if conv == "tuple":
         if not isinstance(value, list):
             raise InputError("expected a list")
@@ -219,6 +234,611 @@ def convert_in(value: Any, conv: Optional[str]) -> Any:
         except (ValueError, KeyError):
             raise InputError(f"must be one of {[m.value if kind == 'enum' else m.name for m in cls]}") from None
     return value
+
+
+# -- files and images ----------------------------------------------------------------------------------------
+FILE_SCHEMA = {"description": "A file: {\"base64\": \"...\", \"filename\": \"name.ext\"}, or an https:// URL",
+               "anyOf": [{"type": "object", "properties": {"base64": {"type": "string"},
+                                                           "filename": {"type": "string"}}, "required": ["base64"]},
+                         {"type": "string"}]}
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp", ".gif"}
+IMAGE_READERS = {"imread", "read_image", "load_image", "load_img", "decode_image", "imopen"}
+
+
+def _png(width: int, height: int, channels: int, rows) -> bytes:
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    color = {1: 0, 3: 2, 4: 6}[channels]
+    raw = b"".join(b"\x00" + bytes(r) for r in rows)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, color, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+
+
+def _sample_png(size: int = 256) -> bytes:
+    """A test photo stand-in: a colour gradient with a bright disc (edges and depth-like structure)."""
+    rows = []
+    c = size // 2
+    for y in range(size):
+        row = bytearray()
+        for x in range(size):
+            inside = (x - c) ** 2 + (y - c) ** 2 < (size // 4) ** 2
+            row += bytes((255, 220, 90) if inside else ((x * 255) // (size - 1), (y * 255) // (size - 1), 128))
+        rows.append(row)
+    return _png(size, size, 3, rows)
+
+
+def _scratch_dir() -> str:
+    import tempfile
+    return tempfile.mkdtemp(prefix="in-", dir=os.environ.get("TMPDIR") or None)
+
+
+def _materialize(value: Any) -> str:
+    """A file input -> a local path: {"base64", "filename"}, a data: URL, or a file the repository ships
+    (a relative path inside the repository folder)."""
+    import base64
+    if isinstance(value, dict) and isinstance(value.get("base64"), str):
+        try:
+            data = base64.b64decode(value["base64"], validate=False)
+        except ValueError:
+            raise InputError("the file's base64 couldn't be decoded") from None
+        name = re.sub(r"[^\w.-]", "_", os.path.basename(str(value.get("filename") or "input.bin")))[:100] or "input.bin"
+    elif isinstance(value, str) and value.startswith("data:") and ";base64," in value:
+        mime = value[5:value.index(";")]
+        data = base64.b64decode(value.split(",", 1)[1])
+        name = "input" + {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif",
+                          "image/tiff": ".tif", "text/plain": ".txt", "application/json": ".json"}.get(mime, ".bin")
+    elif isinstance(value, str) and value and not os.path.isabs(value) and ".." not in value.replace("\\", "/").split("/") \
+            and os.path.isfile(value):
+        return value     # a file shipped with the repository
+    elif isinstance(value, str) and value.startswith(("http://", "https://")):
+        raise InputError("the file at that URL couldn't be downloaded")
+    else:
+        raise InputError("expected a file: {\"base64\": \"...\", \"filename\": \"name.ext\"} or an https:// URL")
+    path = os.path.join(_scratch_dir(), name)
+    with open(path, "wb") as fh:
+        fh.write(data)
+    return path
+
+
+def _read_image(path: str, order: str):
+    try:
+        import cv2
+        img = cv2.imread(path, cv2.IMREAD_COLOR)
+        if img is not None:
+            return img if order == "bgr" else img[:, :, ::-1].copy()
+    except ImportError:
+        pass
+    try:
+        import numpy
+        from PIL import Image
+        arr = numpy.asarray(Image.open(path).convert("RGB"))
+        return arr[:, :, ::-1].copy() if order == "bgr" else arr
+    except Exception as exc:  # noqa: BLE001
+        raise InputError(f"the image couldn't be decoded: {type(exc).__name__}") from None
+
+
+def _file_input(value: Any, conv: str) -> Any:
+    if conv == "file":
+        return _materialize(value)
+    if conv.startswith("fileobj:"):
+        return open(_materialize(value), conv.split(":", 1)[1], **({} if "b" in conv else {"encoding": "utf-8",  # noqa: SIM115
+                                                                                          "errors": "replace"}))
+    if conv.startswith("image:"):
+        return _read_image(_materialize(value), conv.split(":", 1)[1])
+    if conv == "pil":
+        from PIL import Image
+        return Image.open(_materialize(value))
+    raise InputError(f"unknown file converter {conv}")
+
+
+def _image_json(a) -> Optional[dict]:
+    """A picture-shaped array (H x W, or H x W x 1/3/4) -> a PNG (scaled to 0-255) plus its real shape and range."""
+    import base64
+    try:
+        import numpy as np
+    except ImportError:
+        return None
+    if a.dtype.kind not in "biuf" or a.size <= 4096:
+        return None
+    if not ((a.ndim == 2 and min(a.shape) >= 16) or (a.ndim == 3 and a.shape[2] in (1, 3, 4) and min(a.shape[:2]) >= 16)):
+        return None
+    f = a.astype("float64")
+    finite = np.isfinite(f)
+    lo, hi = (float(f[finite].min()), float(f[finite].max())) if finite.any() else (0.0, 0.0)
+    u8 = a if a.dtype == np.uint8 else ((np.nan_to_num(f, nan=lo, posinf=hi, neginf=lo) - lo) / ((hi - lo) or 1.0)
+                                         * 255).clip(0, 255).astype(np.uint8)
+    if u8.ndim == 3 and u8.shape[2] == 1:
+        u8 = u8[:, :, 0]
+    u8 = np.ascontiguousarray(u8)
+    png = _png(u8.shape[1], u8.shape[0], 1 if u8.ndim == 2 else u8.shape[2], (u8[y].tobytes() for y in range(u8.shape[0])))
+    return {"image_png_base64": base64.b64encode(png).decode(), "shape": list(a.shape), "dtype": str(a.dtype),
+            "min": lo, "max": hi}
+
+
+# -- documented use cases (README replay) -----------------------------------------------------------------------
+READERS = {"imread", "open", "load", "read", "read_image", "load_image", "read_csv", "read_file", "parse", "read_table",
+           "read_excel", "read_json", "loadtxt", "genfromtxt", "load_img", "decode_image", "imopen", "read_text",
+           "read_bytes", "from_file", "read_parquet", "load_audio", "read_audio", "read_gpx", "parse_file"}
+FILE_EXT = re.compile(r"(?i)\.(png|jpe?g|bmp|tiff?|webp|gif|gpx|kml|geojson|json|csv|tsv|txt|xml|shp|nc|h5|wav|mp3|"
+                      r"flac|pdf|las|laz|ply|obj|stl|npy|npz|parquet|xlsx?|svg|mp4|fasta|fa|fastq|pdb)$")
+WRAPPERS = {"list", "tuple", "dict", "set", "sorted", "str", "repr", "len", "round", "float", "int", "sum", "min", "max",
+            "print", "next", "iter", "abs", "bool", "frozenset", "reversed", "enumerate", "display", "pprint"}
+SAMPLE_DIRS = ("assets", "asset", "examples", "example", "demo", "demos", "samples", "sample", "data", "test_files",
+               "testdata", "test_data", "tests", "test", "images", "imgs", "fixtures", "docs")
+MAX_PARAMS, MAX_PROGRAM = 30, 100_000
+_REPO_FILES: Optional[List[str]] = None
+
+
+def _repo_files() -> List[str]:
+    global _REPO_FILES
+    if _REPO_FILES is None:
+        found = []
+        for dirpath, dirnames, filenames in os.walk("."):
+            dirnames[:] = [d for d in dirnames if not d.startswith(".") and d not in ("node_modules", "site", "__pycache__")]
+            for f in filenames:
+                found.append(os.path.join(dirpath, f)[2:])
+                if len(found) >= 20000:
+                    break
+        _REPO_FILES = found
+    return _REPO_FILES
+
+
+def _sample_file(path: str, reader: str) -> Optional[str]:
+    """A stand-in for a file a README example opens that doesn't exist ('your/image/path', 'test.gpx'):
+    a file of the same kind the repository ships, else (for images) a generated test picture."""
+    if not path or len(path) > 300 or path.startswith(("http://", "https://")) or os.path.exists(path):
+        return None
+    ext = os.path.splitext(path)[1].lower()
+    imagey = ext in IMAGE_EXT or reader in IMAGE_READERS or bool(re.search(r"(?i)image|img|photo|picture", path))
+    if not ext and not imagey:
+        return None
+    wanted = {ext} if ext else IMAGE_EXT
+
+    def rank(f: str):
+        parts = [p.lower() for p in f.replace("\\", "/").split("/")[:-1]]
+        return (not any(p in SAMPLE_DIRS for p in parts), len(parts), f)
+    hits = sorted((f for f in _repo_files() if os.path.splitext(f)[1].lower() in wanted), key=rank)
+    for f in hits:
+        try:
+            if 0 < os.path.getsize(f) <= 20 * 1024 * 1024:
+                return f
+        except OSError:
+            continue
+    if imagey:
+        target = os.path.join(_scratch_dir(), "example" + (ext if ext in (".png",) else ".png"))
+        with open(target, "wb") as fh:
+            fh.write(_sample_png())
+        return target
+    return None
+
+
+def _callee(func) -> str:
+    return func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
+
+
+class _Placeholders(ast.NodeTransformer):
+    def visit_Call(self, node):
+        self.generic_visit(node)
+        name = _callee(node.func)
+        if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+            v = node.args[0].value
+            if name in READERS or FILE_EXT.search(v):
+                new = _sample_file(v, name)
+                if new:
+                    node.args[0] = ast.copy_location(ast.Constant(new), node.args[0])
+        return node
+
+
+def _pure_chain(node) -> bool:
+    while isinstance(node, ast.Attribute):
+        node = node.value
+    return isinstance(node, ast.Name)
+
+
+def _owner_module(obj) -> str:
+    try:
+        obj = inspect.unwrap(obj)
+    except (ValueError, TypeError):
+        pass
+    if inspect.ismodule(obj):
+        return obj.__name__
+    self_ = getattr(obj, "__self__", None)
+    if self_ is not None and not inspect.ismodule(self_):
+        return getattr(type(self_) if not inspect.isclass(self_) else self_, "__module__", "") or ""
+    return getattr(obj, "__module__", None) or getattr(type(obj), "__module__", "") or ""
+
+
+def _main_call(expr):
+    """The call that does the work: f(...), or the one inside list(...) / print(...) / round(...)."""
+    node = expr
+    while isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in WRAPPERS and node.args:
+        node = node.args[0]
+    return node if isinstance(node, ast.Call) else None
+
+
+def _related(call, ns: dict, pkg: str) -> bool:
+    if call is None:
+        return False
+    for sub in ast.walk(call.func):
+        if isinstance(sub, (ast.Name, ast.Attribute)) and _pure_chain(sub):
+            try:
+                obj = eval(compile(ast.Expression(sub), "<chain>", "eval"), ns)  # noqa: S307 - names only, no calls
+            except BaseException:  # noqa: BLE001
+                continue
+            if _owner_module(obj).split(".")[0] == pkg:
+                return True
+    return False
+
+
+def _value_node(tree):
+    """(expression whose value is the result, assigned name or None) for a one-statement unit."""
+    if len(tree.body) != 1:
+        return None, None
+    st = tree.body[0]
+    if isinstance(st, ast.Expr):
+        v = st.value
+        if isinstance(v, ast.Call) and isinstance(v.func, ast.Name) and v.func.id in ("print", "display", "pprint") \
+                and v.args and not v.keywords:
+            return (v.args[0] if len(v.args) == 1 else ast.Tuple(elts=list(v.args), ctx=ast.Load())), None
+        return v, None
+    if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name):
+        return st.value, st.targets[0].id
+    return None, None
+
+
+def _run_units(snippets, ns: dict, rec: "Recorder", pkg: str) -> List[dict]:
+    """Run the documented examples in order (shared namespace, like a reader would), recording each
+    statement: did it run, what it returned, does it call the package."""
+    units = []
+    for i, (src, expect, block) in enumerate(snippets[:200]):
+        unit = {"i": i, "block": block, "expect": expect, "ok": False, "value": None, "tree": None, "related": False}
+        units.append(unit)
+        try:
+            tree = ast.fix_missing_locations(_Placeholders().visit(ast.parse(src)))
+        except (SyntaxError, ValueError, RecursionError):
+            continue
+        unit["tree"] = tree
+        rec.current_expect = expect
+        try:
+            expr, target = _value_node(tree)
+            if expr is not None and target is None:
+                unit["value"] = eval(compile(ast.fix_missing_locations(ast.Expression(expr)), "<example>", "eval"), ns)  # noqa: S307
+            else:
+                exec(compile(tree, "<example>", "exec"), ns)  # noqa: S102 - untrusted README code, inside the sandbox
+                unit["value"] = ns.get(target) if target else None
+            unit["ok"] = True
+            unit["related"] = (_related(_main_call(expr), ns, pkg) if expr is not None else False) or \
+                (unit["value"] is not None and _owner_module(unit["value"]).split(".")[0] == pkg)
+            call = _main_call(expr) if expr is not None else None
+            unit["label"] = _callee(call.func) if call is not None else (target or "result")
+            unit["callee"] = call
+        except BaseException as exc:  # noqa: BLE001
+            unit["error"] = f"{type(exc).__name__}: {exc}"[:200]
+        finally:
+            rec.current_expect = None
+    return units
+
+
+def _names(tree, kind) -> set:
+    out = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name) and isinstance(n.ctx, kind):
+            out.add(n.id)
+        elif kind is ast.Store and isinstance(n, (ast.Import, ast.ImportFrom)):
+            out |= {(a.asname or a.name).split(".")[0] for a in n.names}
+        elif kind is ast.Store and isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            out.add(n.name)
+    return out
+
+
+def _mutated(tree) -> set:
+    """Objects a statement changes in place: `idx.insert(...)`, `model.load_state_dict(...)`."""
+    out = set()
+    for st in tree.body:
+        if isinstance(st, ast.Expr) and isinstance(st.value, ast.Call) and isinstance(st.value.func, ast.Attribute):
+            base = st.value.func
+            while isinstance(base, ast.Attribute):
+                base = base.value
+            if isinstance(base, ast.Name):
+                out.add(base.id)
+    return out
+
+
+def _slice(units: List[dict], t: int) -> List[int]:
+    """The statements the use case at `t` depends on (its inputs, the objects it uses and what set them up)."""
+    needed = _names(units[t]["tree"], ast.Load)
+    keep = [t]
+    for j in range(t - 1, -1, -1):
+        u = units[j]
+        if not u["ok"] or u["tree"] is None:
+            continue
+        if _names(u["tree"], ast.Store) & needed or _mutated(u["tree"]) & needed:
+            keep.append(j)
+            needed |= _names(u["tree"], ast.Load)
+    return sorted(keep)
+
+
+def _literal(node) -> Tuple[bool, Any]:
+    if isinstance(node, (ast.Constant, ast.Tuple, ast.List, ast.Dict, ast.UnaryOp)):
+        try:
+            v = ast.literal_eval(node)
+        except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+            return False, None
+        try:
+            if v is None or isinstance(v, (bytes, complex, set, frozenset)):
+                return False, None
+            json.dumps(v)
+            return True, v
+        except (TypeError, ValueError):
+            return False, None
+    return False, None
+
+
+class _Params(ast.NodeTransformer):
+    """Turn the use case's literal values into named inputs (with the README's values as defaults)."""
+
+    def __init__(self, ns: dict, pkg: str, rename: Optional[Dict[str, str]] = None):
+        self.ns, self.pkg, self.params, self.rename = ns, pkg, {}, rename or {}
+        self.in_target = False   # literals of the documented call itself are its required inputs
+
+    def _name(self, base: str) -> str:
+        base = re.sub(r"\W", "_", base).strip("_") or "value"
+        if not base[0].isalpha():
+            base = "v_" + base
+        name, n = base[:60], 2
+        while name in self.params:
+            name, n = f"{base[:56]}_{n}", n + 1
+        return name
+
+    def _sub(self, name: str, node) -> ast.AST:
+        return ast.copy_location(ast.Subscript(value=ast.Name("__cognex_in__", ast.Load()), slice=ast.Constant(name),
+                                               ctx=ast.Load()), node)
+
+    def _add(self, base: str, value: Any, node, file: bool = False, imagey: bool = False):
+        if len(self.params) >= MAX_PARAMS:
+            return node
+        name = self._name(base)
+        self.params[name] = {"value": value, "file": file, "image": imagey,
+                             "required": self.in_target or file or base in self.rename.values()}
+        return self._sub(name, node)
+
+    def visit_Assign(self, node):
+        if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and not node.targets[0].id.startswith("_"):
+            ok, v = _literal(node.value)
+            if ok:
+                tid = node.targets[0].id
+                node.value = self._add(self.rename.get(tid, tid), v, node.value)
+                return node
+        if len(node.targets) == 1 and isinstance(node.targets[0], ast.Tuple) and isinstance(node.value, ast.Tuple) \
+                and len(node.targets[0].elts) == len(node.value.elts) and all(isinstance(e, ast.Name) for e in node.targets[0].elts):
+            elts = []
+            for tgt, val in zip(node.targets[0].elts, node.value.elts):
+                ok, v = _literal(val)
+                elts.append(self._add(self.rename.get(tgt.id, tgt.id), v, val) if ok else val)
+            node.value.elts = elts
+            return node
+        self.generic_visit(node)
+        return node
+
+    def visit_Call(self, node):
+        self.generic_visit(node)
+        name = _callee(node.func)
+        target = None
+        if _pure_chain(node.func):
+            try:
+                target = eval(compile(ast.Expression(node.func), "<chain>", "eval"), self.ns)  # noqa: S307
+            except BaseException:  # noqa: BLE001
+                target = None
+        ours = target is not None and _owner_module(target).split(".")[0] == self.pkg
+        if not ours and name not in READERS:
+            return node
+        labels = {}
+        if target is not None:
+            try:
+                bound = inspect.signature(target).bind_partial(*range(len(node.args)))
+                labels = {v: k for k, v in bound.arguments.items() if isinstance(v, int)}
+            except (TypeError, ValueError):
+                labels = {}
+        for i, a in enumerate(list(node.args)):
+            ok, v = _literal(a)
+            if not ok:
+                continue
+            file = name in READERS and isinstance(v, str) and (os.path.exists(v) or bool(FILE_EXT.search(v)))
+            if not ours and not file:
+                continue
+            imagey = file and (name in IMAGE_READERS or os.path.splitext(v)[1].lower() in IMAGE_EXT)
+            base = ("image" if imagey else "file") if file else labels.get(i) or f"{name}_{i + 1}"
+            node.args[i] = self._add(base, v, a, file=file, imagey=imagey)
+        if ours:
+            for kw in node.keywords:
+                ok, v = _literal(kw.value) if kw.arg else (False, None)
+                if ok:
+                    kw.value = self._add(kw.arg, v, kw.value)
+        return node
+
+
+def _arg_names(unit: dict, ns: dict) -> Dict[str, str]:
+    """README variables passed straight into the use case's call -> the call's own parameter names
+    (geodist(lyon, paris) -> point1, point2)."""
+    call = unit.get("callee")
+    if call is None or not _pure_chain(call.func):
+        return {}
+    try:
+        target = eval(compile(ast.Expression(call.func), "<chain>", "eval"), ns)  # noqa: S307 - names only
+        bound = inspect.signature(target).bind_partial(*range(len(call.args)))
+    except BaseException:  # noqa: BLE001
+        return {}
+    out = {}
+    for name, i in bound.arguments.items():
+        if isinstance(i, int) and isinstance(call.args[i], ast.Name):
+            out[call.args[i].id] = name
+    for kw in call.keywords:
+        if kw.arg and isinstance(kw.value, ast.Name):
+            out[kw.value.id] = kw.arg
+    return out if len(set(out.values())) == len(out) else {}
+
+
+def _extra_params(unit: dict, ns: dict, taken: set) -> List[dict]:
+    call = unit.get("callee")
+    if call is None or not _pure_chain(call.func) or any(k.arg is None for k in call.keywords) or             any(isinstance(a, ast.Starred) for a in call.args):
+        return []
+    try:
+        target = inspect.unwrap(eval(compile(ast.Expression(call.func), "<chain>", "eval"), ns))  # noqa: S307
+        sig = inspect.signature(target)
+        bound = sig.bind_partial(*range(len(call.args)), **{k.arg: 0 for k in call.keywords})
+        try:
+            hints = typing.get_type_hints(target)
+        except Exception:  # noqa: BLE001
+            hints = {}
+    except BaseException:  # noqa: BLE001
+        return []
+    out = []
+    for p in sig.parameters.values():
+        if p.name in bound.arguments or p.default is p.empty or p.name in taken or                 p.kind in (p.POSITIONAL_ONLY, p.VAR_POSITIONAL, p.VAR_KEYWORD) or p.name.startswith("_"):
+            continue
+        schema, conv = schema_for_type(hints[p.name]) if p.name in hints else (None, None)
+        if schema is None:
+            schema, conv = schema_for_value(p.default)
+        if schema is None:
+            continue
+        try:
+            schema = {**schema, "default": to_json(p.default)}
+        except OutputError:
+            pass
+        out.append({"name": p.name, "schema": schema, "convert": conv, "required": False, "extra": True})
+    return out[:MAX_PARAMS]
+
+
+def _use_case(units: List[dict], t: int, ns: dict, pkg: str) -> dict:
+    """The workflow (spec) that replays use case `t` with its literal values as inputs."""
+    import copy
+    keep = _slice(units, t)
+    tr = _Params(ns, pkg, _arg_names(units[t], ns))
+    extras: List[dict] = []
+    trees = {j: copy.deepcopy(units[j]["tree"]) for j in keep}
+    done: Dict[int, str] = {}
+    for j in [t] + [k for k in keep if k != t]:   # the documented call names its inputs first
+        tree = trees[j]
+        tr.in_target = j == t
+        if j == t:
+            expr, target = _value_node(tree)
+            if target is None and expr is not None:
+                tree = ast.Module(body=[ast.Assign(targets=[ast.Name("__cognex_result__", ast.Store())], value=expr)],
+                                  type_ignores=[])
+            tree = tr.visit(tree)
+            extras = _extra_params(units[t], ns, set(tr.params))
+            call = _main_call(tree.body[0].value) if extras and isinstance(tree.body[0], ast.Assign) else None
+            if call is not None:   # the call's other parameters, passed only when the caller sets them
+                call.keywords.append(ast.keyword(arg=None, value=ast.Name("__cognex_extra__", ast.Load())))
+            else:
+                extras = []
+            done[j] = ast.unparse(ast.fix_missing_locations(tree)) + \
+                (f"\n__cognex_result__ = {target}" if target is not None else "")
+        else:
+            done[j] = ast.unparse(ast.fix_missing_locations(tr.visit(tree)))
+    lines = [done[j] for j in keep]
+    params = list(extras)
+    for name, p in tr.params.items():
+        v = p["value"]
+        if p["file"]:
+            default: Any = v
+            if os.path.isabs(v) and os.path.isfile(v) and os.path.getsize(v) <= 2 * 1024 * 1024 and \
+                    not os.path.abspath(v).startswith(os.getcwd()):
+                import base64
+                with open(v, "rb") as fh:
+                    default = {"base64": base64.b64encode(fh.read()).decode(), "filename": os.path.basename(v)}
+            elif os.path.isabs(v):
+                default = os.path.relpath(v)
+            params.append({"name": name, "schema": {**FILE_SCHEMA, "description": FILE_SCHEMA["description"]
+                                                    + (" (an image)" if p["image"] else "")},
+                           "convert": "file", "required": True, "default": default, "file": True})
+            continue
+        schema, conv = schema_for_value(v)
+        if schema is None:
+            schema = {}
+        dv = v if not isinstance(v, tuple) else list(v)
+        params.append({"name": name, "schema": schema if p["required"] else {**schema, "default": dv},
+                       "convert": conv, "required": p["required"], "default": dv})
+    return {"kind": "workflow", "module": pkg, "program": "\n".join(lines), "params": params}
+
+
+def run_workflow(spec: dict, inputs: dict) -> Any:
+    names = {p["name"] for p in spec["params"]}
+    unknown = sorted(set(inputs) - names)
+    if unknown:
+        raise InputError(f"unknown input(s) {unknown}; this operation accepts {sorted(names)}")
+    values, extra = {}, {}
+    for p in spec["params"]:
+        if p.get("extra") and p["name"] not in inputs:
+            continue
+        value = inputs.get(p["name"], p.get("default"))
+        try:
+            (extra if p.get("extra") else values)[p["name"]] = convert_in(value, p.get("convert"))
+        except (InputError, TypeError, ValueError) as exc:
+            raise InputError(f"input '{p['name']}': {exc}") from None
+    ns = {"__name__": "__cognex_workflow__"}
+    module = importlib.import_module(spec["module"].split(".")[0])
+    ns.update({k: getattr(module, k) for k in dir(module) if not k.startswith("_")})
+    ns.update({spec["module"].split(".")[0]: module, "__cognex_in__": values, "__cognex_extra__": extra})
+    exec(compile(spec["program"], "<workflow>", "exec"), ns)  # noqa: S102 - the documented use case, in the sandbox
+    return ns.get("__cognex_result__")
+
+
+def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = None) -> Tuple[Optional[dict], List[str]]:
+    """The first documented use case (README order) that replays through the production path with the
+    documented result. Returns (result, what failed)."""
+    tried = []
+    for t, u in enumerate(units):
+        if not (u["ok"] and u["related"] and u["value"] is not None) or UTILITY.match(u.get("label") or ""):
+            continue
+        made = _value_node(u["tree"])[1]
+        if made and any(v["ok"] and v["block"] == u["block"] and v["tree"] is not None
+                        and made in _names(v["tree"], ast.Load) for v in units[t + 1:]):
+            continue   # setup: its result feeds a later step of the same example (img -> model.infer_image(img))
+        if only and u.get("label") != only:
+            continue
+        try:
+            want = to_json(u["value"])
+        except OutputError:
+            continue
+        if len(json.dumps(want)) > 200_000:
+            continue
+        expected, has_expected = _parse_expect(u["expect"])
+        if has_expected and not _close(want, expected):
+            tried.append(f"{u['label']}(): returned {json.dumps(want)[:80]}, the documentation says {u['expect'][:80]}")
+            continue
+        spec = _use_case(units, t, ns, pkg)
+        if len(spec["program"]) > MAX_PROGRAM:
+            continue
+        sample = {p["name"]: p["default"] for p in spec["params"]
+                  if not p.get("extra") and (p["required"] or not p.get("file"))}
+        if len(json.dumps(sample)) > 250_000:
+            tried.append(f"{u['label']}(): its example inputs are too large to publish")
+            continue
+        try:
+            got = to_json(run_workflow(spec, sample))
+        except BaseException as exc:  # noqa: BLE001
+            tried.append(f"{u['label']}(): replaying the example raised {type(exc).__name__}: {str(exc)[:120]}")
+            continue
+        if not _close(got, want):
+            tried.append(f"{u['label']}(): replaying the example returned {json.dumps(got)[:80]}, not "
+                         f"{json.dumps(want)[:80]} (not repeatable)")
+            continue
+        schema = {"type": "object", "properties": {p["name"]: p["schema"] for p in spec["params"]},
+                  "required": [p["name"] for p in spec["params"] if p["required"]]}
+        label = u["label"] if re.fullmatch(r"[A-Za-z_]\w{0,59}", u.get("label") or "") else "run"
+        return ({"ok": True, "kind": "workflow", "function": label, "module": pkg, "program": spec["program"],
+                 "params": [{k: v for k, v in p.items() if k != "file" and not (k == "default" and p["required"]
+                                                                               and not p.get("file"))}
+                            for p in spec["params"]],
+                 "input_schema": schema, "sample_inputs": sample, "sample_output": {"result": got},
+                 "sample_source": "documented example", "expected_checked": True,
+                 "signature": f"{label}({', '.join(p['name'] for p in spec['params'])})"[:300],
+                 "summary": ""}, tried)
+    return None, tried
 
 
 # -- discovery -----------------------------------------------------------------------------------------
@@ -439,6 +1059,8 @@ def _parse_expect(text: Optional[str]):
 
 
 def _close(a, b) -> bool:
+    if isinstance(a, dict) and isinstance(b, dict) and "image_png_base64" in a and "image_png_base64" in b:
+        return a.get("shape") == b.get("shape") and a.get("dtype") == b.get("dtype") and a.get("size") == b.get("size")
     if isinstance(a, bool) or isinstance(b, bool):
         return a == b
     if isinstance(a, (int, float)) and isinstance(b, (int, float)):
@@ -733,26 +1355,43 @@ def discover(payload: dict) -> dict:
     rec = Recorder()
     undo = _instrument(cands, module, pkg, rec)
     readme = payload.get("readme") or ""
-    snippets: List[Tuple[str, Optional[str]]] = []
-    for c in cands.values():  # docstring examples: doctests and ``inline(calls)``
+    snippets: List[Tuple[str, Optional[str], int]] = []
+    for b, block in enumerate(_code_blocks(readme)):          # the README first: its examples are the use cases
+        snippets += [(src, exp, b) for src, exp in _statements(block)]
+    for k, c in enumerate(cands.values()):  # then docstring examples: doctests and ``inline(calls)``
         doc = c["fn"].__doc__ or ""
         try:
-            snippets += [(ex.source, ex.want.strip() or None) for ex in doctest.DocTestParser().get_examples(doc)]
+            snippets += [(ex.source, ex.want.strip() or None, 1000 + k)
+                         for ex in doctest.DocTestParser().get_examples(doc)]
         except ValueError:
             pass
-        snippets += [(m, None) for m in re.findall(rf"``({re.escape(c['attr'])}\(.*?\))``", doc)]
-    for block in _code_blocks(readme):
-        snippets += _statements(block)
+        snippets += [(m, None, 1000 + k) for m in re.findall(rf"``({re.escape(c['attr'])}\(.*?\))``", doc)]
     ns: Dict[str, Any] = {"__name__": "__cognex_examples__", pkg: module}
     ns.update({k: getattr(module, k) for k in dir(module) if not k.startswith("_")})
     try:
-        _run_examples(snippets, ns, rec)
+        units = _run_units(snippets, ns, rec, pkg)
     finally:
         _restore(undo)
 
     keys = {_norm(pkg), _norm(repo_name), _norm(repo_name.removeprefix("python-").removeprefix("py"))}
     scored = sorted((_score(n, c, rec, keys, readme) for n, c in cands.items()), key=lambda c: -c["score"])
+    ranked = [{"name": c["name"], "score": c["score"]} for c in scored[:10]]
     entry = payload.get("entry_point")
+    # Ready only for a documented use case (an example that runs and returns its documented result through
+    # the production path) or an operation the user explicitly chose. Otherwise: ask.
+    found, tried_docs = _documented(units, ns, pkg, only=entry.split(".")[-1] if entry else None)
+    if found is not None:
+        found["candidates"] = ranked
+        return found
+    if not entry:
+        usable = [c["name"] for c in scored if c["params"] is not None and not UTILITY.match(c["attr"])]
+        names = usable[:12] or [c["name"] for c in scored[:12]]
+        why = ("None of the documented examples ran and returned a result Cognex could check"
+               + (" (" + "; ".join(tried_docs[:3]) + ")" if tried_docs else
+                  " (no runnable example that calls the package was found in the README or docstrings)"))
+        return {"ok": False, "code": "choose_operation", "candidates": names, "tried": tried_docs[:10],
+                "reason": (why + ", so Cognex can't tell which operation is intended. Choose one with entry_point: "
+                           + ", ".join(names[:10]) + ".")[:1500]}
     if entry:
         chosen = next((c for c in scored if c["name"] == entry or c["attr"] == entry), None)
         if chosen is None:
@@ -774,7 +1413,7 @@ def discover(payload: dict) -> dict:
     for chosen in tries:
         res = _attempt(chosen)
         if res.get("ok"):
-            res["candidates"] = [{"name": c["name"], "score": c["score"]} for c in scored[:10]]
+            res["candidates"] = ranked
             return res
         failures.append(res)
     first = failures[0]
@@ -786,6 +1425,21 @@ def discover(payload: dict) -> dict:
 
 def call(payload: dict) -> dict:
     spec = payload["spec"]
+    if spec.get("kind") == "workflow":   # a documented use case, replayed with the caller's inputs
+        try:
+            result = run_workflow(spec, payload["inputs"])
+        except InputError as exc:
+            return {"ok": False, "error_type": "invalid_input", "error": str(exc)[:500]}
+        except MemoryError:
+            return {"ok": False, "error_type": "operation_failed", "error": "the operation ran out of memory"}
+        except BaseException as exc:  # noqa: BLE001
+            return {"ok": False, "error_type": "operation_failed", "error": f"{type(exc).__name__}: {exc}"[:500]}
+        if result is None:
+            return {"ok": False, "error_type": "operation_failed", "error": "the operation returned nothing"}
+        try:
+            return {"ok": True, "output": {"result": to_json(result)}}
+        except OutputError as exc:
+            return {"ok": False, "error_type": "operation_failed", "error": str(exc)}
     try:
         if spec.get("init") is not None:   # a method: build the instance as the README does, then call it
             cls_name, _, method = spec["function"].partition(".")
@@ -1165,6 +1819,8 @@ def cli_discover(payload: dict) -> dict:
     examples = _cli_examples(payload.get("readme") or "", list(bins))
     if payload.get("entry_point"):
         examples = [e for e in examples if e["bin"] == payload["entry_point"]]
+    examples = [e for e in examples if not (e["args"] and all(a in ("--help", "-h", "--version", "-V", "-v", "help",
+                                                                      "version", "--usage") for a in e["args"]))]
     examples.sort(key=lambda e: (e["expected"] is None, e["stdin"] is None, len(e["args"])))
     tried = []
     for ex in examples[:6]:
@@ -1185,11 +1841,13 @@ def cli_discover(payload: dict) -> dict:
             continue
         return {"ok": True, "bin": ex["bin"], "sample_inputs": inputs, "sample_output": res["output"],
                 "expected_checked": ex["expected"] is not None, "examples_found": len(examples)}
-    filt = _probe_filters(bins, payload, tried)
-    if filt is not None:
-        return filt
+    if payload.get("entry_point"):   # an explicitly chosen program with no documented example: try it as a filter
+        filt = _probe_filters({payload["entry_point"]: bins[payload["entry_point"]]}
+                              if payload["entry_point"] in bins else bins, payload, tried)
+        if filt is not None:
+            return filt
     probes = [t for t in tried if isinstance(t, dict)]
-    return {"ok": False, "code": "needs_configuration", "tried": tried[:10],
+    return {"ok": False, "code": "needs_configuration", "tried": tried[:10], "examples_tried": bool(examples),
             "reason": (("No runnable example of " + ", ".join(sorted(bins)) + " was found in the README"
                         if not examples else "None of the README examples of " + ", ".join(sorted(bins))
                         + " ran as documented: " + "; ".join(str(t) for t in tried[:3] if isinstance(t, str)))

@@ -606,13 +606,15 @@ def discover(plan: Dict[str, Any], build: Dict[str, Any], entry_point: Optional[
             return _verify_configured(plan, build, op, "chain",
                                       {"kind": "chain", "target": op["target"], "args": op.get("args", {}),
                                        "positional": op.get("positional", []), "then": op.get("then", [])})
+        if entry and entry in (build.get("scripts") or {}):   # the user chose one of its command-line programs
+            return _discover_command(plan, build, None, entry)
         if not build.get("module"):  # several top-level modules: the first one that has a usable function
             mods = build.get("modules") or []
             for m in mods[:6]:
                 probe = sandbox.run("discover", {"module": m, "repo_name": plan.get("repo_name", ""),
                                                  "readme": build.get("readme"), "entry_point": entry,
                                                  **_py_ctx(build)},
-                                    paths=build["paths"], timeout=DISCOVER_TIMEOUT, scratch_root=_scratch(),
+                                    paths=build["paths"], timeout=_discover_timeout(plan), scratch_root=_scratch(),
                                     memory_mb=_mem(plan))
                 if probe.get("ok"):
                     build = {**build, "module": m}
@@ -625,17 +627,22 @@ def discover(plan: Dict[str, Any], build: Dict[str, Any], entry_point: Optional[
         for _ in range(MAX_UNDECLARED + 1):   # imports it never declared: install them and look again
             res = sandbox.run("discover", {"module": build["module"], "repo_name": plan.get("repo_name", ""),
                                            "readme": build.get("readme"), "entry_point": entry, **_py_ctx(build)},
-                              paths=build["paths"], timeout=DISCOVER_TIMEOUT, scratch_root=_scratch(),
+                              paths=build["paths"], timeout=_discover_timeout(plan), scratch_root=_scratch(),
                               memory_mb=_mem(plan))
             if res.get("ok") or not res.get("missing_module") or not _install_undeclared(build, res["missing_module"]):
                 break
-        if not res.get("ok") and res.get("code") in ("no_callable_function", "multiple_entry_points",
+        if not res.get("ok") and res.get("code") in ("no_callable_function", "multiple_entry_points", "choose_operation",
                                                        "unsupported_input") and build.get("scripts") and not entry:
             try:  # a command-line tool: fall back to its documented commands
                 return _discover_command(plan, build, None, None)
             except ImportFailure as cli_failure:
                 if res.get("code") == "no_callable_function":
                     raise  # nothing to call but the tool: its failure (exit code, stderr) is the blocker
+        if not res.get("ok") and res.get("code") == "choose_operation":
+            raise NeedsConfig(str(res.get("reason")), [{"field": "entry_point", "why": "the function, method "
+                                                        "(Class.method) or documented example to expose"}],
+                              {"entry_point": (res.get("candidates") or ["name"])[0]}, code="choose_operation",
+                              candidates=(res.get("candidates") or [])[:12], tried=(res.get("tried") or [])[:10])
         if not res.get("ok") and res.get("code") in ("no_callable_function", "unsupported_input", "unsupported_output",
                                                        "multiple_entry_points"):
             raise NeedsConfig(str(res.get("reason")), [{"field": "operation" if res.get("code") != "multiple_entry_points"
@@ -651,6 +658,13 @@ def discover(plan: Dict[str, Any], build: Dict[str, Any], entry_point: Optional[
                               code=str(res.get("code")),
                               **({"candidates": res["candidates"][:10]} if isinstance(res.get("candidates"), list) else {}))
         res = _discovered(res)
+        if res.get("kind") == "workflow":   # a documented use case, replayed with the caller's values
+            return {"spec": {"kind": "workflow", "module": res["module"], "function": res["function"],
+                             "program": res["program"], "params": res["params"],
+                             **({"package_source": build["package_source"]} if build.get("package_source") else {})},
+                    "function": res["function"], "summary": res.get("summary") or build.get("summary") or "",
+                    "input_schema": res["input_schema"], "sample_inputs": res["sample_inputs"],
+                    "sample_output": res["sample_output"], "signature": res.get("signature"), "_raw": res}
         alternatives = [c["name"] for c in res.get("candidates") or [] if isinstance(c, dict) and c.get("name") != res["function"]]
         return {"spec": {"kind": "function", "module": res["module"], "function": res["function"], "params": res["params"],
                          **({"init": res["init"]} if isinstance(res.get("init"), dict) else {}),
@@ -684,10 +698,67 @@ def discover(plan: Dict[str, Any], build: Dict[str, Any], entry_point: Optional[
                 "signature": f"{res['function']}({', '.join(res['params'])})"}
     if runtime == "service":
         from app.imports import services
-        res = services.discover(plan, build, entry, memory_mb=max(4096, _mem(plan)))
+        for _ in range(MAX_UNDECLARED + 1):   # a service that needs a module it never declared: install, retry
+            try:
+                res = services.discover(plan, build, entry, memory_mb=max(4096, _mem(plan)))
+                break
+            except ImportFailure as exc:
+                need = _missing_from_log(" ".join([exc.reason, str((exc.details or {}).get("log_tail") or "")]))
+                if exc.code != "service_failed" or not need or not _install_undeclared(build, *need):
+                    raise
         res["function"] = re.sub(r"[^A-Za-z0-9_]+", "_", res["function"]).strip("_")[:60] or "endpoint"
         return res
     raise NeedsRuntime(runtime, f"Cognex has no {runtime} runtime yet.", [{"field": "runtime", "why": runtime}])
+
+
+FILE_URL_MAX = 50 * 1024 * 1024
+FILE_CONVERTERS = ("file", "pil", "fileobj:r", "fileobj:rb", "image:rgb", "image:bgr")
+
+
+def _public_https(url: str) -> bool:
+    import ipaddress
+    import socket
+    import urllib.parse
+    u = urllib.parse.urlparse(url)
+    if u.scheme != "https" or not u.hostname:
+        return False
+    try:
+        addrs = {a[4][0] for a in socket.getaddrinfo(u.hostname, u.port or 443)}
+    except OSError:
+        return False
+    return bool(addrs) and all(ipaddress.ip_address(a.split("%")[0]).is_global for a in addrs)
+
+
+def _fetch_file_inputs(spec: Dict[str, Any], inputs: Dict[str, Any]) -> Dict[str, Any]:
+    """File inputs given as https:// URLs: downloaded here (public hosts only, size-limited) and passed
+    to the sandbox as base64, since calls run without network access."""
+    import base64
+    import urllib.parse
+    import urllib.request
+    out = dict(inputs)
+    for p in spec.get("params") or []:
+        v = inputs.get(p.get("name"))
+        if p.get("convert") not in FILE_CONVERTERS or not (isinstance(v, str) and v.startswith(("http://", "https://"))):
+            continue
+        if not _public_https(v):
+            raise ImportFailure("invalid_input", f"input '{p['name']}': only public https:// URLs can be fetched")
+        try:
+            with urllib.request.urlopen(urllib.request.Request(v, headers={"User-Agent": "Cognex/1.0"}),  # noqa: S310
+                                        timeout=60) as r:
+                if not _public_https(r.geturl()):
+                    raise ImportFailure("invalid_input", f"input '{p['name']}': the URL redirected off the public web")
+                data = r.read(FILE_URL_MAX + 1)
+        except OSError as exc:
+            raise ImportFailure("invalid_input", f"input '{p['name']}': the file couldn't be downloaded ({exc})"[:300]) from None
+        if len(data) > FILE_URL_MAX:
+            raise ImportFailure("invalid_input", f"input '{p['name']}': the file is larger than 50 MB")
+        name = Path(urllib.parse.urlparse(v).path).name or "input.bin"
+        out[p["name"]] = {"base64": base64.b64encode(data).decode(), "filename": name}
+    return out
+
+
+def _discover_timeout(plan: Dict[str, Any]) -> int:
+    return max(DISCOVER_TIMEOUT, profiles.get(plan.get("profile", "standard"))["call_timeout_max"])
 
 
 def _mem(plan_or_spec: Dict[str, Any]) -> int:
@@ -728,6 +799,13 @@ def _discover_command(plan, build, op, entry) -> Dict[str, Any]:
     res = sandbox.run("cli_discover", {"bins": bins, "readme": build.get("readme"), "entry_point": entry,
                                        "env": _cmd_env(build), "repo_name": plan.get("repo_name")},
                       paths=[], timeout=DISCOVER_TIMEOUT, scratch_root=_scratch(), memory_mb=_mem(plan))
+    if not res.get("ok") and not entry and not res.get("examples_tried"):
+        # no documented command ran: ask which program is the operation (it is then tried as a filter)
+        raise NeedsConfig(str(res.get("reason")) + ". Choose the program to expose (entry_point): "
+                          + ", ".join(sorted(bins)[:10]) + ".",
+                          [{"field": "entry_point", "why": "the command-line program to expose"}],
+                          {"entry_point": sorted(bins)[0]}, code="choose_operation", candidates=sorted(bins)[:12],
+                          tried=res.get("tried") or [])
     if not res.get("ok"):
         name = sorted(bins)[0]
         raise NeedsConfig(str(res.get("reason")), [{"field": "operation", "why": f"the command line to run "
@@ -804,7 +882,11 @@ def call(spec: Dict[str, Any], build: Dict[str, Any], inputs: Dict[str, Any], ti
             on_start()
         return {"ok": True, "output": output}
     mem = _mem(spec)
-    if kind == "function":
+    if kind in ("function", "workflow"):
+        try:
+            inputs = _fetch_file_inputs(spec, inputs)
+        except ImportFailure as exc:
+            return {"ok": False, "error_type": "invalid_input", "error": exc.reason}
         return sandbox.run("call", {"spec": spec, "inputs": inputs, **_py_ctx(build)}, paths=build["paths"], timeout=timeout,
                            scratch_root=_scratch(), on_start=on_start, memory_mb=mem)
     if kind == "chain":
@@ -838,7 +920,19 @@ IMPORT_TO_DIST = {"cv2": "opencv-python-headless", "PIL": "pillow", "sklearn": "
                   "psycopg2": "psycopg2-binary", "tensorflow_hub": "tensorflow-hub", "skbuild": "scikit-build"}
 
 
-def _install_undeclared(build: Dict[str, Any], module: str) -> bool:
+def _missing_from_log(text: str) -> Optional[Tuple[str, Optional[str]]]:
+    """(module, PyPI name or None) for a missing Python module named in an error: a ModuleNotFoundError,
+    or a library's own "pip install X" hint (e.g. FastAPI forms need python-multipart)."""
+    m = re.search(r"No module named '([A-Za-z_][\w]*)", text)
+    if m:
+        return m.group(1), None
+    m = re.search(r"pip install ([A-Za-z0-9][A-Za-z0-9._-]{0,80})(?![\w\[])", text)
+    if m:
+        return m.group(1).replace("-", "_"), m.group(1)
+    return None
+
+
+def _install_undeclared(build: Dict[str, Any], module: str, dist: Optional[str] = None) -> bool:
     """A module the code imports but the repo never declared: install it from PyPI (wheels) into the
     build's dependency folder and record its pins, so rebuilds get it too."""
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,80}", module or "") or module in (build.get("undeclared") or []):
@@ -847,7 +941,8 @@ def _install_undeclared(build: Dict[str, Any], module: str) -> bool:
     if not site:
         return False
     try:
-        pins = installer.install([IMPORT_TO_DIST.get(module, module.replace("_", "-"))], Path(site))
+        pins = installer.install([dist or IMPORT_TO_DIST.get(module, module.replace("_", "-"))], Path(site),
+                                 skip_satisfied=False)
     except ImportFailure:
         return False
     build["pins"] = sorted(set(build.get("pins") or []) | set(pins))

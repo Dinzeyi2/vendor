@@ -301,8 +301,8 @@ def test_import_records_the_projects_attribution_and_the_operator_can_refresh_it
 # -- failures: a specific reason, never callable ---------------------------------------------------------
 @pytest.mark.parametrize("repo, code, words", [
     ("compiled", "unsupported_build", "compiled/_fast.c"),
-    ("failing", "test_failed", "documentation says 3"),
-    ("noreturn", "unsupported_output", "returned nothing"),
+    ("failing", "choose_operation", "documentation says 3"),     # its only example disagrees with the code
+    ("noreturn", "choose_operation", "Choose one"),               # no documented use case: the user chooses
 ])
 def test_failed_imports_say_why_and_are_never_callable(repo, code, words):
     c = new_customer()
@@ -318,31 +318,32 @@ def test_failed_imports_say_why_and_are_never_callable(repo, code, words):
     assert balance(c) == 10
 
 
-def test_several_plausible_functions_pick_the_best_ranked_and_list_the_others():
+def test_the_first_documented_use_case_is_the_operation_and_an_explicit_choice_wins():
     c = new_customer()
     key = key_for(c)
-    import_id = submit(c, "ambiguous").json()["id"]
-    run_worker()
-    imp = status_of(c, import_id)
-    assert imp["status"] == "ready", imp                                    # no question: it just works
-    picked = imp["operation"].split(".")[1]
-    assert picked in ("mean_of", "median_of") and imp["alternatives"] == [
-        {"mean_of": "median_of", "median_of": "mean_of"}[picked]]
-    other = new_customer()                                                  # an explicit choice still wins
+    imp = ready(c, "ambiguous")
+    assert imp["status"] == "ready" and imp["operation"] == "ambiguous.mean_of", imp   # its first documented example
+    other = new_customer()
     k2 = key_for(other)
-    import_id = submit(other, "ambiguous", entry_point="median_of").json()["id"]
-    run_worker()
-    imp = status_of(other, import_id)
-    assert imp["status"] == "ready" and imp["operation"] == "ambiguous.median_of"
+    imp = ready(other, "ambiguous", entry_point="median_of")
+    assert imp["status"] == "ready" and imp["operation"] == "ambiguous.median_of", imp
     res = execute(k2, [{"id": "1", "operation": "ambiguous.median_of", "inputs": {"values": [5, 1, 3, 2]}}]).json()
     assert res["results"][0]["output"] == {"result": 2.5}
+
+
+def test_without_a_documented_use_case_cognex_asks_which_operation():
+    c = new_customer()
+    imp = ready(c, "typed")                                       # no README, no docstring example
+    assert imp["status"] == "failed" and imp["failure"]["code"] == "choose_operation", imp
+    assert "typed" in imp["failure"]["details"]["candidates"] and imp["failure"]["config_template"] == {"entry_point": "typed"}
+    assert "operation" not in imp
 
 
 def test_failed_verification_never_becomes_callable(monkeypatch):
     c = new_customer()
     key = key_for(c)
     monkeypatch.setattr(jobs, "VERIFY", lambda *a: (200, {"results": [{"status": "error", "error": "boom"}]}))
-    import_id = submit(c, "typed").json()["id"]
+    import_id = submit(c, "typed", entry_point="typed").json()["id"]
     run_worker()
     imp = status_of(c, import_id)
     assert imp["status"] == "failed" and imp["failure"]["code"] == "verification_failed"
@@ -353,7 +354,7 @@ def test_failed_verification_never_becomes_callable(monkeypatch):
 def test_typed_repo_gets_a_schema_and_inputs_are_validated_before_running():
     c = new_customer()
     key = key_for(c, credits=3)
-    import_id = submit(c, "typed").json()["id"]
+    import_id = submit(c, "typed", entry_point="typed").json()["id"]          # explicitly selected
     run_worker()
     imp = status_of(c, import_id)
     assert imp["status"] == "ready"
@@ -450,8 +451,8 @@ def test_published_operation_is_callable_by_every_customer_with_their_own_key():
 def test_publish_rules():
     c = new_customer()
     key_for(c, credits=0)
-    customer_import = submit(c, "typed").json()["id"]
-    r = admin("POST", "/v1/admin/imports", json={"url": "https://github.com/cognex-fixtures/typed"})
+    customer_import = submit(c, "typed", entry_point="typed").json()["id"]
+    r = admin("POST", "/v1/admin/imports", json={"url": "https://github.com/cognex-fixtures/typed", "entry_point": "typed"})
     own = r.json()["id"]
     run_worker()
     # a customer's import: the operator can see it (diagnostics) but never publish it
@@ -652,19 +653,21 @@ def test_node_http_service_routes_come_from_its_source():
     assert res["output"]["body"] == {"words": 3, "longest": "fifteen"}, res
 
 
-def test_several_plausible_endpoints_pick_one_and_the_picker_saves_another_as_configuration():
+def test_several_plausible_endpoints_ask_and_the_choice_is_saved_as_configuration():
     c = new_customer()
     key = key_for(c, credits=2)
     imp = ready(c, "pyservice2")
-    assert imp["status"] == "ready", imp                                    # the first endpoint, no question
+    assert imp["status"] == "failed" and imp["failure"]["code"] == "choose_operation", imp
+    assert set(imp["failure"]["details"]["candidates"]) == {"POST /upper", "POST /lower"}
     r = admin("POST", f"/v1/admin/imports/{imp['id']}/entry-point", json={"entry_point": "POST /lower"})
-    assert r.status_code == 200, r.text
+    assert r.status_code == 200 and imp["id"] in r.json()["requeued_imports"], r.text
     assert admin("GET", "/v1/admin/repo-configs/cognex-fixtures/pyservice2").json()["config"] == {"entry_point": "POST /lower"}
-    other = new_customer()            # the next import of the repo uses the saved choice
-    k2 = key_for(other, credits=2)
-    imp = ready(other, "pyservice2")
+    run_worker()
+    imp = status_of(c, imp["id"])
     assert imp["status"] == "ready", imp
-    assert call(k2, imp["operation"], {"body": {"text": "MiXeD"}})["output"]["body"] == {"text": "mixed"}
+    assert call(key, imp["operation"], {"body": {"text": "MiXeD"}})["output"]["body"] == {"text": "mixed"}
+    other = new_customer()            # the next import of the repo uses the saved choice: no question asked
+    assert ready(other, "pyservice2")["status"] == "ready"
 
 
 def test_function_imports_publish_a_response_schema_and_their_worker_profile():
@@ -690,7 +693,9 @@ def test_heavy_dependencies_move_an_import_to_the_large_worker_profile():
 def test_command_line_filter_without_readme_examples_is_probed_with_standard_input():
     c = new_customer()
     key = key_for(c, credits=1)
-    imp = ready(c, "pyfilter")
+    imp = ready(c, "pyfilter")                     # undocumented: Cognex asks rather than guess
+    assert imp["status"] == "failed" and imp["failure"]["code"] == "choose_operation", imp
+    imp = ready(c, "pyfilter", entry_point="pyfilter")   # the chosen program, probed as a filter
     assert imp["status"] == "ready" and imp["operation"] == "pyfilter.pyfilter", imp
     assert "standard-input filter" in imp["function"]
     res = call(key, "pyfilter.pyfilter", {"args": [], "stdin": "abc\nxyz\n"})
@@ -734,7 +739,7 @@ def test_a_dependency_published_only_as_source_is_built_into_a_wheel_in_the_sand
 
 def test_a_failed_standard_input_probe_reports_the_exit_code_and_stderr():
     c = new_customer()
-    imp = ready(c, "failcli")
+    imp = ready(c, "failcli", entry_point="failcli")
     assert imp["status"] == "failed" and imp["failure"]["code"] == "needs_configuration", imp
     probe = imp["failure"]["details"]["tried"][0]
     assert probe["exit_code"] == 3 and "Unable to open data file" in probe["stderr"]
@@ -837,7 +842,7 @@ def test_a_class_based_library_is_called_through_a_method_of_an_instance_built_l
     key = key_for(c, credits=1)
     imp = ready(c, "greeter")
     assert imp["status"] == "ready", imp.get("failure")
-    assert imp["operation"].endswith(".greeter_greet"), imp["operation"]        # not show_versions()
+    assert imp["operation"] == "greeter.greet", imp["operation"]                 # not show_versions()
     assert call(key, imp["operation"], {"name": "Grace"})["output"] == {"result": "Hi, Grace!"}
 
 
@@ -861,3 +866,44 @@ def test_model_weights_referenced_by_the_code_are_found_without_running_it(tmp_p
     assert found["hf"] == ["acme/tiny-model"]
     assert found["urls"] == ["https://huggingface.co/acme/depth/resolve/main/depth_v2_small.pth?download=true"]
     assert found["dirs"] == {"depth_v2_small.pth": "checkpoints"}
+
+
+def test_a_multi_step_example_is_replayed_with_the_callers_values():
+    c = new_customer()
+    key = key_for(c, credits=2)
+    imp = ready(c, "spatial")
+    assert imp["status"] == "ready" and imp["operation"] == "spatial.intersection", imp.get("failure")
+    assert imp["input_schema"]["required"] == ["box"]                       # the documented call's input
+    assert call(key, imp["operation"], {"box": [5.5, 5.5, 7.0, 7.0]})["output"] == {"result": [1]}
+    out = call(key, imp["operation"], {"box": [0.0, 0.0, 9.0, 9.0], "box_3": [20.0, 20.0, 21.0, 21.0]})["output"]
+    assert out == {"result": [0]}                                            # the setup steps take inputs too
+
+
+def test_an_image_model_takes_an_uploaded_image_and_returns_a_picture():
+    import base64
+    import io
+    import numpy as np
+    from PIL import Image
+    c = new_customer()
+    key = key_for(c, credits=2)
+    imp = ready(c, "depthy")
+    assert imp["status"] == "ready" and imp["operation"] == "depthy.infer_image", imp.get("failure")
+    assert imp["input_schema"]["required"] == ["image"]
+    buf = io.BytesIO()
+    Image.fromarray(np.full((80, 120, 3), 100, dtype=np.uint8)).save(buf, format="PNG")
+    out = call(key, imp["operation"], {"image": {"base64": base64.b64encode(buf.getvalue()).decode(),
+                                                 "filename": "photo.png"}})["output"]["result"]
+    assert out["shape"] == [80, 120] and out["min"] == out["max"] == 200.0      # brightness 100 x scale 2
+    png = Image.open(io.BytesIO(base64.b64decode(out["image_png_base64"])))
+    assert png.size == (120, 80)
+    bad = call(key, imp["operation"], {"image": "../../etc/passwd"})
+    assert bad["status"] == "error" and bad["error_type"] == "invalid_input"
+
+
+def test_missing_modules_are_read_from_service_errors():
+    from app.imports.runtimes import _missing_from_log
+    assert _missing_from_log('Form data requires "python-multipart" to be installed. You can install "python-multipart" '
+                             'with: pip install python-multipart To use X, install it as: pip install x[y]') == \
+        ("python_multipart", "python-multipart")
+    assert _missing_from_log("ModuleNotFoundError: No module named 'easydict'") == ("easydict", None)
+    assert _missing_from_log("all good") is None

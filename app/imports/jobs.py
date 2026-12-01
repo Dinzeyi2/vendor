@@ -46,8 +46,9 @@ FAILURE_CODES = {"invalid_url", "repo_not_found", "ref_not_found", "repo_empty",
                  "no_callable_function", "multiple_entry_points", "entry_point_not_found", "unsupported_input",
                  "unsupported_output", "test_failed", "verification_failed", "sandbox_unavailable",
                  "sandbox_crashed", "timeout", "internal_error", "needs_configuration", "runtime_not_available",
-                 "build_failed", "insufficient_resources", "service_failed"}
-CONVERT_RE = re.compile(r"^(tuple|set|ndarray|(enum|enumname):[A-Za-z_][\w.]*:[A-Za-z_][\w.]*)$")
+                 "build_failed", "insufficient_resources", "service_failed", "choose_operation", "invalid_input"}
+CONVERT_RE = re.compile(r"^(tuple|set|ndarray|file|pil|fileobj:rb?|image:(rgb|bgr)|"
+                        r"(enum|enumname):[A-Za-z_][\w.]*:[A-Za-z_][\w.]*)$")
 IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,99}$")
 
 
@@ -476,11 +477,30 @@ def schema_of(value: Any, depth: int = 0) -> Dict[str, Any]:
     return {}
 
 
+def _validate_workflow(spec: Dict[str, Any], module: str) -> None:
+    """A documented use case from the sandbox: plain data only (it is only ever run in the sandbox)."""
+    mod = spec.get("module")
+    if not isinstance(spec.get("program"), str) or not 0 < len(spec["program"]) <= 100_000 or             not isinstance(mod, str) or not (mod == module or mod.startswith(module + ".")):
+        raise ImportFailure("internal_error", "The analysis returned an invalid use case.")
+    params = spec.get("params")
+    if not isinstance(params, list) or len(params) > 50:
+        raise ImportFailure("internal_error", "The analysis returned invalid parameters.")
+    for p in params:
+        conv = p.get("convert") if isinstance(p, dict) else None
+        if not isinstance(p, dict) or not IDENT_RE.match(str(p.get("name", ""))) or not isinstance(p.get("schema"), dict)                 or (conv is not None and (not isinstance(conv, str) or not CONVERT_RE.match(conv) or
+                                          (conv.startswith("enum") and not conv.split(":", 1)[1].startswith(module)))):
+            raise ImportFailure("internal_error", "The analysis returned an invalid parameter.")
+    if len(json.dumps(params)) > 4_000_000:
+        raise ImportFailure("unsupported_output", "The use case's default inputs are too large to store.")
+
+
 def _check_result(res: Dict[str, Any], build: Dict[str, Any]) -> None:
     """Everything discovery returned came from the sandbox: check its shape before trusting it."""
     spec = res.get("spec") or {}
     if spec.get("kind") == "function":
         _validate_discovery(res["_raw"], build["module"])
+    if spec.get("kind") == "workflow":
+        _validate_workflow(spec, build["module"])
     if not isinstance(res.get("function"), str) or not re.fullmatch(r"[A-Za-z0-9_.$@/+-]{1,100}", res["function"]):
         raise ImportFailure("internal_error", "The analysis returned an invalid operation name.")
     try:
@@ -580,6 +600,13 @@ def process(row: Dict[str, Any]) -> None:
             why = result.get("error") or body.get("error") or f"HTTP {status}"
             raise ImportFailure("verification_failed",
                                 f"The test call through POST /v1/execute didn't succeed: {str(why)[:400]}")
+        raw = res.get("_raw") or {}
+        if raw.get("expected_checked"):   # Ready means: /v1/execute returns the documented result
+            from app.imports.runner import _close
+            if not _close(result.get("output"), res["sample_output"]):
+                raise ImportFailure("verification_failed", "The test call through POST /v1/execute returned "
+                                    f"{json.dumps(result.get('output'))[:300]}, not the expected "
+                                    f"{json.dumps(res['sample_output'])[:300]}.")
         _update(import_id, status="ready", stage="ready", example_response={"results": [result]})
         with db.pool().connection() as conn:  # a name reserved at submit goes live now
             conn.execute("UPDATE github_imports SET ready_at = now(), published_at = CASE WHEN published_name "

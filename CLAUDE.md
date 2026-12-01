@@ -33,17 +33,23 @@ is Ready, private to that customer.
     `/openapi.json` or from route declarations; each call starts the service.
   - `profiles.py`: worker profiles, `standard` or `large`. One is chosen from measured repo and
     dependency size, heavy ML dependencies, or a build that ran out of time or memory. Never per repo.
-- Several plausible entry points → the best-ranked one is used and the others are listed as
-  `alternatives`. `POST /v1/admin/imports/{id}/entry-point` saves another choice in the repo
-  configuration and re-runs the repo's failed imports.
+- **Ready = a documented use case or an explicit choice.** Discovery replays the README (then
+  docstring) examples in order; the first statement that calls the package and returns a result
+  becomes the operation (a `workflow`: the statements it depends on are replayed with it, its literal
+  values become inputs, files it opens become file inputs). It must replay with the documented
+  result, and `/v1/execute` must return that result in verification. Otherwise the import fails with
+  `choose_operation` + `candidates`; the user picks with `entry_point` (customer resubmit, or
+  `POST /v1/admin/imports/{id}/entry-point`, saved as the repo configuration). Same for services
+  with several endpoints and command-line tools without a documented example.
+- File inputs: `{"base64", "filename"}` or an https URL (fetched by the trusted side, public hosts
+  only). Picture-shaped array outputs come back as a PNG plus shape and range.
 - Python packages: built from the repo; a project that publishes a compiled wheel on PyPI (same
   declared name) uses that wheel instead. If the build fails: the released wheel, else the source
   tree. A dependency with no wheel: its sdist is built in the sandbox, else an old pin from the repo
   is relaxed to the newest version that has a wheel. `package_source` says which was used.
-- Discovery candidates: functions (top level, else submodules) and public methods of the package's
-  classes (the instance is built with the README's constructor arguments, saved as `init`). Utility
-  names (show_versions, verify...) rank last; candidates are tried in rank order until one works.
-  Modules the code imports but the repo never declared are installed and recorded in the pins.
+- Explicit choices can name functions (top level or submodules) or class methods (`Class.method`;
+  the instance is built with the README's constructor arguments). Modules the code (or a service)
+  imports but the repo never declared are installed and recorded in the pins.
 - Model weights (`weights.py`, trusted, reads the repo as text): Hugging Face ids and weight-file
   links on known model hosts are downloaded at build time into the build's HF/torch caches (and the
   folder the code opens them from); calls run offline with those caches, from the repo folder.
