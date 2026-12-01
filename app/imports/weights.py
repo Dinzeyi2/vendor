@@ -191,4 +191,32 @@ def fetch(repo: Path, out: Path, profile: str = "standard") -> Dict[str, Any]:
         except OSError:
             pass
         downloaded.append(f"{name} ({n // profiles.MB} MB)")
-    return {"env": env, "downloaded": downloaded, "skipped": skipped[:20]}
+    got = {Path(urllib.parse.urlparse(u).path).name for u, _ in sized
+           if (weights / "torch" / "hub" / "checkpoints" / Path(urllib.parse.urlparse(u).path).name).is_file()}
+    sizes = {Path(urllib.parse.urlparse(u).path).name: size for u, size in sized}
+    variants = variant_map(sizes, got)
+    if variants:
+        env["COGNEX_WEIGHT_VARIANTS"] = json.dumps(variants)
+    return {"env": env, "downloaded": downloaded, "skipped": skipped[:20], "variants": variants}
+
+
+def variant_map(sizes: Dict[str, int], downloaded: set) -> Dict[str, str]:
+    """Model-size variants: weight files whose names differ only by one token (…_vits.pth, …_vitb.pth,
+    …_vitl.pth). Every variant token, downloaded or not, maps to the smallest variant that was
+    downloaded, so an example that names a large (or skipped) variant runs with one that fits."""
+    groups: Dict[str, list] = {}
+    for name, size in sizes.items():
+        parts = re.split(r"([_.-])", name)
+        for i, tok in enumerate(parts):
+            if tok and tok not in "_.-" and not tok.isdigit():
+                groups.setdefault("".join(parts[:i]) + "|" + "".join(parts[i + 1:]), []).append((size, tok, name))
+    out: Dict[str, str] = {}
+    for members in groups.values():
+        have = [(size, tok) for size, tok, name in members if name in downloaded]
+        if len(members) < 2 or not have:
+            continue
+        small_size, small = min(have)
+        for size, tok, name in members:
+            if tok != small and (name not in downloaded or size > small_size):
+                out.setdefault(tok, small)
+    return out

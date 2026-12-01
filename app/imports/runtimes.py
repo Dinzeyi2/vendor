@@ -58,7 +58,7 @@ def build_key(plan: Dict[str, Any], commit: str, src: Path) -> str:
     relevant = {k: plan.get(k) for k in ("runtime", "root", "package", "version", "extra_requirements", "build",
                                          "executables", "assets", "service")}
     relevant["service_config"] = (plan.get("config") or {}).get("service")
-    raw = json.dumps({"commit": commit, "plan": relevant, "locks": locks, "toolchain": _toolchain(), "v": 1},
+    raw = json.dumps({"commit": commit, "plan": relevant, "locks": locks, "toolchain": _toolchain(), "v": 2},
                      sort_keys=True)
     return hashlib.sha256(raw.encode()).hexdigest()[:32]
 

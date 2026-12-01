@@ -937,14 +937,15 @@ def test_a_doctest_whose_result_is_printed_output_is_checked_and_replayed():
     assert call(key, imp["operation"], {"until": 3})["output"] == {"result": ["tick 0", "tick 1", "tick 2"]}
 
 
-def test_discovery_checks_a_model_example_with_the_smallest_downloaded_variant(tmp_path, monkeypatch):
+def test_discovery_checks_a_model_example_with_the_smallest_downloaded_variant(monkeypatch):
     import ast as _ast
+    import json as _json
     from app.imports import runner, weights
-    ck = tmp_path / "torch" / "hub" / "checkpoints"
-    ck.mkdir(parents=True)
-    for name, size in (("depth_v2_vits.pth", 10), ("depth_v2_vitb.pth", 40), ("depth_v2_vitl.pth", 130), ("other.bin", 999)):
-        (ck / name).write_bytes(b"0" * size)
-    monkeypatch.setenv("TORCH_HOME", str(tmp_path / "torch"))
+    sizes = {"depth_v2_vits.pth": 99, "depth_v2_vitb.pth": 390, "depth_v2_vitl.pth": 1341,   # vitl: over budget
+             "depth_v2_metric_vits.pth": 99, "other.bin": 5}
+    variants = weights.variant_map(sizes, downloaded={"depth_v2_vits.pth", "depth_v2_vitb.pth", "other.bin"})
+    assert variants["vitl"] == "vits" and variants["vitb"] == "vits"      # even the variant that wasn't downloaded
+    monkeypatch.setenv("COGNEX_WEIGHT_VARIANTS", _json.dumps(variants))
     monkeypatch.setattr(runner, "_VARIANTS", None)
     src = ("configs = {'vits': 1, 'vitl': 3}\n"          # dict literals are left alone
            "encoder = 'vitl'\n"

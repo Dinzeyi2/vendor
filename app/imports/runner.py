@@ -423,33 +423,15 @@ _VARIANTS: Optional[Dict[str, str]] = None
 
 
 def _variants() -> Dict[str, str]:
-    """Model-size variants among the downloaded weights: files that differ only by one name token
-    (depth_anything_v2_vits.pth / _vitb / _vitl) -> {larger token: smallest token}."""
+    """{variant token: smallest downloaded variant}, computed by the trusted weights step (it knows
+    every linked weight file, including the ones too large to download)."""
     global _VARIANTS
     if _VARIANTS is None:
-        files: Dict[str, int] = {}
-        home = os.environ.get("TORCH_HOME")
-        d = os.path.join(home, "hub", "checkpoints") if home else None
-        if d and os.path.isdir(d):
-            for f in os.listdir(d):
-                try:
-                    files[f] = os.path.getsize(os.path.join(d, f))
-                except OSError:
-                    pass
-        groups: Dict[str, list] = {}
-        for f, size in files.items():
-            parts = re.split(r"([_.-])", f)
-            for i, tok in enumerate(parts):
-                if tok and tok not in "_.-" and not tok.isdigit():
-                    groups.setdefault("".join(parts[:i]) + "\0" + "".join(parts[i + 1:]), []).append((size, tok))
-        out: Dict[str, str] = {}
-        for members in groups.values():
-            if len(members) >= 2:
-                small_size, small = min(members)
-                for size, tok in members:
-                    if tok != small and size > small_size:
-                        out.setdefault(tok, small)
-        _VARIANTS = out
+        try:
+            raw = json.loads(os.environ.get("COGNEX_WEIGHT_VARIANTS") or "{}")
+            _VARIANTS = {str(k): str(v) for k, v in raw.items()} if isinstance(raw, dict) else {}
+        except ValueError:
+            _VARIANTS = {}
     return _VARIANTS
 
 

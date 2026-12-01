@@ -88,6 +88,9 @@ def run(sandbox_mode: str, payload: Dict[str, Any], *, paths: List[str], timeout
     strict = mode() == "strict"
     owns = strict and hasattr(os, "chown") and os.geteuid() == 0
     prof = PROFILES[profile]
+    free = _container_free_mb()
+    if free is not None:   # a limit above what the container has would end in the kernel's SIGKILL
+        memory_mb = max(512, min(memory_mb or prof["memory_mb"], free - CONTAINER_RESERVE_MB))
     try:
         if owns:
             os.chown(scratch, uid, uid)
@@ -138,6 +141,23 @@ def run(sandbox_mode: str, payload: Dict[str, Any], *, paths: List[str], timeout
         if owns and writable:
             _own([Path(p) for p in writable], 0)
         shutil.rmtree(scratch, ignore_errors=True)
+
+
+CONTAINER_RESERVE_MB = 768   # kept free for the server itself
+
+
+def _container_free_mb() -> Optional[int]:
+    """Memory the container can still give a new process (cgroup limit minus current use), or None."""
+    for limit, used in (("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current"),
+                        ("/sys/fs/cgroup/memory/memory.limit_in_bytes", "/sys/fs/cgroup/memory/memory.usage_in_bytes")):
+        try:
+            lim = Path(limit).read_text().strip()
+            if lim == "max" or int(lim) > 1 << 50:
+                return None
+            return (int(lim) - int(Path(used).read_text().strip())) // (1024 * 1024)
+        except (OSError, ValueError):
+            continue
+    return None
 
 
 def _server_memory() -> str:
