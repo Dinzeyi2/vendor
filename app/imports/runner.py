@@ -366,8 +366,11 @@ FILE_EXT = re.compile(r"(?i)\.(png|jpe?g|bmp|tiff?|webp|gif|gpx|kml|geojson|json
                       r"flac|pdf|las|laz|ply|obj|stl|npy|npz|parquet|xlsx?|svg|mp4|fasta|fa|fastq|pdb)$")
 WRAPPERS = {"list", "tuple", "dict", "set", "sorted", "str", "repr", "len", "round", "float", "int", "sum", "min", "max",
             "print", "next", "iter", "abs", "bool", "frozenset", "reversed", "enumerate", "display", "pprint"}
-SAMPLE_DIRS = ("assets", "asset", "examples", "example", "demo", "demos", "samples", "sample", "data", "test_files",
-               "testdata", "test_data", "tests", "test", "images", "imgs", "fixtures", "docs")
+# where repositories keep example inputs, best first (assets/ and docs/ are mostly README figures)
+SAMPLE_DIRS = ("examples", "example", "samples", "sample", "demo", "demos", "test_data", "testdata", "test_files",
+               "data", "fixtures", "tests", "test", "images", "imgs", "inputs", "input", "assets", "asset", "docs")
+FIGURE_NAMES = re.compile(r"(?i)teaser|banner|logo|header|overview|pipeline|architecture|arch|framework|figure|fig\d|"
+                          r"badge|screenshot|comparison|results?_|demo\.gif")
 MAX_PARAMS, MAX_PROGRAM = 30, 100_000
 _REPO_FILES: Optional[List[str]] = None
 
@@ -399,7 +402,13 @@ def _sample_file(path: str, reader: str) -> Optional[str]:
 
     def rank(f: str):
         parts = [p.lower() for p in f.replace("\\", "/").split("/")[:-1]]
-        return (not any(p in SAMPLE_DIRS for p in parts), len(parts), f)
+        where = min((SAMPLE_DIRS.index(p) for p in parts if p in SAMPLE_DIRS), default=len(SAMPLE_DIRS))
+        try:
+            size = os.path.getsize(f)
+        except OSError:
+            size = 1 << 40
+        # an example input from an examples/samples folder, not a README figure; modest files first
+        return (bool(FIGURE_NAMES.search(os.path.basename(f))), where, size > 2 * 1024 * 1024, size, f)
     hits = sorted((f for f in _repo_files() if os.path.splitext(f)[1].lower() in wanted), key=rank)
     for f in hits:
         try:

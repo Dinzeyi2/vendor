@@ -963,3 +963,15 @@ def test_crashes_say_which_limit_stopped_the_process():
     assert "CPU time (905 s)" in _crash_reason(-24, "", 8192, 905)
     assert "killed" in _crash_reason(-9, "", 8192, 905)
     assert "SIGSEGV" in _crash_reason(-11, "", 8192, 905)
+
+
+def test_a_placeholder_image_is_an_example_input_not_a_readme_figure(tmp_path, monkeypatch):
+    from app.imports import runner
+    (tmp_path / "assets" / "examples").mkdir(parents=True)
+    (tmp_path / "assets" / "teaser.png").write_bytes(b"x" * 5000)            # the README's wide banner
+    (tmp_path / "assets" / "DA-2K.png").write_bytes(b"x" * 9000)
+    (tmp_path / "assets" / "examples" / "demo02.jpg").write_bytes(b"x" * 3000)
+    (tmp_path / "assets" / "examples" / "demo01.jpg").write_bytes(b"x" * 2000)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(runner, "_REPO_FILES", None)
+    assert runner._sample_file("your/image/path", "imread").replace("\\", "/") == "assets/examples/demo01.jpg"
