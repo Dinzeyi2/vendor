@@ -1,7 +1,7 @@
 """Worker profiles: the resources an import gets, chosen from what the repo actually needs.
 
-Every import starts on `standard`. When a measurement crosses a standard limit (a repository over
-25 MB, dependencies over 400 MB, a native or Node build, a project that declares heavy ML
+Every import starts on `standard` (repositories up to 100 MB). When a measurement crosses a standard
+limit (a repository over 100 MB, dependencies over 1 GB, a native or Node build, a project that declares heavy ML
 frameworks), it moves to `large` instead of failing, up to `large`'s hard ceilings and the free
 disk space. A repo configuration can also ask for a profile ("profile": "large").
 
@@ -16,7 +16,7 @@ from typing import Any, Dict, Iterable
 
 MB = 1024 * 1024
 PROFILES: Dict[str, Dict[str, Any]] = {
-    "standard": {"download_mb": 25, "extracted_mb": 100, "files": 5000, "deps_mb": 400,
+    "standard": {"download_mb": 100, "extracted_mb": 400, "files": 20000, "deps_mb": 1024,
                  "build_memory_mb": 6144, "build_timeout": 1500,
                  "call_memory_mb": 2048, "call_timeout": 30, "call_timeout_max": 120},
     "large": {"download_mb": 300, "extracted_mb": 1500, "files": 60000, "deps_mb": 6144,

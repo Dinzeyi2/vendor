@@ -91,23 +91,55 @@ def _pins_from(report: Path) -> List[str]:
     return pins
 
 
+def _name(req: str) -> str:
+    return re.split(r"[\s\[<>=!~;@(]", req.strip(), 1)[0].lower().replace("_", "-")
+
+
 def _with_source_builds(args: List[str], site: Path, timeout: float) -> subprocess.CompletedProcess:
-    """pip install, wheels only. A requirement that exists only as source (no wheel at all) is fetched
-    as its pinned sdist, built into a wheel in the offline sandbox, and the install retried with it."""
+    """pip install, wheels only. A requirement with no usable wheel is, in order:
+      1. built from its pinned source release in the offline sandbox (pure-Python sdists), else
+      2. relaxed to the newest version that has a wheel, when the repo itself asked for it (an old
+         exact pin like pyproj==2.6.1 whose source needs system libraries Cognex doesn't have)."""
     wheelhouse = site.parent / "wheelhouse"
-    built: List[str] = []
-    for _ in range(MAX_SOURCE_BUILDS + 1):
+    args = list(args)
+    tried: List[str] = []
+    for _ in range(2 * MAX_SOURCE_BUILDS + 1):
         extra = ["--find-links", str(wheelhouse)] if wheelhouse.is_dir() else []
         proc = _pip([*args[:1], *extra, *args[1:]], timeout)
         m = re.search(r"No matching distribution found for ([^\s]+)", proc.stderr)
-        if proc.returncode == 0 or not m or len(built) >= MAX_SOURCE_BUILDS:
+        if proc.returncode == 0 or not m or len(tried) >= 2 * MAX_SOURCE_BUILDS:
             return proc
         req = m.group(1)
-        if req in built:
+        if req in tried:
             return proc
-        sources.build_wheel(req, wheelhouse, site.parent)  # raises ImportFailure with the exact reason
-        built.append(req)
+        tried.append(req)
+        try:
+            sources.build_wheel(req, wheelhouse, site.parent)
+            continue
+        except ImportFailure as failure:
+            mine = [i for i, a in enumerate(args) if not a.startswith("-") and _name(a) == _name(req)
+                    and a.strip().lower() != _name(req)]
+            if not mine:
+                raise failure
+            for i in mine:  # the repo's own requirement: take the newest release that has a wheel
+                args[i] = _name(req) + (";" + args[i].split(";", 1)[1] if ";" in args[i] else "")
     return proc
+
+
+def published_wheel(name: str, version: str | None, dest: Path, timeout: float = 600) -> Path | None:
+    """The project's own released wheel from PyPI (this version if it has one, else the newest), or None.
+    Downloading a wheel runs no code."""
+    if not name or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", name):
+        return None
+    dest.mkdir(parents=True, exist_ok=True)
+    version = (version or "").lstrip("vV")
+    for spec in ([f"{name}=={version}"] if re.fullmatch(r"\d+(\.\d+)*", version or "") else []) + [name]:
+        proc = _pip(["download", "--no-deps", "--only-binary=:all:", "--index-url", INDEX, "--dest", str(dest), spec],
+                    timeout)
+        found = sorted(dest.glob("*.whl"))
+        if proc.returncode == 0 and found:
+            return found[0]
+    return None
 
 
 def install(requirements: List[str], site: Path, timeout: float = 900, skip_satisfied: bool = True) -> List[str]:

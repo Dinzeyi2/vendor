@@ -12,7 +12,8 @@ Operator (X-API-Key = the operator key): add a GitHub repo and publish it for ev
                                           the same pipeline; with "publish" it goes live for all customers
                                           as soon as it is Ready
 - GET  /v1/admin/imports                 Cognex's imports and everything published
-- GET  /v1/admin/imports/{id}
+- GET  /v1/admin/imports/all?status_filter=failed   every customer's imports + failure counts (diagnostics)
+- GET  /v1/admin/imports/{id}             any import, any customer
 - POST /v1/admin/imports/{id}/publish    {"name": "category.action", optional "summary", "when_to_use"}
 - POST /v1/admin/imports/{id}/unpublish
 - POST /v1/admin/imports/{id}/refresh-attribution   re-detect license + copyright from the pinned commit
@@ -184,12 +185,31 @@ def admin_list(request: Request):
     return {"imports": [{**jobs.public_view(r, base), "owner": r["customer_id"]} for r in _call(jobs.list_all)]}
 
 
+@router.get("/v1/admin/imports/all", dependencies=[Depends(require_operator)], include_in_schema=False)
+def admin_list_every(request: Request, status_filter: Optional[str] = None, limit: int = 500):
+    """Operator diagnostics: every customer's imports with their full failure details, plus counts by
+    status and by failure code (what customers actually hit)."""
+    if status_filter not in (None, "queued", "running", "ready", "failed"):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "status_filter must be queued, running, ready or failed")
+    rows = _call(jobs.list_every, max(1, min(limit, 2000)), status_filter)
+    base = _base_url(request)
+    by_status, by_code = {}, {}
+    for r in rows:
+        by_status[r["status"]] = by_status.get(r["status"], 0) + 1
+        if r["status"] == "failed":
+            by_code[r["failure_code"]] = by_code.get(r["failure_code"], 0) + 1
+    return {"total": len(rows), "by_status": by_status,
+            "failures_by_code": dict(sorted(by_code.items(), key=lambda kv: -kv[1])),
+            "imports": [{**jobs.public_view(r, base), "owner": r["customer_id"], "attempts": r["attempts"],
+                         "pins": r["pins"]} for r in rows]}
+
+
 @router.get("/v1/admin/imports/{import_id}", dependencies=[Depends(require_operator)], include_in_schema=False)
 def admin_get(import_id: uuid.UUID, request: Request):
-    row = _call(jobs.get_any, import_id)
-    if row is None or (row["customer_id"] != jobs.OPERATOR_OWNER and not row["published_name"]):
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "import not found")  # customers' imports stay private
-    return jobs.public_view(row, _base_url(request))
+    row = _call(jobs.get_any, import_id)          # the operator sees every import (diagnostics)
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "import not found")
+    return {**jobs.public_view(row, _base_url(request)), "owner": row["customer_id"]}
 
 
 @router.post("/v1/admin/imports/{import_id}/publish", dependencies=[Depends(require_operator)],

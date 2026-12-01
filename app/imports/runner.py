@@ -527,16 +527,9 @@ def discover(payload: dict) -> dict:
             reasons = "; ".join(f"{c['name']}: {c['why']}" for c in scored[:5])
             return {"ok": False, "code": "unsupported_input",
                     "reason": f"No public function has inputs Cognex can express as JSON ({reasons})."[:900]}
+        # Several plausible functions: take the best-ranked one (the others are listed as alternatives,
+        # and POST /v1/admin/imports/{id}/entry-point saves another choice as the repo configuration).
         top = usable[0]
-        rivals = [c for c in usable[1:] if c["score"] >= top["score"] - 1]
-        if rivals or top["score"] < 2:
-            names = [top["name"]] + [c["name"] for c in rivals]
-            return {"ok": False, "code": "multiple_entry_points",
-                    "reason": ("Several functions look like the main algorithm: " if rivals else
-                               "Cognex couldn't tell which function is the main algorithm. Candidates: ")
-                    + ", ".join(f"{n}()" for n in names[:6])
-                    + ". Resubmit with entry_point set to the one you want.",
-                    "candidates": names[:10]}
         chosen = top
     if chosen["params"] is None:
         return {"ok": False, "code": "unsupported_input", "reason": f"{chosen['name']}(): {chosen['why']}."}

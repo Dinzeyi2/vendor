@@ -134,6 +134,13 @@ def build_requires(project: Path) -> List[str]:
     return DEFAULT_BUILD_REQUIRES
 
 
+def build_path(buildenv: Path) -> str:
+    """PATH for a build: the build tools' own programs (meson, ninja, cython...) first."""
+    import os
+    rest = os.environ.get("PATH", "") if sys.platform == "win32" else "/usr/local/bin:/usr/bin:/bin"
+    return os.pathsep.join([str(buildenv / ("Scripts" if sys.platform == "win32" else "bin")), rest])
+
+
 def build_wheel(req: str, wheelhouse: Path, workdir: Path) -> Path:
     """Build the pinned source release of `req` into `wheelhouse`; returns the wheel."""
     from app.imports import installer, sandbox
@@ -141,6 +148,7 @@ def build_wheel(req: str, wheelhouse: Path, workdir: Path) -> Path:
     name, version, record = pin(req)
     wheelhouse.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix="sdist-", dir=str(workdir)))
+    tmp.chmod(0o755)   # mkdtemp makes it 0700: the sandbox's unprivileged uid must be able to enter it
     try:
         project = _extract(_fetch(record, tmp), tmp / "src")
         buildenv = tmp / "buildenv"
@@ -150,7 +158,8 @@ def build_wheel(req: str, wheelhouse: Path, workdir: Path) -> Path:
         res = sandbox.run("exec", {"steps": [{"argv": [sys.executable, "-m", "pip", "wheel", "--no-deps",
                                                        "--no-build-isolation", "--no-index", "--wheel-dir", str(out),
                                                        str(project)], "cwd": str(project)}],
-                                   "env": {"PYTHONPATH": str(buildenv), "PYTHONNOUSERSITE": "1", "PIP_NO_INDEX": "1",
+                                   "env": {"PYTHONPATH": str(buildenv), "PATH": build_path(buildenv),
+                                           "PYTHONNOUSERSITE": "1", "PIP_NO_INDEX": "1",
                                            "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_NO_INPUT": "1",
                                            "SETUPTOOLS_SCM_PRETEND_VERSION": version},
                                    "timeout": BUILD_TIMEOUT},

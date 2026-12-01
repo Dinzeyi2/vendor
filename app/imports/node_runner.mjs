@@ -186,11 +186,7 @@ async function discover() {
     if (!usable.length) fail("needs_configuration", "No README example calls an exported function with JSON-compatible " +
       "arguments, so Cognex can't infer the inputs. Exported functions: " + scored.slice(0, 12).map((c) => c.name).join(", "),
       { candidates: scored.slice(0, 10).map((c) => c.name) });
-    const top = usable[0], rivals = usable.slice(1).filter((c) => c.score >= top.score - 1);
-    if (rivals.length || top.score < 2) fail("multiple_entry_points", "Several exported functions look like the main " +
-      "one: " + [top, ...rivals].slice(0, 6).map((c) => c.name + "()").join(", ") + ". Set entry_point.",
-      { candidates: [top, ...rivals].slice(0, 10).map((c) => c.name) });
-    chosen = top;
+    chosen = usable[0];   // several plausible exports: the best-ranked one (the others are alternatives)
   }
   if (!chosen.ok.length) fail("needs_configuration", `No README example calls ${chosen.name}() with JSON-compatible arguments.`);
   const call = chosen.ok[0];

@@ -104,6 +104,7 @@ def public_view(row: Dict[str, Any], base_url: str) -> Dict[str, Any]:
             "worker_profile": (row.get("spec") or {}).get("profile", "standard"),
             **({"assets_source": row["spec"]["assets_source"]} if (row.get("spec") or {}).get("assets_source") else {}),
             **({"verified_asset": row["spec"]["verified_asset"]} if (row.get("spec") or {}).get("verified_asset") else {}),
+            **{k: row["spec"][k] for k in ("alternatives", "package_source") if (row.get("spec") or {}).get(k)},
             "license": {"spdx": row["license_spdx"], "copyright": m["built_on"]["copyright"]},
             "example_request": {
                 "method": "POST", "url": f"{base_url}/v1/execute",
@@ -237,6 +238,14 @@ def get_any(import_id: uuid.UUID) -> Optional[Dict[str, Any]]:
     with db.pool().connection() as conn:
         r = conn.execute(f"SELECT {COLUMNS} FROM github_imports WHERE id = %s", (import_id,)).fetchone()
     return _row(r) if r else None
+
+
+def list_every(limit: int = 500, status: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Operator diagnostics: every import of every customer, newest first."""
+    with db.pool().connection() as conn:
+        rows = conn.execute(f"SELECT {COLUMNS} FROM github_imports WHERE (%s::text IS NULL OR status = %s) "
+                            f"ORDER BY created_at DESC LIMIT %s", (status, status, limit)).fetchall()
+    return [_row(r) for r in rows]
 
 
 def list_all(limit: int = 200) -> List[Dict[str, Any]]:

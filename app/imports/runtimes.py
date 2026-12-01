@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.config import ROOT, node_bin, node_headers, npm_cli, tool
-from app.imports import installer, packaging, profiles, sandbox
+from app.imports import installer, packaging, profiles, sandbox, sources
 from app.imports.github import ImportFailure
 from app.imports.plan import NeedsConfig, NeedsRuntime
 
@@ -231,6 +231,42 @@ def _deps(requires: List[str]) -> List[str]:
     return out
 
 
+def _norm_dist(name: Optional[str]) -> str:
+    return re.sub(r"[-_.]+", "-", (name or "").lower())
+
+
+def _dist_name(proj: Path, py: Dict[str, Any]) -> Optional[str]:
+    """The project's distribution name, as declared (pyproject.toml, setup.cfg or setup.py; read as data)."""
+    if py.get("name"):
+        return py["name"]
+    cfg = proj / "setup.cfg"
+    if cfg.is_file():
+        m = re.search(r"(?m)^\s*name\s*=\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*$", cfg.read_text(encoding="utf-8", errors="replace"))
+        if m:
+            return m.group(1)
+    setup = proj / "setup.py"
+    if setup.is_file():
+        try:
+            name = packaging._setup_py(setup.read_text(encoding="utf-8", errors="replace")).get("name")
+        except Exception:  # noqa: BLE001 - unparseable setup.py
+            name = None
+        if isinstance(name, str):
+            return name
+    return None
+
+
+def _python_source_tree(proj: Path, plan: Dict[str, Any], site: Path, pins: Optional[List[str]], extra: List[str],
+                        failure: ImportFailure) -> Dict[str, Any]:
+    """Use the package straight from the repository (no build), with its dependencies as wheels."""
+    info = packaging.analyze(proj, plan.get("repo_name", ""))
+    if pins:
+        installer.reinstall(pins, site)
+    new_pins = pins or installer.install(info.dependencies + list(plan["python"].get("requires") or []) + extra, site)
+    return {"runtime": "python", "module": plan.get("package") or info.module, "paths": [str(info.root), str(site)],
+            "readme": info.readme, "summary": info.description, "pins": pins or new_pins, "scripts": {},
+            "package_source": "the repository's source tree (its build failed: " + failure.reason[:200] + ")"}
+
+
 def python_build(src: Path, plan: Dict[str, Any], out: Path, commit: str, pins: Optional[List[str]]) -> Dict[str, Any]:
     py = plan["python"]
     proj = _copy_src(src, plan, out / "src")
@@ -248,17 +284,40 @@ def python_build(src: Path, plan: Dict[str, Any], out: Path, commit: str, pins: 
     buildenv, wheels = out / "buildenv", out / "wheels"
     buildenv.mkdir()
     wheels.mkdir()
-    installer.install(list(py.get("build_requires") or []), buildenv)  # wheels only; skips what's installed
     version = plan.get("version") or plan.get("version_hint") or "0.0.0"
-    env = {"PYTHONPATH": str(buildenv), "PYTHONNOUSERSITE": "1", "PIP_NO_INDEX": "1", "PIP_NO_CACHE_DIR": "1",
-           "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_NO_INPUT": "1",
-           "SETUPTOOLS_SCM_PRETEND_VERSION": version, "PDM_BUILD_SCM_VERSION": version,
-           "VERSIONINGIT_VERSION": version, "MAKEFLAGS": f"-j{JOBS}", **_env_for(plan)}
-    steps = [{"argv": [sys.executable, "-m", "pip", "wheel", "--no-deps", "--no-build-isolation", "--no-index",
-                       "--wheel-dir", str(wheels), str(proj)], "cwd": str(proj)}]
-    steps += [{"argv": c, "cwd": str(proj)} for c in (plan.get("build") or {}).get("commands", [])]
-    _steps(steps, network=False, writable=[proj, wheels, buildenv], paths=[str(buildenv)], timeout=BUILD_TIMEOUT,
-           env=env, plan=plan)
+    # The project's own released wheel: compiled projects (C/C++/Cython/Rust extensions, system libraries
+    # such as PROJ or libspatialindex) ship working binaries on PyPI that a build worker can't reproduce.
+    dist = _dist_name(proj, py)
+    pinned = next((p.split("==", 1)[1] for p in pins or [] if "==" in p and _norm_dist(p.split("==")[0]) == _norm_dist(dist)),
+                  None)
+    released = installer.published_wheel(dist, pinned or version, out / "released") if dist else None
+    source = "pypi" if released and not released.name.endswith("-none-any.whl") else "source"
+    if source == "source":
+        try:
+            installer.install(list(py.get("build_requires") or []), buildenv)  # wheels only; skips what's installed
+            env = {"PYTHONPATH": str(buildenv), "PATH": sources.build_path(buildenv), "PYTHONNOUSERSITE": "1",
+                   "PIP_NO_INDEX": "1", "PIP_NO_CACHE_DIR": "1", "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+                   "PIP_NO_INPUT": "1", "SETUPTOOLS_SCM_PRETEND_VERSION": version, "PDM_BUILD_SCM_VERSION": version,
+                   "VERSIONINGIT_VERSION": version, "MAKEFLAGS": f"-j{JOBS}", **_env_for(plan)}
+            steps = [{"argv": [sys.executable, "-m", "pip", "wheel", "--no-deps", "--no-build-isolation", "--no-index",
+                               "--wheel-dir", str(wheels), str(proj)], "cwd": str(proj)}]
+            steps += [{"argv": c, "cwd": str(proj)} for c in (plan.get("build") or {}).get("commands", [])]
+            _steps(steps, network=False, writable=[proj, wheels, buildenv], paths=[str(buildenv)],
+                   timeout=BUILD_TIMEOUT, env=env, plan=plan)
+            if not list(wheels.glob("*.whl")):
+                raise ImportFailure("build_failed", "The build finished but produced no wheel.")
+        except ImportFailure as failure:
+            if released:            # a pure-Python release of the same project
+                source = "pypi"
+            else:                   # last resort: import straight from the source tree
+                try:
+                    return _python_source_tree(proj, plan, site, pins, extra, failure)
+                except ImportFailure:
+                    raise failure from None
+    if source == "pypi":
+        for old in wheels.glob("*.whl"):
+            old.unlink()
+        shutil.copyfile(released, wheels / released.name)
     built = sorted(wheels.glob("*.whl"))
     if not built:
         raise ImportFailure("build_failed", "The build finished but produced no wheel.")
@@ -268,6 +327,8 @@ def python_build(src: Path, plan: Dict[str, Any], out: Path, commit: str, pins: 
         new_pins = pins
     else:
         new_pins = installer.install(_deps(meta["requires"]) + extra, site)
+        if source == "pypi" and meta.get("name"):   # rebuilds fetch the very same release
+            new_pins = sorted(set(new_pins) | {f"{meta['name']}=={built[0].name.split('-')[1]}"})
     installer.install_wheel(built[0], site)
     wanted = plan.get("package")
     mods = meta["modules"]
@@ -275,6 +336,7 @@ def python_build(src: Path, plan: Dict[str, Any], out: Path, commit: str, pins: 
     keys = {norm(meta.get("name")), norm(plan.get("repo_name")), norm(py.get("name"))}
     module = wanted or next((m for m in mods if norm(m) in keys), None) or (mods[0] if len(mods) == 1 else None)
     return {"runtime": "python", "module": module, "modules": mods, "paths": [str(site)], "wheel": built[0].name,
+            "package_source": "released wheel (PyPI)" if source == "pypi" else "built from the repository",
             "readme": _readme(proj), "summary": meta.get("summary") or "", "pins": new_pins,
             "scripts": meta["scripts"] or py.get("scripts") or {}}
 
@@ -544,8 +606,17 @@ def discover(plan: Dict[str, Any], build: Dict[str, Any], entry_point: Optional[
             return _verify_configured(plan, build, op, "chain",
                                       {"kind": "chain", "target": op["target"], "args": op.get("args", {}),
                                        "positional": op.get("positional", []), "then": op.get("then", [])})
-        if not build.get("module"):
+        if not build.get("module"):  # several top-level modules: the first one that has a usable function
             mods = build.get("modules") or []
+            for m in mods[:6]:
+                probe = sandbox.run("discover", {"module": m, "repo_name": plan.get("repo_name", ""),
+                                                 "readme": build.get("readme"), "entry_point": entry},
+                                    paths=build["paths"], timeout=DISCOVER_TIMEOUT, scratch_root=_scratch(),
+                                    memory_mb=_mem(plan))
+                if probe.get("ok"):
+                    build = {**build, "module": m}
+                    break
+        if not build.get("module"):
             raise NeedsConfig("The built package contains several top-level modules (" + ", ".join(mods[:8])
                               + "); Cognex couldn't tell which one is the library.",
                               [{"field": "package", "why": "the module to import"}], {"package": mods[0] if mods else "name"},
@@ -575,7 +646,10 @@ def discover(plan: Dict[str, Any], build: Dict[str, Any], entry_point: Optional[
                               code=str(res.get("code")),
                               **({"candidates": res["candidates"][:10]} if isinstance(res.get("candidates"), list) else {}))
         res = _discovered(res)
-        return {"spec": {"kind": "function", "module": res["module"], "function": res["function"], "params": res["params"]},
+        alternatives = [c["name"] for c in res.get("candidates") or [] if isinstance(c, dict) and c.get("name") != res["function"]]
+        return {"spec": {"kind": "function", "module": res["module"], "function": res["function"], "params": res["params"],
+                         **({"alternatives": alternatives[:9]} if alternatives and not entry else {}),
+                         **({"package_source": build["package_source"]} if build.get("package_source") else {})},
                 "function": res["function"], "summary": res.get("summary") or build.get("summary") or "",
                 "input_schema": res["input_schema"], "sample_inputs": res["sample_inputs"],
                 "sample_output": res["sample_output"], "signature": res.get("signature"), "_raw": res}

@@ -33,9 +33,13 @@ is Ready, private to that customer.
     `/openapi.json` or from route declarations; each call starts the service.
   - `profiles.py`: worker profiles, `standard` or `large`. One is chosen from measured repo and
     dependency size, heavy ML dependencies, or a build that ran out of time or memory. Never per repo.
-- Several plausible entry points → `multiple_entry_points` with candidates.
-  `POST /v1/admin/imports/{id}/entry-point` saves the choice in the repo configuration and re-runs
-  the repo's imports.
+- Several plausible entry points → the best-ranked one is used and the others are listed as
+  `alternatives`. `POST /v1/admin/imports/{id}/entry-point` saves another choice in the repo
+  configuration and re-runs the repo's failed imports.
+- Python packages: built from the repo; a project that publishes a compiled wheel on PyPI (same
+  declared name) uses that wheel instead. If the build fails: the released wheel, else the source
+  tree. A dependency with no wheel: its sdist is built in the sandbox, else an old pin from the repo
+  is relaxed to the newest version that has a wheel. `package_source` says which was used.
 - Every import records an `output_schema` (inferred from the verified response) next to its input schema.
 - **A new repo is a configuration change; new backend code is only for a new runtime type.**
   When detection can't settle something, the failure lists `missing` fields and gives a

@@ -78,6 +78,8 @@ def env(monkeypatch, database_url, tmp_path, build_cache):
     monkeypatch.setattr(github, "resolve_commit", fake_commit)
     monkeypatch.setattr(jobs, "FETCH", fake_fetch)
     monkeypatch.setattr(jobs, "VERIFY", verify_in_process)
+    from app.imports import installer
+    monkeypatch.setattr(installer, "published_wheel", lambda *a, **k: None)   # fixtures aren't on PyPI
     private.invalidate()
     yield
     private.invalidate()
@@ -298,7 +300,6 @@ def test_import_records_the_projects_attribution_and_the_operator_can_refresh_it
 
 # -- failures: a specific reason, never callable ---------------------------------------------------------
 @pytest.mark.parametrize("repo, code, words", [
-    ("ambiguous", "multiple_entry_points", "mean_of(), median_of()"),
     ("compiled", "unsupported_build", "compiled/_fast.c"),
     ("failing", "test_failed", "documentation says 3"),
     ("noreturn", "unsupported_output", "returned nothing"),
@@ -317,19 +318,23 @@ def test_failed_imports_say_why_and_are_never_callable(repo, code, words):
     assert balance(c) == 10
 
 
-def test_ambiguous_repo_can_be_retried_with_an_entry_point():
+def test_several_plausible_functions_pick_the_best_ranked_and_list_the_others():
     c = new_customer()
     key = key_for(c)
     import_id = submit(c, "ambiguous").json()["id"]
     run_worker()
-    failed = status_of(c, import_id)
-    assert failed["failure"]["details"]["candidates"] == ["mean_of", "median_of"]
-    r = submit(c, "ambiguous", entry_point="median_of")
-    assert r.status_code == 202 and r.json()["id"] == import_id
-    run_worker()
     imp = status_of(c, import_id)
+    assert imp["status"] == "ready", imp                                    # no question: it just works
+    picked = imp["operation"].split(".")[1]
+    assert picked in ("mean_of", "median_of") and imp["alternatives"] == [
+        {"mean_of": "median_of", "median_of": "mean_of"}[picked]]
+    other = new_customer()                                                  # an explicit choice still wins
+    k2 = key_for(other)
+    import_id = submit(other, "ambiguous", entry_point="median_of").json()["id"]
+    run_worker()
+    imp = status_of(other, import_id)
     assert imp["status"] == "ready" and imp["operation"] == "ambiguous.median_of"
-    res = execute(key, [{"id": "1", "operation": "ambiguous.median_of", "inputs": {"values": [5, 1, 3, 2]}}]).json()
+    res = execute(k2, [{"id": "1", "operation": "ambiguous.median_of", "inputs": {"values": [5, 1, 3, 2]}}]).json()
     assert res["results"][0]["output"] == {"result": 2.5}
 
 
@@ -449,8 +454,12 @@ def test_publish_rules():
     r = admin("POST", "/v1/admin/imports", json={"url": "https://github.com/cognex-fixtures/typed"})
     own = r.json()["id"]
     run_worker()
-    # a customer's import stays private: the operator can't see or publish it
-    assert admin("GET", f"/v1/admin/imports/{customer_import}").status_code == 404
+    # a customer's import: the operator can see it (diagnostics) but never publish it
+    seen = admin("GET", f"/v1/admin/imports/{customer_import}").json()
+    assert seen["owner"] == c and seen["status"] == "ready"
+    listing = admin("GET", "/v1/admin/imports/all").json()
+    assert customer_import in [i["id"] for i in listing["imports"]] and listing["by_status"]["ready"] >= 2
+    assert client.get("/v1/admin/imports/all", headers=site(c)).status_code in (401, 403)   # operator only
     assert admin("POST", f"/v1/admin/imports/{customer_import}/publish",
                  json={"name": "text.decorate_x"}).json()["error"] == "not_publishable"
     assert admin("POST", f"/v1/admin/imports/{own}/publish", json={"name": "Bad Name"}).json()["error"] == "invalid_name"
@@ -643,21 +652,19 @@ def test_node_http_service_routes_come_from_its_source():
     assert res["output"]["body"] == {"words": 3, "longest": "fifteen"}, res
 
 
-def test_several_plausible_endpoints_are_listed_and_the_choice_is_saved_as_configuration():
+def test_several_plausible_endpoints_pick_one_and_the_picker_saves_another_as_configuration():
     c = new_customer()
     key = key_for(c, credits=2)
     imp = ready(c, "pyservice2")
-    assert imp["status"] == "failed" and imp["failure"]["code"] == "multiple_entry_points", imp
-    assert set(imp["failure"]["details"]["candidates"]) == {"POST /upper", "POST /lower"}
+    assert imp["status"] == "ready", imp                                    # the first endpoint, no question
     r = admin("POST", f"/v1/admin/imports/{imp['id']}/entry-point", json={"entry_point": "POST /lower"})
-    assert r.status_code == 200 and imp["id"] in r.json()["requeued_imports"], r.text
+    assert r.status_code == 200, r.text
     assert admin("GET", "/v1/admin/repo-configs/cognex-fixtures/pyservice2").json()["config"] == {"entry_point": "POST /lower"}
-    run_worker()
-    imp = status_of(c, imp["id"])
+    other = new_customer()            # the next import of the repo uses the saved choice
+    k2 = key_for(other, credits=2)
+    imp = ready(other, "pyservice2")
     assert imp["status"] == "ready", imp
-    assert call(key, imp["operation"], {"body": {"text": "MiXeD"}})["output"]["body"] == {"text": "mixed"}
-    other = new_customer()            # the next import of the repo uses the saved choice: no question asked
-    assert ready(other, "pyservice2")["status"] == "ready"
+    assert call(k2, imp["operation"], {"body": {"text": "MiXeD"}})["output"]["body"] == {"text": "mixed"}
 
 
 def test_function_imports_publish_a_response_schema_and_their_worker_profile():
@@ -671,10 +678,11 @@ def test_function_imports_publish_a_response_schema_and_their_worker_profile():
 def test_heavy_dependencies_move_an_import_to_the_large_worker_profile():
     from app.imports import profiles
     assert profiles.choose(extracted_bytes=10 * profiles.MB) == "standard"
-    assert profiles.choose(download_bytes=30 * profiles.MB) == "large"        # the old 25 MB download failure
-    assert profiles.choose(deps_bytes=500 * profiles.MB) == "large"            # the old 400 MB failure
+    assert profiles.choose(download_bytes=90 * profiles.MB) == "standard"     # repos up to 100 MB: standard
+    assert profiles.choose(download_bytes=150 * profiles.MB) == "large"       # bigger: large, never a failure
+    assert profiles.choose(deps_bytes=1500 * profiles.MB) == "large"
     assert profiles.choose(requirements=["torch>=2", "numpy"]) == "large"
-    assert profiles.choose(download_bytes=30 * profiles.MB, requested="standard") == "standard"
+    assert profiles.choose(download_bytes=150 * profiles.MB, requested="standard") == "standard"
     assert profiles.get("large")["call_memory_mb"] > profiles.get("standard")["call_memory_mb"]
 
 
@@ -756,3 +764,68 @@ def test_frontend_samples_are_the_listing_and_successful_asset_calls_cost_one_cr
     assert balance(c) == 1                                                                     # file: 1 credit
     bad = call(key, "cssfw.assets", {"path": "nope.css"})
     assert bad["status"] == "error" and balance(c) == 1                                        # failed: free
+
+
+# -- any repo: relaxed pins, released wheels, the source tree when a build fails --------------------------
+def test_an_old_pin_without_a_buildable_source_is_relaxed_to_the_newest_wheel(monkeypatch, tmp_path):
+    import subprocess
+    from app.imports import installer, sources
+    seen = []
+
+    def fake_pip(args, timeout):
+        seen.append(list(args))
+        if "oldlib==1.0" in args:
+            return subprocess.CompletedProcess(args, 1, "", "ERROR: No matching distribution found for oldlib==1.0")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    def no_source(req, wheelhouse, workdir):
+        raise github.ImportFailure("unsupported_dependency", "building its source release failed: proj not found")
+
+    monkeypatch.setattr(installer, "_pip", fake_pip)
+    monkeypatch.setattr(sources, "build_wheel", no_source)
+    proc = installer._with_source_builds(["install", "--target", str(tmp_path / "site"), "oldlib==1.0", "other>=2"],
+                                         tmp_path / "site", 10)
+    assert proc.returncode == 0
+    assert seen[-1][-2:] == ["oldlib", "other>=2"]
+
+
+def test_a_repo_whose_build_fails_runs_from_its_source_tree(monkeypatch):
+    def broken(*a, **k):
+        raise github.ImportFailure("build_failed", "The build step failed: meson executable not found")
+    monkeypatch.setattr(runtimes, "_steps", broken)
+    c = new_customer()
+    key = key_for(c, credits=1)
+    imp = ready(c, "geodist--brokenbuild")
+    assert imp["status"] == "ready", imp
+    assert "source tree" in imp["package_source"]
+    res = call(key, imp["operation"], {"point1": [45.7597, 4.8422], "point2": [48.8567, 2.3508]})
+    assert res["status"] == "ok", res
+
+
+def test_a_repo_whose_build_fails_uses_its_released_wheel(monkeypatch, tmp_path):
+    import subprocess
+    import sys
+    from app.imports import installer
+    whl, copy = tmp_path / "dist", tmp_path / "geodist"
+    shutil.copytree(FIXTURES / "geodist", copy)                                    # this repo's own fixture
+    subprocess.run([sys.executable, "-m", "pip", "wheel", "--no-deps", "--no-build-isolation", "-w", str(whl),
+                    str(copy)], check=True, capture_output=True)
+
+    def released(name, version, dest, timeout=600):
+        assert name == "geodist"
+        dest.mkdir(parents=True, exist_ok=True)
+        target = dest / next(whl.glob("*.whl")).name
+        shutil.copyfile(next(whl.glob("*.whl")), target)
+        return target
+
+    def broken(*a, **k):
+        raise github.ImportFailure("build_failed", "proj executable not found")
+    monkeypatch.setattr(installer, "published_wheel", released)
+    monkeypatch.setattr(runtimes, "_steps", broken)
+    c = new_customer()
+    key = key_for(c, credits=1)
+    imp = ready(c, "geodist--released")
+    assert imp["status"] == "ready", imp
+    assert imp["package_source"] == "released wheel (PyPI)"
+    res = call(key, imp["operation"], {"point1": [45.7597, 4.8422], "point2": [48.8567, 2.3508]})
+    assert res["status"] == "ok", res
