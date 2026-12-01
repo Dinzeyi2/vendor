@@ -975,3 +975,47 @@ def test_a_placeholder_image_is_an_example_input_not_a_readme_figure(tmp_path, m
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(runner, "_REPO_FILES", None)
     assert runner._sample_file("your/image/path", "imread").replace("\\", "/") == "assets/examples/demo01.jpg"
+
+
+def test_free_memory_counts_page_cache_as_reclaimable(tmp_path):
+    from app.imports.sandbox import _container_free_mb
+    mb = 1024 * 1024
+    (tmp_path / "memory.max").write_text(str(7629 * mb))
+    (tmp_path / "memory.current").write_text(str(6000 * mb))               # mostly disk cache from builds
+    (tmp_path / "memory.stat").write_text(f"anon {1900 * mb}\nfile {4100 * mb}\ninactive_file {3500 * mb}\n")
+    assert _container_free_mb(tmp_path) == 7629 - (6000 - 3500)            # 5129 MB, not 1629
+    (tmp_path / "memory.max").write_text("max")
+    assert _container_free_mb(tmp_path) is None
+
+
+def test_large_code_runs_take_turns(monkeypatch):
+    import threading
+    import time as _time
+    from app.imports import sandbox
+    active, peak, lock = [0], [0], threading.Lock()
+
+    def fake_run(*a, **k):
+        with lock:
+            active[0] += 1
+            peak[0] = max(peak[0], active[0])
+        _time.sleep(0.2)
+        with lock:
+            active[0] -= 1
+        return {"ok": True}
+    monkeypatch.setattr(sandbox, "_run", fake_run)
+    heavy = [threading.Thread(target=sandbox.run, args=("call", {}), kwargs={"paths": [], "timeout": 5, "memory_mb": 8192})
+             for _ in range(3)]
+    for t in heavy:
+        t.start()
+    for t in heavy:
+        t.join()
+    assert peak[0] == 1                                                     # one large run at a time
+    peak[0] = 0
+    small = [threading.Thread(target=sandbox.run, args=("call", {}), kwargs={"paths": [], "timeout": 5, "memory_mb": 2048})
+             for _ in range(3)] + [threading.Thread(target=sandbox.run, args=("exec", {}), kwargs={
+                 "paths": [], "timeout": 5, "memory_mb": 8192, "profile": "build"})]
+    for t in small:
+        t.start()
+    for t in small:
+        t.join()
+    assert peak[0] > 1                                                      # small runs and builds aren't gated

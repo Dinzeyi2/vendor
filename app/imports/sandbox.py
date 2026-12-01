@@ -22,6 +22,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -74,7 +75,31 @@ def _own(paths: List[Path], uid: int) -> None:
                     pass
 
 
+HEAVY_MB = 4096                     # runs asking for this much memory or more take turns
+_HEAVY = threading.Semaphore(1)
+
+
 def run(sandbox_mode: str, payload: Dict[str, Any], *, paths: List[str], timeout: float,
+        memory_mb: Optional[int] = None, cpu_seconds: Optional[int] = None, scratch_root: Optional[Path] = None,
+        on_start=None, profile: str = "call", network=False,
+        writable: Optional[List[Path]] = None) -> Dict[str, Any]:
+    """Run runner.MODES[sandbox_mode](payload) in the sandbox (see _run). Heavy runs (large models,
+    builds) go one at a time: two of them at once would compete for the container's memory."""
+    if profile != "call" or (memory_mb or PROFILES[profile]["memory_mb"]) < HEAVY_MB:   # builds/fetches: not gated
+        return _run(sandbox_mode, payload, paths=paths, timeout=timeout, memory_mb=memory_mb, cpu_seconds=cpu_seconds,
+                    scratch_root=scratch_root, on_start=on_start, profile=profile, network=network, writable=writable)
+    if not _HEAVY.acquire(timeout=max(1.0, timeout)):
+        return {"ok": False, "error_type": "timeout", "code": "timeout",
+                "error": "another large operation was running for the whole time limit; try again",
+                "reason": "waited for another large operation to finish"}
+    try:
+        return _run(sandbox_mode, payload, paths=paths, timeout=timeout, memory_mb=memory_mb, cpu_seconds=cpu_seconds,
+                    scratch_root=scratch_root, on_start=on_start, profile=profile, network=network, writable=writable)
+    finally:
+        _HEAVY.release()
+
+
+def _run(sandbox_mode: str, payload: Dict[str, Any], *, paths: List[str], timeout: float,
         memory_mb: Optional[int] = None, cpu_seconds: Optional[int] = None, scratch_root: Optional[Path] = None,
         on_start=None, profile: str = "call", network=False,
         writable: Optional[List[Path]] = None) -> Dict[str, Any]:
@@ -147,17 +172,33 @@ def run(sandbox_mode: str, payload: Dict[str, Any], *, paths: List[str], timeout
 CONTAINER_RESERVE_MB = 768   # kept free for the server itself
 
 
-def _container_free_mb() -> Optional[int]:
-    """Memory the container can still give a new process (cgroup limit minus current use), or None."""
-    for limit, used in (("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current"),
-                        ("/sys/fs/cgroup/memory/memory.limit_in_bytes", "/sys/fs/cgroup/memory/memory.usage_in_bytes")):
+CGROUP = Path("/sys/fs/cgroup")
+
+
+def _container_free_mb(root: Path = CGROUP) -> Optional[int]:
+    """Memory the container can still give a new process, or None when there is no limit.
+    Uses the working set (usage minus inactive page cache, as Kubernetes does): disk cache from
+    builds and model weights counts as "used" but the kernel reclaims it the moment it's needed."""
+    for limit, used, stat, inactive in (
+            (root / "memory.max", root / "memory.current", root / "memory.stat", "inactive_file"),
+            (root / "memory" / "memory.limit_in_bytes", root / "memory" / "memory.usage_in_bytes",
+             root / "memory" / "memory.stat", "total_inactive_file")):
         try:
-            lim = Path(limit).read_text().strip()
+            lim = limit.read_text().strip()
             if lim == "max" or int(lim) > 1 << 50:
                 return None
-            return (int(lim) - int(Path(used).read_text().strip())) // (1024 * 1024)
+            usage = int(used.read_text().strip())
         except (OSError, ValueError):
             continue
+        cache = 0
+        try:
+            for line in stat.read_text().splitlines():
+                k, _, v = line.partition(" ")
+                if k == inactive:
+                    cache = int(v)
+        except (OSError, ValueError):
+            pass
+        return (int(lim) - max(0, usage - cache)) // (1024 * 1024)
     return None
 
 
