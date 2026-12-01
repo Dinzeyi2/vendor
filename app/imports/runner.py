@@ -419,9 +419,59 @@ def _callee(func) -> str:
     return func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
 
 
+_VARIANTS: Optional[Dict[str, str]] = None
+
+
+def _variants() -> Dict[str, str]:
+    """Model-size variants among the downloaded weights: files that differ only by one name token
+    (depth_anything_v2_vits.pth / _vitb / _vitl) -> {larger token: smallest token}."""
+    global _VARIANTS
+    if _VARIANTS is None:
+        files: Dict[str, int] = {}
+        home = os.environ.get("TORCH_HOME")
+        d = os.path.join(home, "hub", "checkpoints") if home else None
+        if d and os.path.isdir(d):
+            for f in os.listdir(d):
+                try:
+                    files[f] = os.path.getsize(os.path.join(d, f))
+                except OSError:
+                    pass
+        groups: Dict[str, list] = {}
+        for f, size in files.items():
+            parts = re.split(r"([_.-])", f)
+            for i, tok in enumerate(parts):
+                if tok and tok not in "_.-" and not tok.isdigit():
+                    groups.setdefault("".join(parts[:i]) + "\0" + "".join(parts[i + 1:]), []).append((size, tok))
+        out: Dict[str, str] = {}
+        for members in groups.values():
+            if len(members) >= 2:
+                small_size, small = min(members)
+                for size, tok in members:
+                    if tok != small and size > small_size:
+                        out.setdefault(tok, small)
+        _VARIANTS = out
+    return _VARIANTS
+
+
+def _smaller(node):
+    """A string literal naming a larger model variant -> the smallest downloaded one (discovery checks
+    the example with the variant that fits the worker; callers can still pass the larger name)."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in _variants():
+        return ast.copy_location(ast.Constant(_variants()[node.value]), node)
+    return node
+
+
 class _Placeholders(ast.NodeTransformer):
+    def visit_Assign(self, node):
+        self.generic_visit(node)
+        node.value = _smaller(node.value)
+        return node
+
     def visit_Call(self, node):
         self.generic_visit(node)
+        node.args = [_smaller(a) for a in node.args]
+        for kw in node.keywords:
+            kw.value = _smaller(kw.value)
         name = _callee(node.func)
         if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
             v = node.args[0].value
@@ -1477,6 +1527,8 @@ def discover(payload: dict) -> dict:
         units = _run_units(snippets, ns, rec, pkg)
     finally:
         _restore(undo)
+    import gc
+    gc.collect()   # the examples' objects (often a loaded model) before the replay check loads its own
 
     keys = {_norm(pkg), _norm(repo_name), _norm(repo_name.removeprefix("python-").removeprefix("py"))}
     scored = sorted((_score(n, c, rec, keys, readme) for n, c in cands.items()), key=lambda c: -c["score"])

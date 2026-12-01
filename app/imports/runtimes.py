@@ -170,6 +170,8 @@ def _discovered(res: Dict[str, Any]) -> Dict[str, Any]:
     code = str(res.get("code") or "internal_error")
     reason = str(res.get("reason") or res.get("error") or "discovery failed")
     details = {"candidates": res["candidates"][:10]} if isinstance(res.get("candidates"), list) else {}
+    if isinstance(res.get("stderr_tail"), str) and res["stderr_tail"].strip():
+        details["log_tail"] = res["stderr_tail"][-1500:]
     if code == "needs_configuration":
         raise NeedsConfig(reason, [{"field": "operation", "why": "which function or command to call, its inputs and "
                                                                   "a sample input"}],

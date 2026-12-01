@@ -35,7 +35,7 @@ TEXT_SUFFIXES = {".py", ".md", ".rst", ".txt", ".yaml", ".yml", ".json", ".cfg",
 SKIP_DIRS = {".git", "node_modules", "site", "wheels", "buildenv", "tests", "test", "docs"}
 HF_ID = r"[A-Za-z0-9][\w.-]{0,95}/[A-Za-z0-9][\w.-]{0,95}"
 HF_CALL = re.compile(r"(?:from_pretrained|snapshot_download|hf_hub_download|pipeline|load_model|create_model)\s*\(\s*"
-                     r"(?:[^)\"']{0,80}?(?:repo_id|model|pretrained_model_name_or_path|model_id)\s*=\s*)?"
+                     r"(?:[^)]{0,200}?\b(?:repo_id|model|pretrained_model_name_or_path|model_id)\s*=\s*)?"
                      r"[\"'](?:hf[-_]hub:)?(" + HF_ID + r")[\"']")
 HF_ASSIGN = re.compile(r"\b(?:repo_id|model_id|model_name|hf_repo|checkpoint)\s*[:=]\s*[\"'](?:hf[-_]hub:)?(" + HF_ID + r")[\"']")
 URL = re.compile(r"https://[^\s\"'<>()\[\]`]+?\.(?:" + "|".join(WEIGHT_EXT) + r")(?:\?download=true)?(?=[\s\"'<>()\[\]`,]|$)")

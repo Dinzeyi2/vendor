@@ -129,8 +129,7 @@ def run(sandbox_mode: str, payload: Dict[str, Any], *, paths: List[str], timeout
                     "error": "the result is larger than 8 MB", "reason": "the result is larger than 8 MB"}
         if not isinstance(result, dict):
             tail = err_path.read_bytes()[-600:].decode("utf-8", "replace") if err_path.exists() else ""
-            why = "the process was stopped for exceeding its memory or CPU limits" if proc.returncode and \
-                proc.returncode < 0 else f"the process exited with code {proc.returncode}"
+            why = _crash_reason(proc.returncode, tail, memory_mb or prof["memory_mb"], int(cpu_seconds or timeout + 5))
             return {"ok": False, "error_type": "worker_crashed", "code": "sandbox_crashed",
                     "error": why, "reason": why, "stderr_tail": tail}
         return result
@@ -138,6 +137,26 @@ def run(sandbox_mode: str, payload: Dict[str, Any], *, paths: List[str], timeout
         if owns and writable:
             _own([Path(p) for p in writable], 0)
         shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _crash_reason(code: Optional[int], tail: str, memory_mb: int, cpu_seconds: int) -> str:
+    """Which limit stopped the process, as precisely as the exit status and its last output allow."""
+    low = tail.lower()
+    if any(m in low for m in ("memoryerror", "bad_alloc", "cannot allocate memory", "out of memory",
+                              "failed to allocate")):
+        return f"the process ran out of memory (the worker allows {memory_mb} MB of address space)"
+    if code == -24:   # SIGXCPU
+        return f"the process used up its CPU time ({cpu_seconds} s)"
+    if code == -9:    # SIGKILL: the CPU hard limit, or the server's out-of-memory killer
+        return f"the process was killed (CPU hard limit of {cpu_seconds} s, or the server ran out of memory)"
+    if code is not None and code < 0:
+        import signal
+        try:
+            name = signal.Signals(-code).name
+        except ValueError:
+            name = f"signal {-code}"
+        return f"the process was stopped by {name}" + (" (often a failed memory allocation)" if -code in (6, 11) else "")
+    return f"the process exited with code {code}"
 
 
 def _kill(proc: subprocess.Popen) -> None:

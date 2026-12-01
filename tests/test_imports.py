@@ -935,3 +935,30 @@ def test_a_doctest_whose_result_is_printed_output_is_checked_and_replayed():
     imp = ready(c, "simclock")                      # env.run(until=2) returns nothing; the doctest shows its output
     assert imp["status"] == "ready" and imp["operation"] == "simclock.run", imp.get("failure")
     assert call(key, imp["operation"], {"until": 3})["output"] == {"result": ["tick 0", "tick 1", "tick 2"]}
+
+
+def test_discovery_checks_a_model_example_with_the_smallest_downloaded_variant(tmp_path, monkeypatch):
+    import ast as _ast
+    from app.imports import runner, weights
+    ck = tmp_path / "torch" / "hub" / "checkpoints"
+    ck.mkdir(parents=True)
+    for name, size in (("depth_v2_vits.pth", 10), ("depth_v2_vitb.pth", 40), ("depth_v2_vitl.pth", 130), ("other.bin", 999)):
+        (ck / name).write_bytes(b"0" * size)
+    monkeypatch.setenv("TORCH_HOME", str(tmp_path / "torch"))
+    monkeypatch.setattr(runner, "_VARIANTS", None)
+    src = ("configs = {'vits': 1, 'vitl': 3}\n"          # dict literals are left alone
+           "encoder = 'vitl'\n"
+           "load(f'checkpoints/depth_v2_{encoder}.pth', size='vitb', other='other')\n")
+    out = _ast.unparse(runner._Placeholders().visit(_ast.parse(src)))
+    assert "encoder = 'vits'" in out and "size='vits'" in out and "'vitl': 3" in out and "other='other'" in out
+    t = 'pipe = pipeline(task="depth-estimation", model="depth-anything/Depth-Anything-V2-Small-hf")'
+    assert [m.group(1) for m in weights.HF_CALL.finditer(t)] == ["depth-anything/Depth-Anything-V2-Small-hf"]
+
+
+def test_crashes_say_which_limit_stopped_the_process():
+    from app.imports.sandbox import _crash_reason
+    assert "ran out of memory" in _crash_reason(-6, "terminate called after throwing an instance of 'std::bad_alloc'", 8192, 905)
+    assert "8192 MB" in _crash_reason(1, "MemoryError", 8192, 905)
+    assert "CPU time (905 s)" in _crash_reason(-24, "", 8192, 905)
+    assert "killed" in _crash_reason(-9, "", 8192, 905)
+    assert "SIGSEGV" in _crash_reason(-11, "", 8192, 905)
