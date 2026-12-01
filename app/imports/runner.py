@@ -575,9 +575,34 @@ def _mutated(tree) -> set:
     return out
 
 
+def _bound_here(tree) -> set:
+    """Names a statement binds before using them (with ... as x, for x in, comprehension and except
+    targets, imports, def/class and their parameters): no earlier definition of these is needed."""
+    out = set()
+
+    def targets(node):
+        for n in ast.walk(node):
+            if isinstance(n, ast.Name):
+                out.add(n.id)
+    for n in ast.walk(tree):
+        if isinstance(n, ast.withitem) and n.optional_vars is not None:
+            targets(n.optional_vars)
+        elif isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension)):
+            targets(n.target)
+        elif isinstance(n, ast.ExceptHandler) and n.name:
+            out.add(n.name)
+        elif isinstance(n, (ast.Import, ast.ImportFrom)):
+            out |= {(a.asname or a.name).split(".")[0] for a in n.names}
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            out.add(n.name)
+        elif isinstance(n, ast.arg):
+            out.add(n.arg)
+    return out
+
+
 def _slice(units: List[dict], t: int) -> List[int]:
     """The statements the use case at `t` depends on (its inputs, the objects it uses and what set them up)."""
-    needed = _names(units[t]["tree"], ast.Load)
+    needed = _names(units[t]["tree"], ast.Load) - _bound_here(units[t]["tree"])
     keep = [t]
     for j in range(t - 1, -1, -1):
         u = units[j]
@@ -585,7 +610,7 @@ def _slice(units: List[dict], t: int) -> List[int]:
             continue
         if _names(u["tree"], ast.Store) & needed or _mutated(u["tree"]) & needed:
             keep.append(j)
-            needed |= _names(u["tree"], ast.Load)
+            needed |= _names(u["tree"], ast.Load) - _bound_here(u["tree"])
     return sorted(keep)
 
 
