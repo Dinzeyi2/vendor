@@ -40,6 +40,13 @@ is Ready, private to that customer.
   declared name) uses that wheel instead. If the build fails: the released wheel, else the source
   tree. A dependency with no wheel: its sdist is built in the sandbox, else an old pin from the repo
   is relaxed to the newest version that has a wheel. `package_source` says which was used.
+- Discovery candidates: functions (top level, else submodules) and public methods of the package's
+  classes (the instance is built with the README's constructor arguments, saved as `init`). Utility
+  names (show_versions, verify...) rank last; candidates are tried in rank order until one works.
+  Modules the code imports but the repo never declared are installed and recorded in the pins.
+- Model weights (`weights.py`, trusted, reads the repo as text): Hugging Face ids and weight-file
+  links on known model hosts are downloaded at build time into the build's HF/torch caches (and the
+  folder the code opens them from); calls run offline with those caches, from the repo folder.
 - Every import records an `output_schema` (inferred from the verified response) next to its input schema.
 - **A new repo is a configuration change; new backend code is only for a new runtime type.**
   When detection can't settle something, the failure lists `missing` fields and gives a

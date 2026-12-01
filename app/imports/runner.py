@@ -234,23 +234,92 @@ def _first_line(doc: Optional[str]) -> str:
     return ""
 
 
-def _candidates(module, pkg: str) -> Dict[str, Any]:
+SKIP_SUBMODULES = {"tests", "test", "testing", "conftest", "setup", "examples", "example", "docs", "benchmarks",
+                   "benchmark", "scripts", "cli", "__main__", "main", "gui", "app", "server", "demo", "demos"}
+UTILITY = re.compile(r"^(show_\w*|print_\w*|get_includes?|get_lib\w*|get_version\w*|versions?|verify|self_?test|test\w*|"
+                     r"about|cite|citation|info|license|help|doctor|debug\w*|setup\w*|main|run_tests?|configure\w*|"
+                     r"set_\w+|enable_\w+|disable_\w+|reset\w*|seed\w*|cleanup|close)$")
+MAX_CLASSES, MAX_METHODS, MAX_TRIES = 15, 12, 8
+
+
+def _import_submodules(module, pkg: str, limit: int = 60) -> None:
+    """Import the package's public submodules (functions and classes often live there, not at the top)."""
+    import pkgutil
+    path = getattr(module, "__path__", None)
+    if not path:
+        return
+    try:
+        infos = list(pkgutil.walk_packages(path, pkg + ".", onerror=lambda name: None))
+    except BaseException:  # noqa: BLE001 - a subpackage failing to import while walking
+        infos = []
+    n = 0
+    for info in infos:
+        parts = info.name.split(".")[1:]
+        if any(p.startswith("_") or p in SKIP_SUBMODULES for p in parts):
+            continue
+        if n >= limit:
+            break
+        n += 1
+        try:
+            importlib.import_module(info.name)
+        except BaseException:  # noqa: BLE001 - optional extras, platform-specific modules
+            pass
+
+
+def _ours(obj, pkg: str) -> bool:
+    return (getattr(obj, "__module__", "") or "").split(".")[0] == pkg
+
+
+def _candidates(module, pkg: str) -> Dict[str, Dict[str, Any]]:
+    """Callable candidates: {name: {fn, kind (function | method | static), owner, attr, module}}.
+    Functions at the top level, else in submodules; public methods of the package's classes
+    (top-level classes, else those in submodules)."""
     names = getattr(module, "__all__", None)
     if not isinstance(names, (list, tuple)):
         names = [n for n in dir(module) if not n.startswith("_")]
-    out = {}
-    for n in names:
-        if not isinstance(n, str) or n.startswith("_"):
+    top = {n: getattr(module, n, None) for n in names if isinstance(n, str) and not n.startswith("_")}
+    funcs = {n: (o, pkg) for n, o in top.items() if inspect.isfunction(o) and _ours(o, pkg)}
+    classes = {n: (o, pkg) for n, o in top.items() if inspect.isclass(o) and _ours(o, pkg)}
+    want_funcs, want_classes = not funcs, not classes
+    if want_funcs or want_classes:   # nothing of that kind at the top: look in the submodules
+        _import_submodules(module, pkg)
+        for modname, mod in sorted(sys.modules.items()):
+            if not modname.startswith(pkg + ".") or any(p.startswith("_") for p in modname.split(".")[1:]):
+                continue
+            for n, obj in list(vars(mod).items()):
+                if n.startswith("_") or getattr(obj, "__module__", None) != modname:
+                    continue
+                if want_funcs and inspect.isfunction(obj):
+                    funcs.setdefault(n, (obj, modname))
+                elif want_classes and inspect.isclass(obj):
+                    classes.setdefault(n, (obj, modname))
+    out: Dict[str, Dict[str, Any]] = {}
+    for n, (fn, modname) in funcs.items():
+        out[n] = {"fn": fn, "kind": "function", "owner": None, "attr": n, "module": modname}
+    kept = 0
+    for cname, (cls, modname) in classes.items():
+        if issubclass(cls, (BaseException, enum.Enum)) or kept >= MAX_CLASSES:
             continue
-        obj = getattr(module, n, None)
-        if inspect.isfunction(obj) and (getattr(obj, "__module__", "") or "").split(".")[0] == pkg:
-            out[n] = obj
-    if not out:  # nothing at the top level: public functions of already-imported submodules
-        for modname, mod in list(sys.modules.items()):
-            if modname.startswith(pkg + ".") and not any(p.startswith("_") for p in modname.split(".")[1:]):
-                for n, obj in vars(mod).items():
-                    if not n.startswith("_") and inspect.isfunction(obj) and obj.__module__ == modname:
-                        out.setdefault(n, obj)
+        kept += 1
+        methods = 0
+        for attr in dir(cls):
+            if attr.startswith("_") or methods >= MAX_METHODS:
+                continue
+            try:
+                raw = inspect.getattr_static(cls, attr)
+            except AttributeError:
+                continue
+            if isinstance(raw, staticmethod) and inspect.isfunction(raw.__func__) and _ours(raw.__func__, pkg):
+                kind, fn = "static", raw.__func__
+            elif isinstance(raw, classmethod) and _ours(raw.__func__, pkg):
+                kind, fn = "static", getattr(cls, attr)              # bound to the class already
+            elif inspect.isfunction(raw) and _ours(raw, pkg):
+                kind, fn = "method", raw
+            else:
+                continue
+            methods += 1
+            out[f"{cname}.{attr}"] = {"fn": fn, "kind": kind, "owner": cls, "attr": attr, "module": modname,
+                                     "raw": raw}
     return out
 
 
@@ -258,28 +327,56 @@ class Recorder:
     def __init__(self):
         self.calls: Dict[str, List[dict]] = {}
         self.current_expect: Optional[str] = None
+        self.inits: Dict[int, Tuple[tuple, dict]] = {}
+        self.keep: List[Any] = []   # instances stay alive while recording (stable ids)
+
+    def _record(self, name, entry, fn, args, kwargs):
+        try:
+            result = fn(*args, **kwargs)
+        except BaseException as exc:  # noqa: BLE001 - record and re-raise
+            entry["error"] = f"{type(exc).__name__}: {exc}"[:300]
+            if len(self.calls.setdefault(name, [])) < MAX_CALLS_RECORDED:
+                self.calls[name].append(entry)
+            raise
+        entry["result"] = result
+        if len(self.calls.setdefault(name, [])) < MAX_CALLS_RECORDED:
+            self.calls[name].append(entry)
+        return result
 
     def wrap(self, name: str, fn):
         rec = self
 
         def wrapper(*args, **kwargs):
-            entry = {"args": args, "kwargs": kwargs, "expect": rec.current_expect}
-            try:
-                result = fn(*args, **kwargs)
-            except BaseException as exc:  # noqa: BLE001 - record and re-raise
-                entry["error"] = f"{type(exc).__name__}: {exc}"[:300]
-                if len(rec.calls.setdefault(name, [])) < MAX_CALLS_RECORDED:
-                    rec.calls[name].append(entry)
-                raise
-            entry["result"] = result
-            if len(rec.calls.setdefault(name, [])) < MAX_CALLS_RECORDED:
-                rec.calls[name].append(entry)
-            return result
+            return rec._record(name, {"args": args, "kwargs": kwargs, "expect": rec.current_expect}, fn, args, kwargs)
 
         wrapper.__wrapped__ = fn
         wrapper.__name__ = getattr(fn, "__name__", name)
         wrapper.__doc__ = fn.__doc__
         return wrapper
+
+    def wrap_method(self, name: str, fn):
+        rec = self
+
+        def wrapper(self_, *args, **kwargs):
+            entry = {"args": args, "kwargs": kwargs, "expect": rec.current_expect, "init": rec.inits.get(id(self_))}
+            return rec._record(name, entry, lambda *a, **k: fn(self_, *a, **k), args, kwargs)
+
+        wrapper.__wrapped__ = fn
+        wrapper.__name__ = getattr(fn, "__name__", name)
+        wrapper.__doc__ = fn.__doc__
+        return wrapper
+
+    def wrap_init(self, cls):
+        rec, orig = self, cls.__init__
+
+        def init(self_, *args, **kwargs):
+            if id(self_) not in rec.inits:
+                rec.inits[id(self_)] = (args, kwargs)
+                rec.keep.append(self_)
+            return orig(self_, *args, **kwargs)
+
+        init.__wrapped__ = orig
+        return init
 
 
 def _code_blocks(readme: str) -> List[str]:
@@ -379,9 +476,19 @@ def _synth(schema: dict) -> Any:
     return None
 
 
-def _plan_params(fn, observed: Optional[dict]) -> Tuple[Optional[list], Optional[str]]:
-    """Per-parameter plan [{name, schema, convert, required, kind, default}] or (None, reason)."""
+def _signature(fn, skip_first: bool = False) -> inspect.Signature:
     sig = inspect.signature(fn)
+    if skip_first:   # an instance method: drop `self`
+        sig = sig.replace(parameters=list(sig.parameters.values())[1:])
+    return sig
+
+
+def _plan_params(fn, observed: Optional[dict], skip_first: bool = False) -> Tuple[Optional[list], Optional[str]]:
+    """Per-parameter plan [{name, schema, convert, required, kind, default}] or (None, reason)."""
+    try:
+        sig = _signature(fn, skip_first)
+    except (TypeError, ValueError):
+        return None, "its signature can't be read"
     try:
         hints = typing.get_type_hints(fn)
     except Exception:  # noqa: BLE001 - unresolvable forward references etc.
@@ -413,10 +520,10 @@ def _plan_params(fn, observed: Optional[dict]) -> Tuple[Optional[list], Optional
     return plan, None
 
 
-def _bind_observed(fn, call: dict) -> Optional[dict]:
+def _bind_observed(fn, call: dict, skip_first: bool = False) -> Optional[dict]:
     try:
-        bound = inspect.signature(fn).bind(*call["args"], **call["kwargs"])
-    except TypeError:
+        bound = _signature(fn, skip_first).bind(*call["args"], **call["kwargs"])
+    except (TypeError, ValueError):
         return None
     return dict(bound.arguments)
 
@@ -449,6 +556,161 @@ def _resolve(module_name: str, function: str):
     return obj
 
 
+def _instrument(cands: Dict[str, Dict[str, Any]], module, pkg: str, rec: "Recorder") -> List[Any]:
+    """Wrap every candidate so README examples record real calls; returns the undo list."""
+    undo: List[Any] = []
+    mods = [module] + [m for n, m in list(sys.modules.items()) if n.startswith(pkg + ".")]
+    for name, c in cands.items():
+        if c["kind"] == "function":
+            wrapped = rec.wrap(name, c["fn"])
+            for mod in mods:
+                if getattr(mod, c["attr"], None) is c["fn"]:
+                    setattr(mod, c["attr"], wrapped)
+                    undo.append((mod, c["attr"], c["fn"], True))
+            continue
+        cls = c["owner"]
+        try:
+            if c["kind"] == "method":
+                setattr(cls, c["attr"], rec.wrap_method(name, c["fn"]))
+            else:
+                setattr(cls, c["attr"], staticmethod(rec.wrap(name, c["fn"])))
+            undo.append((cls, c["attr"], c["raw"], True))
+        except (TypeError, AttributeError):  # extension types can't be patched
+            continue
+    for cls in {id(c["owner"]): c["owner"] for c in cands.values() if c["kind"] == "method"}.values():
+        try:
+            had = "__init__" in cls.__dict__
+            raw = cls.__dict__.get("__init__")
+            setattr(cls, "__init__", rec.wrap_init(cls))
+            undo.append((cls, "__init__", raw, had))
+        except (TypeError, AttributeError):
+            continue
+    return undo
+
+
+def _restore(undo: List[Any]) -> None:
+    for obj, attr, original, had in reversed(undo):
+        try:
+            if had:
+                setattr(obj, attr, original)
+            else:
+                delattr(obj, attr)
+        except (TypeError, AttributeError):
+            pass
+
+
+def _ctor_required(cls) -> bool:
+    try:
+        sig = inspect.signature(cls)
+    except (TypeError, ValueError):
+        return True
+    return any(p.default is p.empty and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD) for p in sig.parameters.values())
+
+
+def _score(name: str, c: dict, rec: "Recorder", keys: set, readme: str) -> dict:
+    ok_calls = [x for x in rec.calls.get(name, []) if "error" not in x]
+    attr, method = c["attr"], c["kind"] != "function"
+    score = 0.0
+    score += 5 if _norm(attr) in keys else 0
+    score += 2 if method and _norm(c["owner"].__name__) in keys else 0
+    score += 3 if ok_calls else 0
+    score += 1 if c["fn"].__doc__ else 0
+    score += 1 if re.search(rf"\b{re.escape(attr)}\(", readme) else 0
+    score -= 4 if set(re.split(r"_+", attr.lower())) & IO_WORDS else 0
+    score -= 8 if UTILITY.match(attr) else 0
+    score -= 1 if method else 0
+    skip = c["kind"] == "method"
+    observed = _bind_observed(c["fn"], ok_calls[0], skip_first=skip) if ok_calls else None
+    params, why = _plan_params(c["fn"], observed, skip_first=skip)
+    init, init_why = None, None
+    if c["kind"] == "method":
+        recorded = ok_calls[0].get("init") if ok_calls else None
+        if recorded is not None:
+            try:
+                init = {"args": to_json(list(recorded[0])), "kwargs": to_json(dict(recorded[1]))}
+            except OutputError as exc:
+                init_why = f"its constructor arguments in the README can't be expressed as JSON ({exc})"
+        elif _ctor_required(c["owner"]):
+            init_why = f"{c['owner'].__name__}() needs constructor arguments and the README shows none that work"
+        else:
+            init = {"args": [], "kwargs": {}}
+        if init_why:
+            params, why = None, init_why
+    return {"name": name, "fn": c["fn"], "kind": c["kind"], "owner": c["owner"], "attr": attr, "module": c["module"],
+            "score": score, "calls": ok_calls, "params": params, "why": why, "observed": observed, "init": init}
+
+
+def _bound(chosen: dict):
+    """The callable a request runs: the function, or the method of an instance built like the README's."""
+    if chosen["kind"] == "function":
+        return chosen["fn"]
+    if chosen["kind"] == "static":
+        return getattr(chosen["owner"], chosen["attr"])
+    inst = chosen["owner"](*chosen["init"]["args"], **chosen["init"]["kwargs"])
+    return getattr(inst, chosen["attr"])
+
+
+def _attempt(chosen: dict) -> dict:
+    label = chosen["name"]
+    params = chosen["params"]
+    properties = {p["name"]: p["schema"] for p in params}
+    schema = {"type": "object", "properties": properties, "required": [p["name"] for p in params if p["required"]]}
+    expected, has_expected = None, False
+    if chosen["observed"] is not None:
+        call_ = chosen["calls"][0]
+        sample = {}
+        for p in params:
+            if p["name"] in chosen["observed"]:
+                try:
+                    sample[p["name"]] = to_json(chosen["observed"][p["name"]])
+                except OutputError:
+                    pass
+        expected, has_expected = _parse_expect(call_.get("expect"))
+        if not has_expected:
+            try:
+                expected, has_expected = to_json(call_["result"]), True  # what the documented call returned
+            except OutputError:
+                pass
+        source = "documented example"
+    else:
+        sample = {p["name"]: _synth(p["schema"]) for p in params if p["required"]}
+        source = "generated from parameter types"
+    try:
+        import jsonschema
+        jsonschema.validate(sample, schema)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "code": "test_failed",
+                "reason": f"{label}(): the sample inputs don't match the inferred schema: {str(exc)[:300]}"}
+    try:  # through the production path: JSON inputs -> converters -> (instance ->) call -> JSON output
+        result = call_with_plan(_bound(chosen), params, sample)
+    except InputError as exc:
+        return {"ok": False, "code": "test_failed", "reason": f"Test call of {label}() rejected the sample "
+                                                              f"inputs: {exc}"[:600]}
+    except BaseException as exc:  # noqa: BLE001
+        return {"ok": False, "code": "test_failed",
+                "reason": f"Test call {label}({json.dumps(sample)[:200]}) raised {type(exc).__name__}: {str(exc)[:300]}"}
+    if result is None:
+        return {"ok": False, "code": "unsupported_output",
+                "reason": f"{label}() returned nothing, so there is no result to give back over the API."}
+    try:
+        output = to_json(result)
+    except OutputError as exc:
+        return {"ok": False, "code": "unsupported_output", "reason": f"{label}(): {exc}."}
+    if has_expected and not _close(output, expected):
+        return {"ok": False, "code": "test_failed",
+                "reason": f"Test call of {label}() returned {json.dumps(output)[:200]} but the documentation says "
+                          f"{json.dumps(expected)[:200]}."}
+    try:
+        sig = str(_signature(chosen["fn"], chosen["kind"] == "method"))
+    except (TypeError, ValueError):
+        sig = "(...)"
+    summary = _first_line(chosen["fn"].__doc__) or (_first_line(chosen["owner"].__doc__) if chosen["owner"] else "")
+    return {"ok": True, "function": label, "module": chosen["module"], "init": chosen["init"],
+            "signature": f"{label}{sig}"[:300], "summary": summary,
+            "params": params, "input_schema": schema, "sample_inputs": sample, "sample_output": {"result": output},
+            "sample_source": source, "expected_checked": has_expected}
+
+
 def discover(payload: dict) -> dict:
     pkg, repo_name = payload["module"], payload.get("repo_name", "")
     try:
@@ -456,7 +718,7 @@ def discover(payload: dict) -> dict:
     except ModuleNotFoundError as exc:
         missing = (exc.name or "").split(".")[0]
         if missing and missing != pkg:
-            return {"ok": False, "code": "unsupported_dependency",
+            return {"ok": False, "code": "unsupported_dependency", "missing_module": missing,
                     "reason": f"Importing the package needs '{missing}', which isn't a declared dependency or "
                               f"has no prebuilt package."}
         return {"ok": False, "code": "import_failed", "reason": f"The package couldn't be imported: {exc}"[:500]}
@@ -467,138 +729,70 @@ def discover(payload: dict) -> dict:
     cands = _candidates(module, pkg)
     if not cands:
         return {"ok": False, "code": "no_callable_function",
-                "reason": "The package exposes no public functions to call (classes and command-line tools "
-                          "aren't supported yet)."}
+                "reason": "The package exposes no public functions or classes with public methods to call."}
     rec = Recorder()
-    originals = {}
-    for name, fn in cands.items():
-        originals[name] = fn
-        wrapped = rec.wrap(name, fn)
-        for mod in [module] + [m for n, m in list(sys.modules.items()) if n.startswith(pkg + ".")]:
-            if getattr(mod, name, None) is fn:
-                setattr(mod, name, wrapped)
-
+    undo = _instrument(cands, module, pkg, rec)
     readme = payload.get("readme") or ""
     snippets: List[Tuple[str, Optional[str]]] = []
-    for name, fn in originals.items():  # docstring examples: doctests and ``inline(calls)``
-        doc = fn.__doc__ or ""
+    for c in cands.values():  # docstring examples: doctests and ``inline(calls)``
+        doc = c["fn"].__doc__ or ""
         try:
             snippets += [(ex.source, ex.want.strip() or None) for ex in doctest.DocTestParser().get_examples(doc)]
         except ValueError:
             pass
-        snippets += [(m, None) for m in re.findall(rf"``({re.escape(name)}\(.*?\))``", doc)]
+        snippets += [(m, None) for m in re.findall(rf"``({re.escape(c['attr'])}\(.*?\))``", doc)]
     for block in _code_blocks(readme):
         snippets += _statements(block)
     ns: Dict[str, Any] = {"__name__": "__cognex_examples__", pkg: module}
     ns.update({k: getattr(module, k) for k in dir(module) if not k.startswith("_")})
-    _run_examples(snippets, ns, rec)
-    for name, fn in originals.items():  # restore
-        for mod in [module] + [m for n, m in list(sys.modules.items()) if n.startswith(pkg + ".")]:
-            if getattr(mod, name, None) is not None and getattr(getattr(mod, name), "__wrapped__", None) is fn:
-                setattr(mod, name, fn)
+    try:
+        _run_examples(snippets, ns, rec)
+    finally:
+        _restore(undo)
 
-    # Score the candidates.
     keys = {_norm(pkg), _norm(repo_name), _norm(repo_name.removeprefix("python-").removeprefix("py"))}
-    scored = []
-    for name, fn in originals.items():
-        ok_calls = [c for c in rec.calls.get(name, []) if "error" not in c]
-        score = 0.0
-        score += 5 if _norm(name) in keys else 0
-        score += 3 if ok_calls else 0
-        score += 1 if fn.__doc__ else 0
-        score += 1 if re.search(rf"\b{re.escape(name)}\(", readme) else 0
-        words = set(re.split(r"_+", name.lower()))
-        score -= 4 if words & IO_WORDS else 0
-        observed = _bind_observed(fn, ok_calls[0]) if ok_calls else None
-        params, why = _plan_params(fn, observed)
-        scored.append({"name": name, "fn": fn, "score": score, "calls": ok_calls, "params": params, "why": why,
-                       "observed": observed})
-    scored.sort(key=lambda c: -c["score"])
+    scored = sorted((_score(n, c, rec, keys, readme) for n, c in cands.items()), key=lambda c: -c["score"])
     entry = payload.get("entry_point")
     if entry:
-        chosen = next((c for c in scored if c["name"] == entry), None)
+        chosen = next((c for c in scored if c["name"] == entry or c["attr"] == entry), None)
         if chosen is None:
             return {"ok": False, "code": "entry_point_not_found",
-                    "reason": f"'{entry}' isn't a public function of the package. Public functions: "
+                    "reason": f"'{entry}' isn't a public function or method of the package. Candidates: "
                               + ", ".join(c["name"] for c in scored[:12])}
+        if chosen["params"] is None:
+            return {"ok": False, "code": "unsupported_input", "reason": f"{chosen['name']}(): {chosen['why']}."}
+        tries = [chosen]
     else:
-        usable = [c for c in scored if c["params"] is not None]
-        if not usable:
+        tries = [c for c in scored if c["params"] is not None][:MAX_TRIES]
+        if not tries:
             reasons = "; ".join(f"{c['name']}: {c['why']}" for c in scored[:5])
             return {"ok": False, "code": "unsupported_input",
-                    "reason": f"No public function has inputs Cognex can express as JSON ({reasons})."[:900]}
-        # Several plausible functions: take the best-ranked one (the others are listed as alternatives,
-        # and POST /v1/admin/imports/{id}/entry-point saves another choice as the repo configuration).
-        top = usable[0]
-        chosen = top
-    if chosen["params"] is None:
-        return {"ok": False, "code": "unsupported_input", "reason": f"{chosen['name']}(): {chosen['why']}."}
-
-    fn, params = chosen["fn"], chosen["params"]
-    properties = {p["name"]: p["schema"] for p in params}
-    schema = {"type": "object", "properties": properties, "required": [p["name"] for p in params if p["required"]]}
-    expected, has_expected = None, False
-    if chosen["observed"] is not None:
-        call = chosen["calls"][0]
-        sample = {}
-        for p in params:
-            if p["name"] in chosen["observed"]:
-                try:
-                    sample[p["name"]] = to_json(chosen["observed"][p["name"]])
-                except OutputError:
-                    pass
-        expected, has_expected = _parse_expect(call.get("expect"))
-        if not has_expected:
-            try:
-                expected, has_expected = to_json(call["result"]), True  # what the documented call returned
-            except OutputError:
-                pass
-        source = "documented example"
-    else:
-        sample = {p["name"]: _synth(p["schema"]) for p in params if p["required"]}
-        source = "generated from parameter types"
-
-    # Test through the production path: JSON inputs -> converters -> function -> JSON output.
-    try:
-        import jsonschema
-        jsonschema.validate(sample, schema)
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "code": "test_failed",
-                "reason": f"The sample inputs don't match the inferred schema: {str(exc)[:300]}"}
-    try:
-        result = call_with_plan(fn, params, sample)
-    except InputError as exc:
-        return {"ok": False, "code": "test_failed", "reason": f"Test call of {chosen['name']}() rejected the sample "
-                                                              f"inputs: {exc}"[:600]}
-    except BaseException as exc:  # noqa: BLE001
-        return {"ok": False, "code": "test_failed",
-                "reason": f"Test call {chosen['name']}({json.dumps(sample)[:200]}) raised "
-                          f"{type(exc).__name__}: {str(exc)[:300]}"}
-    if result is None:
-        return {"ok": False, "code": "unsupported_output",
-                "reason": f"{chosen['name']}() returned nothing, so there is no result to give back over the API."}
-    try:
-        output = to_json(result)
-    except OutputError as exc:
-        return {"ok": False, "code": "unsupported_output", "reason": f"{chosen['name']}(): {exc}."}
-    if has_expected and not _close(output, expected):
-        return {"ok": False, "code": "test_failed",
-                "reason": f"Test call returned {json.dumps(output)[:200]} but the documentation says "
-                          f"{json.dumps(expected)[:200]}."}
-    return {
-        "ok": True, "function": chosen["name"], "module": pkg,
-        "signature": f"{chosen['name']}{inspect.signature(fn)}"[:300],
-        "summary": _first_line(fn.__doc__), "params": params, "input_schema": schema,
-        "sample_inputs": sample, "sample_output": {"result": output}, "sample_source": source,
-        "expected_checked": has_expected,
-        "candidates": [{"name": c["name"], "score": c["score"]} for c in scored[:10]],
-    }
+                    "reason": f"No public function or method has inputs Cognex can express as JSON ({reasons})."[:900]}
+    # The best-ranked candidate that actually works through the production path (the others are
+    # alternatives; POST /v1/admin/imports/{id}/entry-point saves another choice as configuration).
+    failures = []
+    for chosen in tries:
+        res = _attempt(chosen)
+        if res.get("ok"):
+            res["candidates"] = [{"name": c["name"], "score": c["score"]} for c in scored[:10]]
+            return res
+        failures.append(res)
+    first = failures[0]
+    if len(failures) > 1:
+        first = {**first, "reason": (first["reason"] + " Also tried: " + "; ".join(
+            f["reason"][:160] for f in failures[1:5]))[:1500]}
+    return first
 
 
 def call(payload: dict) -> dict:
     spec = payload["spec"]
     try:
-        fn = _resolve(spec["module"], spec["function"])
+        if spec.get("init") is not None:   # a method: build the instance as the README does, then call it
+            cls_name, _, method = spec["function"].partition(".")
+            cls = _resolve(spec["module"], cls_name)
+            fn = getattr(cls(*spec["init"].get("args", []), **spec["init"].get("kwargs", {})), method)
+        else:
+            fn = _resolve(spec["module"], spec["function"])
     except BaseException as exc:  # noqa: BLE001
         return {"ok": False, "error_type": "operation_failed",
                 "error": f"the imported code couldn't be loaded: {type(exc).__name__}: {exc}"[:500]}

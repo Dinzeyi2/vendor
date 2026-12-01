@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.config import ROOT, node_bin, node_headers, npm_cli, tool
-from app.imports import installer, packaging, profiles, sandbox, sources
+from app.imports import installer, packaging, profiles, sandbox, sources, weights
 from app.imports.github import ImportFailure
 from app.imports.plan import NeedsConfig, NeedsRuntime
 
@@ -610,7 +610,8 @@ def discover(plan: Dict[str, Any], build: Dict[str, Any], entry_point: Optional[
             mods = build.get("modules") or []
             for m in mods[:6]:
                 probe = sandbox.run("discover", {"module": m, "repo_name": plan.get("repo_name", ""),
-                                                 "readme": build.get("readme"), "entry_point": entry},
+                                                 "readme": build.get("readme"), "entry_point": entry,
+                                                 **_py_ctx(build)},
                                     paths=build["paths"], timeout=DISCOVER_TIMEOUT, scratch_root=_scratch(),
                                     memory_mb=_mem(plan))
                 if probe.get("ok"):
@@ -621,9 +622,13 @@ def discover(plan: Dict[str, Any], build: Dict[str, Any], entry_point: Optional[
                               + "); Cognex couldn't tell which one is the library.",
                               [{"field": "package", "why": "the module to import"}], {"package": mods[0] if mods else "name"},
                               candidates=mods[:10])
-        res = sandbox.run("discover", {"module": build["module"], "repo_name": plan.get("repo_name", ""),
-                                       "readme": build.get("readme"), "entry_point": entry},
-                          paths=build["paths"], timeout=DISCOVER_TIMEOUT, scratch_root=_scratch(), memory_mb=_mem(plan))
+        for _ in range(MAX_UNDECLARED + 1):   # imports it never declared: install them and look again
+            res = sandbox.run("discover", {"module": build["module"], "repo_name": plan.get("repo_name", ""),
+                                           "readme": build.get("readme"), "entry_point": entry, **_py_ctx(build)},
+                              paths=build["paths"], timeout=DISCOVER_TIMEOUT, scratch_root=_scratch(),
+                              memory_mb=_mem(plan))
+            if res.get("ok") or not res.get("missing_module") or not _install_undeclared(build, res["missing_module"]):
+                break
         if not res.get("ok") and res.get("code") in ("no_callable_function", "multiple_entry_points",
                                                        "unsupported_input") and build.get("scripts") and not entry:
             try:  # a command-line tool: fall back to its documented commands
@@ -648,6 +653,7 @@ def discover(plan: Dict[str, Any], build: Dict[str, Any], entry_point: Optional[
         res = _discovered(res)
         alternatives = [c["name"] for c in res.get("candidates") or [] if isinstance(c, dict) and c.get("name") != res["function"]]
         return {"spec": {"kind": "function", "module": res["module"], "function": res["function"], "params": res["params"],
+                         **({"init": res["init"]} if isinstance(res.get("init"), dict) else {}),
                          **({"alternatives": alternatives[:9]} if alternatives and not entry else {}),
                          **({"package_source": build["package_source"]} if build.get("package_source") else {})},
                 "function": res["function"], "summary": res.get("summary") or build.get("summary") or "",
@@ -799,10 +805,10 @@ def call(spec: Dict[str, Any], build: Dict[str, Any], inputs: Dict[str, Any], ti
         return {"ok": True, "output": output}
     mem = _mem(spec)
     if kind == "function":
-        return sandbox.run("call", {"spec": spec, "inputs": inputs}, paths=build["paths"], timeout=timeout,
+        return sandbox.run("call", {"spec": spec, "inputs": inputs, **_py_ctx(build)}, paths=build["paths"], timeout=timeout,
                            scratch_root=_scratch(), on_start=on_start, memory_mb=mem)
     if kind == "chain":
-        return sandbox.run("chain", {"spec": spec, "inputs": inputs}, paths=build["paths"], timeout=timeout,
+        return sandbox.run("chain", {"spec": spec, "inputs": inputs, **_py_ctx(build)}, paths=build["paths"], timeout=timeout,
                            scratch_root=_scratch(), on_start=on_start, memory_mb=mem)
     if kind == "node":
         return sandbox.run("node", _node_payload(build, {"mode": "call", "spec": spec, "inputs": inputs,
@@ -818,6 +824,52 @@ def call(spec: Dict[str, Any], build: Dict[str, Any], inputs: Dict[str, Any], ti
     return {"ok": False, "error_type": "operation_failed", "error": f"unknown operation kind {kind}"}
 
 
+MAX_UNDECLARED = 8
+# import name -> PyPI name, where they differ (everything else: the import name itself)
+IMPORT_TO_DIST = {"cv2": "opencv-python-headless", "PIL": "pillow", "sklearn": "scikit-learn", "skimage": "scikit-image",
+                  "yaml": "pyyaml", "bs4": "beautifulsoup4", "Crypto": "pycryptodome", "dateutil": "python-dateutil",
+                  "attr": "attrs", "jwt": "pyjwt", "dotenv": "python-dotenv", "serial": "pyserial", "fitz": "pymupdf",
+                  "docx": "python-docx", "pptx": "python-pptx", "multipart": "python-multipart", "OpenGL": "PyOpenGL",
+                  "Levenshtein": "levenshtein", "google": "protobuf", "magic": "python-magic", "git": "gitpython",
+                  "lxml": "lxml", "mpl_toolkits": "matplotlib", "pkg_resources": "setuptools", "osgeo": "gdal",
+                  "Bio": "biopython", "sentencepiece": "sentencepiece", "einops": "einops", "timm": "timm",
+                  "huggingface_hub": "huggingface-hub", "faiss": "faiss-cpu", "igraph": "igraph", "zmq": "pyzmq",
+                  "usb": "pyusb", "win32api": "pywin32", "wx": "wxpython", "gi": "pygobject", "MySQLdb": "mysqlclient",
+                  "psycopg2": "psycopg2-binary", "tensorflow_hub": "tensorflow-hub", "skbuild": "scikit-build"}
+
+
+def _install_undeclared(build: Dict[str, Any], module: str) -> bool:
+    """A module the code imports but the repo never declared: install it from PyPI (wheels) into the
+    build's dependency folder and record its pins, so rebuilds get it too."""
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,80}", module or "") or module in (build.get("undeclared") or []):
+        return False
+    site = next((p for p in build.get("paths", []) if Path(p).name == "site"), None)
+    if not site:
+        return False
+    try:
+        pins = installer.install([IMPORT_TO_DIST.get(module, module.replace("_", "-"))], Path(site))
+    except ImportFailure:
+        return False
+    build["pins"] = sorted(set(build.get("pins") or []) | set(pins))
+    build["undeclared"] = (build.get("undeclared") or []) + [module]
+    if build.get("key"):
+        info = builds_dir() / build["key"] / "build.json"
+        if info.is_file():
+            info.write_text(json.dumps(build))
+    return True
+
+
+def _with_weights(proj: Path, out: Path, plan: Dict[str, Any]) -> Dict[str, Any]:
+    """Model weights the code loads at run time, downloaded now (calls run offline)."""
+    w = weights.fetch(proj, out, plan.get("profile", "standard"))
+    return {"run_env": w["env"], "run_cwd": str(proj), "weights": w["downloaded"], "weights_skipped": w["skipped"]}
+
+
+def _py_ctx(build: Dict[str, Any]) -> Dict[str, Any]:
+    """Environment + working directory Python code runs with (weight caches, the repo folder)."""
+    return {"run_env": build.get("run_env") or {}, "run_cwd": build.get("run_cwd")}
+
+
 def build(src: Path, plan: Dict[str, Any], commit: str, pins: Optional[List[str]] = None) -> Tuple[str, Dict[str, Any], bool]:
     """Build (or reuse) the project; returns (build key, build info, reused)."""
     key = build_key(plan, commit, src)
@@ -826,6 +878,7 @@ def build(src: Path, plan: Dict[str, Any], commit: str, pins: Optional[List[str]
         rt = plan["runtime"]
         if rt == "python":
             info = python_build(src, plan, tmp, commit, pins)
+            info.update(_with_weights(tmp / "src", tmp, plan))
         elif rt in ("node", "frontend"):
             try:
                 info = node_build(src, plan, tmp)

@@ -829,3 +829,35 @@ def test_a_repo_whose_build_fails_uses_its_released_wheel(monkeypatch, tmp_path)
     assert imp["package_source"] == "released wheel (PyPI)"
     res = call(key, imp["operation"], {"point1": [45.7597, 4.8422], "point2": [48.8567, 2.3508]})
     assert res["status"] == "ok", res
+
+
+# -- classes, submodules, model weights --------------------------------------------------------------------
+def test_a_class_based_library_is_called_through_a_method_of_an_instance_built_like_the_readme():
+    c = new_customer()
+    key = key_for(c, credits=1)
+    imp = ready(c, "greeter")
+    assert imp["status"] == "ready", imp.get("failure")
+    assert imp["operation"].endswith(".greeter_greet"), imp["operation"]        # not show_versions()
+    assert call(key, imp["operation"], {"name": "Grace"})["output"] == {"result": "Hi, Grace!"}
+
+
+def test_functions_that_live_in_a_submodule_are_found():
+    c = new_customer()
+    key = key_for(c, credits=1)
+    imp = ready(c, "fuzzyish")
+    assert imp["status"] == "ready", imp.get("failure")
+    assert call(key, imp["operation"], {"a": "abcd", "b": "abcx"})["output"] == {"result": 75}
+
+
+def test_model_weights_referenced_by_the_code_are_found_without_running_it(tmp_path):
+    from app.imports import weights
+    (tmp_path / "run.py").write_text(
+        "model = AutoModel.from_pretrained('acme/tiny-model')\n"
+        "net.load_state_dict(torch.load(f'checkpoints/depth_v2_{size}.pth'))\n")
+    (tmp_path / "README.md").write_text(
+        "Download [small](https://huggingface.co/acme/depth/resolve/main/depth_v2_small.pth?download=true) "
+        "and put it under checkpoints. Not this: https://evil.example.com/x.pth\n")
+    found = weights.find(tmp_path)
+    assert found["hf"] == ["acme/tiny-model"]
+    assert found["urls"] == ["https://huggingface.co/acme/depth/resolve/main/depth_v2_small.pth?download=true"]
+    assert found["dirs"] == {"depth_v2_small.pth": "checkpoints"}

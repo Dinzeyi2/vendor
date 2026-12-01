@@ -16,10 +16,10 @@ from typing import Any, Dict, Iterable
 
 MB = 1024 * 1024
 PROFILES: Dict[str, Dict[str, Any]] = {
-    "standard": {"download_mb": 100, "extracted_mb": 400, "files": 20000, "deps_mb": 1024,
+    "standard": {"download_mb": 100, "extracted_mb": 400, "files": 20000, "deps_mb": 1024, "weights_mb": 2048,
                  "build_memory_mb": 6144, "build_timeout": 1500,
                  "call_memory_mb": 2048, "call_timeout": 30, "call_timeout_max": 120},
-    "large": {"download_mb": 300, "extracted_mb": 1500, "files": 60000, "deps_mb": 6144,
+    "large": {"download_mb": 300, "extracted_mb": 1500, "files": 60000, "deps_mb": 6144, "weights_mb": 10240,
               "build_memory_mb": 12288, "build_timeout": 3600,
               "call_memory_mb": 8192, "call_timeout": 120, "call_timeout_max": 900},
 }

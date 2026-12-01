@@ -380,7 +380,12 @@ def claim(instance: uuid.UUID) -> Optional[Dict[str, Any]]:
 
 def _validate_discovery(res: Dict[str, Any], module: str) -> None:
     """The discovery result came from the sandbox: check its shape before trusting any of it."""
-    if not isinstance(res.get("function"), str) or not IDENT_RE.match(res["function"]) or res.get("module") != module:
+    fn, mod, init = res.get("function"), res.get("module"), res.get("init")
+    if (not isinstance(fn, str) or not all(IDENT_RE.match(p) for p in fn.split(".")) or fn.count(".") > 1
+            or not isinstance(mod, str) or not (mod == module or mod.startswith(module + "."))
+            or not all(IDENT_RE.match(p) for p in mod.split("."))      # the package or one of its submodules
+            or (init is not None and not (isinstance(init, dict) and isinstance(init.get("args"), list)
+                                          and isinstance(init.get("kwargs"), dict) and "." in fn))):
         raise ImportFailure("internal_error", "The analysis returned an invalid function reference.")
     params = res.get("params")
     if not isinstance(params, list) or len(params) > 50:
@@ -558,6 +563,8 @@ def process(row: Dict[str, Any]) -> None:
         log.info("import %s: %s build %s (%s)", import_id, plan["runtime"], key[:12], "reused" if reused else "built")
         _update(import_id, stage="discovering", build_key=key, pins=build.get("pins") or [])
         res = runtimes.discover(plan, build, row["entry_point"])
+        if build.get("undeclared"):   # dependencies installed during discovery: record their pins
+            _update(import_id, pins=build.get("pins") or [])
         _check_result(res, build)
         _update(import_id, stage="registering")
         name_hint = (plan.get("operation") or {}).get("name") or res["function"]

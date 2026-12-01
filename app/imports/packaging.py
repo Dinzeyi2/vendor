@@ -145,6 +145,14 @@ def analyze(repo: Path, repo_name: str) -> PackageInfo:
             break
     if module is None and len(candidates) == 1:
         module, root = candidates[0]
+    if module is None:  # a folder named after the project without __init__.py (a namespace package)
+        for base in (repo / "src", repo):
+            for d in sorted(base.iterdir()) if base.is_dir() else []:
+                if d.is_dir() and d.name.isidentifier() and norm(d.name) in wanted and any(d.glob("*.py")):
+                    module, root = d.name, base
+                    break
+            if module:
+                break
     if module is None:
         singles = [repo / f"{m}.py" for m in py_modules if isinstance(m, str)] or \
                   [p for p in repo.glob("*.py") if norm(p.stem) in wanted]

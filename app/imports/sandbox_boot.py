@@ -178,8 +178,14 @@ def main() -> None:
     for p in reversed(cfg.get("paths", [])):
         sys.path.insert(0, p)
     sys.dont_write_bytecode = True
+    payload = cfg["payload"]
+    if cfg["mode"] in ("discover", "call", "chain"):   # Python code: weight caches + the repo folder
+        for k, v in (payload.get("run_env") or {}).items():
+            os.environ[str(k)] = str(v)
+        if payload.get("run_cwd") and os.path.isdir(payload["run_cwd"]):
+            os.chdir(payload["run_cwd"])
     try:
-        result = runner.MODES[cfg["mode"]](cfg["payload"])
+        result = runner.MODES[cfg["mode"]](payload)
     except BaseException as exc:  # noqa: BLE001
         result = {"ok": False, "code": "internal_error", "error_type": "operation_failed",
                   "reason": f"{type(exc).__name__}: {exc}"[:500], "error": f"{type(exc).__name__}: {exc}"[:500]}
