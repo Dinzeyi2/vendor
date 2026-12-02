@@ -1,0 +1,21 @@
+{
+ "about": "The 16 repos customers tried first. Run: python scripts/import_repos.py --expect tests/import_regression.json. READY repos must stay READY (verified through /v1/execute); the others may improve.",
+ "repos": [
+  {"repo": "tum-pbs/phiflow", "expect": "CHOOSE"},
+  {"repo": "shapely/shapely", "expect": "READY"},
+  {"repo": "Toblerity/rtree", "expect": "READY"},
+  {"repo": "pyproj4/pyproj", "expect": "READY"},
+  {"repo": "tkrajina/gpxpy", "expect": "READY"},
+  {"repo": "simpx/simpy", "expect": "READY"},
+  {"repo": "PyVRP/PyVRP", "expect": "CHOOSE"},
+  {"repo": "apple-aiml-research/ml-sharp", "expect": "UNSUPPORTED"},
+  {"repo": "DepthAnything/Depth-Anything-V2", "expect": "READY"},
+  {"repo": "microsoft/TRELLIS", "expect": "UNSUPPORTED"},
+  {"repo": "rasterio/rasterio", "expect": "READY"},
+  {"repo": "opengeos/segment-geospatial", "expect": "CHOOSE"},
+  {"repo": "OpenDroneMap/ODM", "expect": "UNSUPPORTED"},
+  {"repo": "python-humanize/humanize", "expect": "READY"},
+  {"repo": "Alir3z4/python-stop-words", "expect": "READY"},
+  {"repo": "seatgeek/thefuzz", "expect": "READY"}
+ ]
+}

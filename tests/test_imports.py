@@ -1019,3 +1019,56 @@ def test_large_code_runs_take_turns(monkeypatch):
     for t in small:
         t.join()
     assert peak[0] > 1                                                      # small runs and builds aren't gated
+
+
+# -- shared rules: examples outside the README, documented endpoints, stated requirements ------------------
+def test_without_a_readme_example_the_examples_folder_is_used():
+    c = new_customer()
+    key = key_for(c, credits=1)
+    imp = ready(c, "docsonly")                       # README has no code; examples/basic.py does
+    assert imp["status"] == "ready" and imp["operation"] == "docsonly.area", imp.get("failure")
+    assert call(key, imp["operation"], {"width": 5, "height": 2})["output"] == {"result": 10}
+
+
+def test_a_service_endpoint_the_readme_calls_is_chosen_without_asking():
+    c = new_customer()
+    key = key_for(c, credits=1)
+    imp = ready(c, "pyservice3")                     # same two endpoints as pyservice2; the README curls /lower
+    assert imp["status"] == "ready", imp.get("failure")
+    assert "POST /lower" in imp["function"]
+    assert call(key, imp["operation"], {"body": {"text": "MiXeD"}})["output"]["body"] == {"text": "mixed"}
+
+
+def test_when_the_choice_is_unclear_the_operations_are_listed_with_their_signatures():
+    c = new_customer()
+    imp = ready(c, "typed")
+    ops = imp["failure"]["details"]["operations"]
+    assert imp["failure"]["code"] == "choose_operation" and ops[0]["name"] == "typed"
+    assert ops[0]["signature"].startswith("typed(text: str") and ops[0]["summary"].startswith("Repeat text")
+
+
+def test_a_stated_gpu_requirement_is_reported_as_unsupported():
+    c = new_customer()
+    imp = ready(c, "gpuonly")
+    f = imp["failure"]
+    assert f["code"] == "unsupported_requirement", f
+    assert "NVIDIA GPU with at least 16GB of memory is necessary" in f["reason"]
+    assert f["details"]["requirements"][0]["requirement"] == "gpu"
+    assert f["details"]["discovery"]["code"] == "import_failed"
+
+
+def test_a_tool_that_only_works_on_folders_is_reported_as_unsupported():
+    c = new_customer()
+    imp = ready(c, "foldercli")
+    f = imp["failure"]
+    assert f["code"] == "unsupported_requirement", f
+    assert [r["requirement"] for r in f["details"]["requirements"]] == ["folders"]
+    assert "batchify -i /path/to/input/images -o /path/to/output/results" in f["reason"]
+
+
+def test_requirement_scanner_ignores_optional_gpus():
+    from app.imports import repodocs
+    assert repodocs.requirements(None, "GPU acceleration is optional; CUDA is recommended for speed.") == []
+    assert repodocs.requirements(None, "To use this feature, you need to pass the `--gpus all` flag.") == []
+    assert repodocs.requirements(None, "Prediction works for all CPU, CUDA and MPS, rendering requires a CUDA GPU.") == []
+    assert repodocs.requirements(None, "```\nexport OPENAI_API_KEY=sk-...\n```")[0]["requirement"] == "credentials"

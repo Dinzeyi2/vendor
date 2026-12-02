@@ -541,11 +541,30 @@ def _progress(text: str) -> None:
             pass
 
 
-def _run_units(snippets, ns: dict, rec: "Recorder", pkg: str) -> List[dict]:
+def _doc_snippets(docs: List[dict]) -> List[Tuple[str, Optional[str], int]]:
+    """Examples outside the README: code blocks of docs pages, example scripts, notebook cells."""
+    out: List[Tuple[str, Optional[str], int]] = []
+    for k, d in enumerate(docs[:25]):
+        text, kind = str(d.get("text") or ""), d.get("kind")
+        if kind == "notebook":
+            blocks = [c for c in (d.get("cells") or []) if isinstance(c, str)]
+        elif kind == "script":
+            blocks = [text]
+        else:
+            blocks = _code_blocks(text)
+        for j, block in enumerate(blocks[:40]):
+            lines = [l for l in block.splitlines() if not l.lstrip().startswith(("%", "!"))]   # notebook magics
+            out += [(src, exp, 500 + k * 50 + j) for src, exp in _statements("\n".join(lines))]
+            if len(out) > 400:
+                return out
+    return out
+
+
+def _run_units(snippets, ns: dict, rec: "Recorder", pkg: str, start: int = 0) -> List[dict]:
     """Run the documented examples in order (shared namespace, like a reader would), recording each
     statement: did it run, what it returned, does it call the package."""
     units = []
-    for i, (src, expect, block) in enumerate(snippets[:200]):
+    for i, (src, expect, block) in enumerate(snippets[:200], start):
         unit = {"i": i, "block": block, "expect": expect, "ok": False, "value": None, "tree": None, "related": False}
         units.append(unit)
         try:
@@ -937,7 +956,13 @@ def run_workflow(spec: dict, inputs: dict) -> Any:
     return ns.get("__cognex_result__")
 
 
-def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = None) -> Tuple[Optional[dict], List[str]]:
+def _only_shows(tree) -> bool:
+    """print(x) / display(x): shows a result, doesn't use it."""
+    return len(tree.body) == 1 and isinstance(tree.body[0], ast.Expr) and isinstance(tree.body[0].value, ast.Call)         and isinstance(tree.body[0].value.func, ast.Name) and tree.body[0].value.func.id in ("print", "display", "pprint")
+
+
+def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = None,
+                check: bool = True) -> Tuple[Optional[dict], List[str]]:
     """The first documented use case (README order) that replays through the production path with the
     documented result. Returns (result, what failed)."""
     tried = []
@@ -945,7 +970,7 @@ def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = Non
         if not (u["ok"] and u["related"] and u["value"] is not None) or UTILITY.match(u.get("label") or ""):
             continue
         made = _value_node(u["tree"])[1]
-        if made and any(v["ok"] and v["block"] == u["block"] and v["tree"] is not None
+        if made and any(v["ok"] and v["block"] == u["block"] and v["tree"] is not None and not _only_shows(v["tree"])
                         and made in _names(v["tree"], ast.Load) for v in units[t + 1:]):
             continue   # setup: its result feeds a later step of the same example (img -> model.infer_image(img))
         later = [k for k in range(t + 1, len(units)) if units[k]["ok"] and units[k]["block"] == u["block"]
@@ -968,6 +993,8 @@ def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = Non
         if has_expected and not _close(want, expected):
             tried.append(f"{u['label']}(): returned {json.dumps(want)[:80]}, the documentation says {u['expect'][:80]}")
             continue
+        if not check:   # only asking whether there is a candidate at all
+            return {"ok": True, "unit": t}, tried
         spec = _use_case(units, t, ns, pkg)
         if len(spec["program"]) > MAX_PROGRAM:
             continue
@@ -1536,6 +1563,11 @@ def discover(payload: dict) -> dict:
     ns.update({k: getattr(module, k) for k in dir(module) if not k.startswith("_")})
     try:
         units = _run_units(snippets, ns, rec, pkg)
+        docs = payload.get("docs") or []
+        first, _ = (None, None) if not docs else _documented(units, ns, pkg, only=None, check=False)
+        if docs and first is None:   # nothing usable in the README: the repo's examples/ and docs/ pages
+            _progress("reading the examples and docs folders")
+            units += _run_units(_doc_snippets(docs), ns, rec, pkg, start=len(units))
     finally:
         _restore(undo)
     import gc
@@ -1557,14 +1589,23 @@ def discover(payload: dict) -> dict:
         found["candidates"] = ranked
         return found
     if not entry:
-        usable = [c["name"] for c in scored if c["params"] is not None and not UTILITY.match(c["attr"])]
-        names = usable[:12] or [c["name"] for c in scored[:12]]
+        pool = [c for c in scored if c["params"] is not None and not UTILITY.match(c["attr"])] or scored
+        names = [c["name"] for c in pool[:12]]
+        operations = []
+        for c in pool[:12]:
+            try:
+                sig = str(_signature(c["fn"], c["kind"] == "method"))
+            except (TypeError, ValueError):
+                sig = "(...)"
+            operations.append({"name": c["name"], "signature": f"{c['name']}{sig}"[:200],
+                               "summary": _first_line(c["fn"].__doc__)[:200]})
         why = ("None of the documented examples ran and returned a result Cognex could check"
                + (" (" + "; ".join(tried_docs[-3:] if not any("replaying" in t or "documentation says" in t
                                                                for t in tried_docs) else tried_docs[:3]) + ")"
                   if tried_docs else
                   " (no runnable example that calls the package was found in the README or docstrings)"))
-        return {"ok": False, "code": "choose_operation", "candidates": names, "tried": tried_docs[:10],
+        return {"ok": False, "code": "choose_operation", "candidates": names, "operations": operations,
+                "tried": tried_docs[:10],
                 "reason": (why + ", so Cognex can't tell which operation is intended. Choose one with entry_point: "
                            + ", ".join(names[:10]) + ".")[:1500]}
     if entry:

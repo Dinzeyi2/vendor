@@ -46,7 +46,8 @@ FAILURE_CODES = {"invalid_url", "repo_not_found", "ref_not_found", "repo_empty",
                  "no_callable_function", "multiple_entry_points", "entry_point_not_found", "unsupported_input",
                  "unsupported_output", "test_failed", "verification_failed", "sandbox_unavailable",
                  "sandbox_crashed", "timeout", "internal_error", "needs_configuration", "runtime_not_available",
-                 "build_failed", "insufficient_resources", "service_failed", "choose_operation", "invalid_input"}
+                 "build_failed", "insufficient_resources", "service_failed", "choose_operation", "invalid_input",
+                 "unsupported_requirement"}
 CONVERT_RE = re.compile(r"^(tuple|set|ndarray|file|pil|fileobj:rb?|image:(rgb|bgr)|"
                         r"(enum|enumname):[A-Za-z_][\w.]*:[A-Za-z_][\w.]*)$")
 IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,99}$")
@@ -616,6 +617,7 @@ def process(row: Dict[str, Any]) -> None:
         shutil.rmtree(src, ignore_errors=True)  # the build keeps its own copy
         log.info("import %s ready as %s", import_id, name)
     except ImportFailure as exc:
+        exc = _with_requirements(exc, src)
         log.info("import %s failed: %s", import_id, exc.code)
         _fail(import_id, exc.code, exc.reason, exc.details or None)
         shutil.rmtree(work, ignore_errors=True)
@@ -623,6 +625,27 @@ def process(row: Dict[str, Any]) -> None:
         log.exception("import %s crashed", import_id)
         _fail(import_id, "internal_error", f"The import failed unexpectedly ({type(exc).__name__}).")
         shutil.rmtree(work, ignore_errors=True)
+
+
+STATED_REQUIREMENT_CODES = {"choose_operation", "import_failed", "sandbox_crashed", "test_failed", "needs_configuration",
+                            "build_failed", "unsupported_dependency", "timeout", "service_failed", "verification_failed"}
+
+
+def _with_requirements(exc: ImportFailure, src: Path) -> ImportFailure:
+    """A failure the repository explains itself: it states a requirement the workers can't meet (a GPU,
+    folders of files, API keys). Report that requirement, in the repo's own words, as the reason."""
+    if exc.code not in STATED_REQUIREMENT_CODES or not src.is_dir():
+        return exc
+    from app.imports import repodocs
+    reqs = repodocs.requirements(src, runtimes._readme(src))
+    if not reqs:
+        return exc
+    reason = ("This repository needs something Cognex's workers don't provide: "
+              + "; ".join(f"it {r['why']} (the repository says: “{r['evidence']}”)" for r in reqs)
+              + f". Discovery stopped with {exc.code}: {exc.reason[:300]}")
+    keep = {k: v for k, v in (exc.details or {}).items() if k in ("candidates", "operations", "tried", "log_tail")}
+    return ImportFailure("unsupported_requirement", reason[:1800], requirements=reqs,
+                         discovery={"code": exc.code, "reason": exc.reason[:600]}, **keep)
 
 
 FETCH: Callable = github.download  # tests swap in a local fixture copier

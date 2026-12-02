@@ -41,6 +41,16 @@ is Ready, private to that customer.
   `choose_operation` + `candidates`; the user picks with `entry_point` (customer resubmit, or
   `POST /v1/admin/imports/{id}/entry-point`, saved as the repo configuration). Same for services
   with several endpoints and command-line tools without a documented example.
+  When the README has no usable example, discovery also reads `examples/`, `docs/`, `demos/` and
+  notebooks (`repodocs.examples`, collected as text by the trusted side). A service with several
+  endpoints uses the one its README/docs show being called (or the only one taking a body); otherwise
+  `choose_operation` lists the operations with their summaries (functions: with signatures).
+- Unsupported requirements are reported, not guessed around: when an import fails and the repo
+  states a GPU requirement, folder-in/folder-out commands, or API keys (`repodocs.requirements`),
+  the failure is `unsupported_requirement` quoting the repo's own words.
+- Bulk adding and the regression suite: `scripts/import_repos.py URL... | --file F | --choose
+  owner/repo=name | --expect tests/import_regression.json` (READY / CHOOSE / UNSUPPORTED / FAILED,
+  each Ready operation re-checked through `/v1/execute`).
 - File inputs: `{"base64", "filename"}` or an https URL (fetched by the trusted side, public hosts
   only). Picture-shaped array outputs come back as a PNG plus shape and range.
 - Python packages: built from the repo; a project that publishes a compiled wheel on PyPI (same

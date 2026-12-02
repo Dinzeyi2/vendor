@@ -255,7 +255,20 @@ def _label(ep: Dict[str, Any]) -> str:
     return f"{ep['method']} {ep['path']}"
 
 
-def choose(endpoints: List[Dict[str, Any]], entry: Optional[str]) -> Dict[str, Any]:
+def _documented_paths(useful: List[Dict[str, Any]], docs_text: str) -> List[Dict[str, Any]]:
+    """Endpoints the README / docs actually show being called (curl, requests, a URL with the path)."""
+    hits = []
+    for e in useful:
+        if e["path"] == "/":
+            continue
+        parts = re.split(r"(\{[^}]+\})", e["path"])   # /items/{id}: any value in the docs matches {id}
+        path = "".join(r"[^\s/\"'?]+" if p.startswith("{") and p.endswith("}") else re.escape(p) for p in parts)
+        if re.search(rf"{path}(?![\w/-])", docs_text):
+            hits.append(e)
+    return hits
+
+
+def choose(endpoints: List[Dict[str, Any]], entry: Optional[str], docs_text: str = "") -> Dict[str, Any]:
     if entry:
         hit = next((e for e in endpoints if entry in (_label(e), e.get("operation_id"))), None)
         if hit is None:
@@ -267,17 +280,25 @@ def choose(endpoints: List[Dict[str, Any]], entry: Optional[str]) -> Dict[str, A
         useful = [e for e in endpoints if e["path"] == "/" and e["method"] == "GET"]
     if len(useful) == 1:
         return useful[0]
+    documented = _documented_paths(useful, docs_text)
+    if len(documented) == 1:          # the one endpoint the docs show being called
+        return documented[0]
+    posts = [e for e in useful if e["method"] in ("POST", "PUT") and e.get("body_schema") is not None]
+    if len(posts) == 1 and not documented:   # one endpoint takes data; the rest are listings/management
+        return posts[0]
     from app.imports.plan import NeedsConfig
     if not useful:
         raise NeedsConfig("The service exposes no endpoint besides health, docs or static files.",
                           [{"field": "entry_point", "why": "the endpoint to expose, as 'METHOD /path'"}],
                           {"entry_point": "POST /path"}, candidates=[_label(e) for e in endpoints[:15]])
-    raise NeedsConfig("The service has several endpoints that could be the operation: "
-                      + ", ".join(_label(e) for e in useful[:10]) + ". Choose one (entry_point); the choice is saved "
-                      "as the repo's configuration.", [{"field": "entry_point", "why": "the endpoint to expose, as "
-                                                                                       "'METHOD /path'"}],
-                      {"entry_point": _label(useful[0])}, code="choose_operation",
-                      candidates=[_label(e) for e in useful[:15]])
+    shown = documented or useful
+    ops = [{"name": _label(e), "summary": str(e.get("summary") or "")[:160]} for e in shown[:15]]
+    raise NeedsConfig("The service has several endpoints that could be the operation and its docs don't single "
+                      "one out: " + "; ".join(o["name"] + (f" ({o['summary']})" if o["summary"] else "") for o in ops[:10])
+                      + ". Choose one (entry_point); the choice is saved as the repo's configuration.",
+                      [{"field": "entry_point", "why": "the endpoint to expose, as 'METHOD /path'"}],
+                      {"entry_point": _label(shown[0])}, code="choose_operation",
+                      candidates=[o["name"] for o in ops], operations=ops)
 
 
 def input_schema(ep: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
@@ -341,7 +362,7 @@ def discover(plan: Dict[str, Any], build: Dict[str, Any], entry: Optional[str], 
                                   {"operation": {"kind": "http", "method": "POST", "path": "/path",
                                                  "input_schema": {"type": "object", "properties": {"body": {}}},
                                                  "sample_inputs": {"body": {}}}})
-            ep = choose(endpoints, entry or plan.get("entry_point"))
+            ep = choose(endpoints, entry or plan.get("entry_point"), build.get("docs_text") or build.get("readme") or "")
         schema, sample = (op["input_schema"], op["sample_inputs"]) if "input_schema" in op else input_schema(ep)
         spec.update({"method": ep["method"], "path": ep["path"]})
         method, path, query, body = request_for(spec, sample)

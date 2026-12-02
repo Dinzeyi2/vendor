@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.config import ROOT, node_bin, node_headers, npm_cli, tool
-from app.imports import installer, packaging, profiles, sandbox, sources, weights
+from app.imports import installer, packaging, profiles, repodocs, sandbox, sources, weights
 from app.imports.github import ImportFailure
 from app.imports.plan import NeedsConfig, NeedsRuntime
 
@@ -626,9 +626,11 @@ def discover(plan: Dict[str, Any], build: Dict[str, Any], entry_point: Optional[
                               + "); Cognex couldn't tell which one is the library.",
                               [{"field": "package", "why": "the module to import"}], {"package": mods[0] if mods else "name"},
                               candidates=mods[:10])
+        docs = repodocs.examples(Path(build["run_cwd"])) if build.get("run_cwd") else []   # examples/, docs/...
         for _ in range(MAX_UNDECLARED + 1):   # imports it never declared: install them and look again
             res = sandbox.run("discover", {"module": build["module"], "repo_name": plan.get("repo_name", ""),
-                                           "readme": build.get("readme"), "entry_point": entry, **_py_ctx(build)},
+                                           "readme": build.get("readme"), "entry_point": entry, "docs": docs,
+                                           **_py_ctx(build)},
                               paths=build["paths"], timeout=_discover_timeout(plan), scratch_root=_scratch(),
                               memory_mb=_mem(plan))
             if res.get("ok") or not res.get("missing_module") or not _install_undeclared(build, res["missing_module"]):
@@ -644,7 +646,9 @@ def discover(plan: Dict[str, Any], build: Dict[str, Any], entry_point: Optional[
             raise NeedsConfig(str(res.get("reason")), [{"field": "entry_point", "why": "the function, method "
                                                         "(Class.method) or documented example to expose"}],
                               {"entry_point": (res.get("candidates") or ["name"])[0]}, code="choose_operation",
-                              candidates=(res.get("candidates") or [])[:12], tried=(res.get("tried") or [])[:10])
+                              candidates=(res.get("candidates") or [])[:12], tried=(res.get("tried") or [])[:10],
+                              operations=[{k: str(o.get(k) or "")[:200] for k in ("name", "signature", "summary")}
+                                          for o in (res.get("operations") or []) if isinstance(o, dict)][:12])
         if not res.get("ok") and res.get("code") in ("no_callable_function", "unsupported_input", "unsupported_output",
                                                        "multiple_entry_points"):
             raise NeedsConfig(str(res.get("reason")), [{"field": "operation" if res.get("code") != "multiple_entry_points"
@@ -700,6 +704,8 @@ def discover(plan: Dict[str, Any], build: Dict[str, Any], entry_point: Optional[
                 "signature": f"{res['function']}({', '.join(res['params'])})"}
     if runtime == "service":
         from app.imports import services
+        pages = repodocs.examples(Path(build["app_dir"])) if build.get("app_dir") else []
+        build["docs_text"] = "\n".join([build.get("readme") or ""] + [d.get("text") or "" for d in pages])
         for _ in range(MAX_UNDECLARED + 1):   # a service that needs a module it never declared: install, retry
             try:
                 res = services.discover(plan, build, entry, memory_mb=max(4096, _mem(plan)))
