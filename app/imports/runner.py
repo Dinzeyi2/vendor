@@ -646,8 +646,9 @@ def _names(tree, kind) -> set:
     return out
 
 
-def _mutated(tree) -> set:
-    """Objects a statement changes in place: `idx.insert(...)`, `model.load_state_dict(...)`."""
+def _mutated(tree, ns: Optional[dict] = None) -> set:
+    """Objects a statement changes in place: `idx.insert(...)`, `model.load_state_dict(...)`. Calling a
+    module's function (`humanize.intcomma(5)`) or a class's changes nothing."""
     out = set()
     for st in tree.body:
         if isinstance(st, ast.Expr) and isinstance(st.value, ast.Call) and isinstance(st.value.func, ast.Attribute):
@@ -655,7 +656,9 @@ def _mutated(tree) -> set:
             while isinstance(base, ast.Attribute):
                 base = base.value
             if isinstance(base, ast.Name):
-                out.add(base.id)
+                obj = (ns or {}).get(base.id)
+                if not (inspect.ismodule(obj) or inspect.isclass(obj)):
+                    out.add(base.id)
     return out
 
 
@@ -684,7 +687,7 @@ def _bound_here(tree) -> set:
     return out
 
 
-def _slice(units: List[dict], t: int) -> List[int]:
+def _slice(units: List[dict], t: int, ns: Optional[dict] = None) -> List[int]:
     """The statements the use case at `t` depends on (its inputs, the objects it uses and what set them up)."""
     needed = _names(units[t]["tree"], ast.Load) - _bound_here(units[t]["tree"])
     keep = [t]
@@ -692,7 +695,7 @@ def _slice(units: List[dict], t: int) -> List[int]:
         u = units[j]
         if not u["ok"] or u["tree"] is None:
             continue
-        if _names(u["tree"], ast.Store) & needed or _mutated(u["tree"]) & needed:
+        if _names(u["tree"], ast.Store) & needed or _mutated(u["tree"], ns) & needed:
             keep.append(j)
             needed |= _names(u["tree"], ast.Load) - _bound_here(u["tree"])
     return sorted(keep)
@@ -735,8 +738,8 @@ class _Params(ast.NodeTransformer):
                                                ctx=ast.Load()), node)
 
     def _add(self, base: str, value: Any, node, file: bool = False, imagey: bool = False):
-        if len(self.params) >= MAX_PARAMS:
-            return node
+        if len(self.params) >= MAX_PARAMS or not (self.in_target or file or base in self.rename.values()):
+            return node   # setup constants stay as documented
         name = self._name(base)
         self.params[name] = {"value": value, "file": file, "image": imagey,
                              "required": self.in_target or file or base in self.rename.values()}
@@ -884,7 +887,7 @@ def _imports_for(program: str, ns: dict) -> str:
 def _use_case(units: List[dict], t: int, ns: dict, pkg: str) -> dict:
     """The workflow (spec) that replays use case `t` with its literal values as inputs."""
     import copy
-    keep = _slice(units, t)
+    keep = _slice(units, t, ns)
     tr = _Params(ns, pkg, _arg_names(units[t], ns))
     extras: List[dict] = []
     trees = {j: copy.deepcopy(units[j]["tree"]) for j in keep}
@@ -968,6 +971,22 @@ def run_workflow(spec: dict, inputs: dict) -> Any:
     return ns.get("__cognex_result__")
 
 
+def _trivial(value: Any, printed: bool) -> bool:
+    """An empty result, or a loop's progress counter ("0 1 2 3 ..."): nothing a caller could use."""
+    if value is None or value == "" or (isinstance(value, (list, dict, tuple)) and not value):
+        return True
+    if printed:
+        lines = [str(l) for l in (value if isinstance(value, list) else [value])]
+        if all(re.match(r"(?i)\s*(?:step|epoch|iter(?:ation)?|frame|batch)\b", l) for l in lines):
+            return True                                    # "step 1/10", "epoch 3: ..."
+        tokens = " ".join(lines).split()
+        if len(tokens) >= 3 and all(re.fullmatch(r"-?\d+", t) for t in tokens):
+            nums = [int(t) for t in tokens]
+            steps = {b - a for a, b in zip(nums, nums[1:])}
+            return len(steps) == 1 and steps.pop() > 0     # 0 1 2 3 ...: a loop counter
+    return False
+
+
 def _only_shows(tree) -> bool:
     """print(x) / display(x): shows a result, doesn't use it."""
     return len(tree.body) == 1 and isinstance(tree.body[0], ast.Expr) and isinstance(tree.body[0].value, ast.Call)         and isinstance(tree.body[0].value.func, ast.Name) and tree.body[0].value.func.id in ("print", "display", "pprint")
@@ -987,7 +1006,7 @@ def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = Non
             continue   # setup: its result feeds a later step of the same example (img -> model.infer_image(img))
         later = [k for k in range(t + 1, len(units)) if units[k]["ok"] and units[k]["block"] == u["block"]
                  and units[k]["tree"] is not None and units[k].get("related") and units[k]["value"] is not None]
-        if any(t in _slice(units, k) for k in later):
+        if any(t in _slice(units, k, ns) for k in later):
             continue   # setup: a later step of the same example depends on it (model.load_state_dict(...))
         if only and u.get("label") != only:
             continue
@@ -996,6 +1015,10 @@ def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = Non
         except OutputError:
             continue
         if len(json.dumps(want)) > 200_000:
+            continue
+        if _trivial(want, bool(u.get("printed"))):
+            tried.append(f"{u.get('label')}(): the documented example returns {json.dumps(want)[:60]}, "
+                         f"nothing a caller could use")
             continue
         expected, has_expected = _parse_expect(u["expect"])
         if u.get("printed") and u["expect"]:

@@ -870,13 +870,14 @@ def test_model_weights_referenced_by_the_code_are_found_without_running_it(tmp_p
 
 def test_a_multi_step_example_is_replayed_with_the_callers_values():
     c = new_customer()
-    key = key_for(c, credits=2)
+    key = key_for(c, credits=3)
     imp = ready(c, "spatial")
     assert imp["status"] == "ready" and imp["operation"] == "spatial.intersection", imp.get("failure")
-    assert imp["input_schema"]["required"] == ["box"]                       # the documented call's input
+    assert list(imp["input_schema"]["properties"]) == ["box"]               # only the documented call's input
     assert call(key, imp["operation"], {"box": [5.5, 5.5, 7.0, 7.0]})["output"] == {"result": [1]}
-    out = call(key, imp["operation"], {"box": [0.0, 0.0, 9.0, 9.0], "box_3": [20.0, 20.0, 21.0, 21.0]})["output"]
-    assert out == {"result": [0]}                                            # the setup steps take inputs too
+    assert call(key, imp["operation"], {"box": [0.0, 0.0, 9.0, 9.0]})["output"] == {"result": [0, 1]}
+    bad = call(key, imp["operation"], {"box": [0, 0, 1, 1], "box_2": [5, 5, 6, 6]})   # setup stays as documented
+    assert bad["error_type"] == "invalid_input" and "box_2" in bad["error"]
 
 
 def test_an_image_model_takes_an_uploaded_image_and_returns_a_picture():
@@ -1072,3 +1073,21 @@ def test_requirement_scanner_ignores_optional_gpus():
     assert repodocs.requirements(None, "To use this feature, you need to pass the `--gpus all` flag.") == []
     assert repodocs.requirements(None, "Prediction works for all CPU, CUDA and MPS, rendering requires a CUDA GPU.") == []
     assert repodocs.requirements(None, "```\nexport OPENAI_API_KEY=sk-...\n```")[0]["requirement"] == "credentials"
+
+
+def test_a_doctest_block_of_module_calls_uses_the_first_call_and_only_its_arguments():
+    c = new_customer()
+    key = key_for(c, credits=1)
+    imp = ready(c, "multidoc")              # >>> multidoc.commas(12345) then >>> multidoc.words(1200000)
+    assert imp["status"] == "ready" and imp["operation"] == "multidoc.commas", imp.get("failure")
+    assert list(imp["input_schema"]["properties"]) == ["n"]
+    assert call(key, imp["operation"], {"n": 1234567})["output"] == {"result": "1,234,567"}
+
+
+def test_an_empty_documented_result_is_skipped_for_a_substantive_one():
+    c = new_customer()
+    key = key_for(c, credits=1)
+    imp = ready(c, "emptyfirst")            # lookup("klingon") -> [] first, then lookup("en")
+    assert imp["status"] == "ready", imp.get("failure")
+    assert imp["example_request"]["body"]["tasks"][0]["inputs"] == {"language": "en"}
+    assert call(key, imp["operation"], {"language": "fr"})["output"] == {"result": ["le", "la"]}

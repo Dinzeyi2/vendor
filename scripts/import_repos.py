@@ -166,7 +166,7 @@ def describe(repo: str, imp: dict) -> list:
         for o in ops[:8]:
             lines.append(f"    - {o.get('signature') or o['name']}" + (f"  — {o['summary']}" if o.get("summary") else ""))
         if ops:
-            lines.append(f"  then: python scripts/import_repos.py --choose {repo}={ops[0]['name']}   (with your pick)")
+            lines.append(f"  then: python scripts/import_repos.py --choose \"{repo}={ops[0]['name']}\"   (with your pick)")
     elif group == "UNSUPPORTED":
         reqs = (f.get("details") or {}).get("requirements") or []
         if reqs:
