@@ -884,6 +884,22 @@ def _imports_for(program: str, ns: dict) -> str:
     return "\n".join(out)
 
 
+def _fed_by(units: List[dict], t: int, keep: List[int]) -> set:
+    """The setup statements that produce the values the documented call is given (token in
+    s.loads(token)): what they're made from is the caller's data, not a constant."""
+    call = units[t].get("callee")
+    if call is None:
+        return set()
+    names = {a.id for a in list(call.args) + [k.value for k in call.keywords] if isinstance(a, ast.Name)}
+    out = set()
+    for j in sorted((k for k in keep if k < t), reverse=True):
+        made = _names(units[j]["tree"], ast.Store) & names
+        if made and not isinstance(units[j]["tree"].body[0], (ast.Import, ast.ImportFrom)):
+            out.add(j)
+            names -= made
+    return out
+
+
 def _use_case(units: List[dict], t: int, ns: dict, pkg: str) -> dict:
     """The workflow (spec) that replays use case `t` with its literal values as inputs."""
     import copy
@@ -892,9 +908,10 @@ def _use_case(units: List[dict], t: int, ns: dict, pkg: str) -> dict:
     extras: List[dict] = []
     trees = {j: copy.deepcopy(units[j]["tree"]) for j in keep}
     done: Dict[int, str] = {}
+    feeds = _fed_by(units, t, keep)
     for j in [t] + [k for k in keep if k != t]:   # the documented call names its inputs first
         tree = trees[j]
-        tr.in_target = j == t
+        tr.in_target = j == t or j in feeds
         if j == t and units[t].get("printed"):
             import textwrap
             body = ast.unparse(ast.fix_missing_locations(tr.visit(tree)))
@@ -977,6 +994,8 @@ def _trivial(value: Any, printed: bool) -> bool:
         return True
     if printed:
         lines = [str(l) for l in (value if isinstance(value, list) else [value])]
+        if re.match(r"(?i)\s*(?:error|exception|traceback|warning|failed)\b", lines[0]):
+            return True                                    # the README showing what an error looks like
         if all(re.match(r"(?i)\s*(?:step|epoch|iter(?:ation)?|frame|batch)\b", l) for l in lines):
             return True                                    # "step 1/10", "epoch 3: ..."
         tokens = " ".join(lines).split()
@@ -1032,6 +1051,10 @@ def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = Non
             return {"ok": True, "unit": t}, tried
         spec = _use_case(units, t, ns, pkg)
         if len(spec["program"]) > MAX_PROGRAM:
+            continue
+        if not spec["params"]:
+            tried.append(f"{u.get('label')}(): the documented example takes no inputs, so it would always "
+                         f"return the same thing")
             continue
         _progress(f"replaying documented example {t + 1} ({u.get('label')}) to check its result")
         sample = {p["name"]: p["default"] for p in spec["params"]

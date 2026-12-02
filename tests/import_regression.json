@@ -7,7 +7,7 @@
   {"repo": "pyproj4/pyproj", "expect": "READY"},
   {"repo": "tkrajina/gpxpy", "expect": "READY"},
   {"repo": "simpx/simpy", "expect": "READY"},
-  {"repo": "PyVRP/PyVRP", "expect": "CHOOSE"},
+  {"repo": "PyVRP/PyVRP", "expect": "READY"},
   {"repo": "apple-aiml-research/ml-sharp", "expect": "UNSUPPORTED"},
   {"repo": "DepthAnything/Depth-Anything-V2", "expect": "READY"},
   {"repo": "microsoft/TRELLIS", "expect": "UNSUPPORTED"},

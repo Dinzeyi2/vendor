@@ -1091,3 +1091,28 @@ def test_an_empty_documented_result_is_skipped_for_a_substantive_one():
     assert imp["status"] == "ready", imp.get("failure")
     assert imp["example_request"]["body"]["tasks"][0]["inputs"] == {"language": "en"}
     assert call(key, imp["operation"], {"language": "fr"})["output"] == {"result": ["le", "la"]}
+
+
+def test_data_that_flows_into_the_documented_call_is_the_input():
+    c = new_customer()
+    key = key_for(c, credits=1)
+    imp = ready(c, "signer")                # token = s.dumps({...}); s.loads(token)
+    assert imp["status"] == "ready" and imp["operation"] == "signer.loads", imp.get("failure")
+    assert list(imp["input_schema"]["properties"]) == ["obj"]              # not the key, not nothing
+    assert call(key, imp["operation"], {"obj": {"x": [1, 2]}})["output"] == {"result": {"x": [1, 2]}}
+
+
+def test_an_example_without_inputs_is_a_constant_not_an_operation():
+    c = new_customer()
+    imp = ready(c, "constonly")             # the only documented example: answer() -> 42
+    assert imp["status"] == "failed" and imp["failure"]["code"] == "choose_operation", imp
+    assert "takes no inputs" in imp["failure"]["reason"]
+    assert "double" in imp["failure"]["details"]["candidates"]
+
+
+def test_a_printed_error_is_not_a_result():
+    c = new_customer()
+    key = key_for(c, credits=1)
+    imp = ready(c, "errprint")              # first prints "Error: ...", then print(lookup("en"))
+    assert imp["status"] == "ready", imp.get("failure")
+    assert call(key, imp["operation"], {"language": "fr"})["output"] == {"result": ["le", "la"]}
