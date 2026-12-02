@@ -31,6 +31,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BASE = "https://vendor-production-41cd558f.up.railway.app"
+MAX_ACTIVE = 3   # imports in progress per owner (the server's limit)
 
 
 def _env() -> dict:
@@ -212,17 +213,22 @@ def main() -> int:
     print(f"server {BASE} commit {health.get('commit')} | importing {len(urls)} repo(s) as "
           f"{'a fresh test customer' if isinstance(owner, TestCustomer) else 'the operator'}\n", flush=True)
 
-    ids, results = {}, {}
-    for url in urls:
-        st, imp = owner.submit(url, choices.get(repo_of(url)))
-        if st >= 400:
-            results[url] = {"status": "rejected", "failure": {"code": imp.get("error"), "reason": imp.get("message")
-                                                              or json.dumps(imp)[:300]}}
-        else:
-            ids[url] = imp["id"]
+    ids, results, queue = {}, {}, list(urls)
     t0 = time.time()
     while len(results) < len(urls) and time.time() - t0 < args.wait:
-        for url, iid in ids.items():
+        while queue and len([u for u in ids if u not in results]) < MAX_ACTIVE:   # Cognex runs 3 per owner
+            url = queue[0]
+            st, imp = owner.submit(url, choices.get(repo_of(url)))
+            if st == 429 or imp.get("error") == "too_many_active_imports":
+                break                                                     # wait for one to finish
+            queue.pop(0)
+            if st >= 400:
+                results[url] = {"status": "rejected", "failure": {"code": imp.get("error"), "reason": imp.get(
+                    "message") or json.dumps(imp)[:300]}}
+                print(f"[{time.time() - t0:5.0f}s] {'FAILED':11s} {repo_of(url)} (rejected)", flush=True)
+            else:
+                ids[url] = imp["id"]
+        for url, iid in list(ids.items()):
             if url in results:
                 continue
             imp = owner.get(iid)

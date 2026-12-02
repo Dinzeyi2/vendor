@@ -43,6 +43,18 @@ class OutputError(Exception):
 
 # -- JSON conversion ---------------------------------------------------------------------------------
 def to_json(value: Any, depth: int = 0) -> Any:
+    """JSON for a result. A library object that misbehaves while being converted (a tolist() that
+    raises, a property that fails) is "can't be converted", never a crash of the whole run."""
+    try:
+        return _to_json(value, depth)
+    except OutputError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - third-party objects
+        raise OutputError(f"the result is a {type(value).__name__}, which couldn't be converted to JSON "
+                          f"({type(exc).__name__}: {str(exc)[:120]})") from None
+
+
+def _to_json(value: Any, depth: int = 0) -> Any:
     if depth > 20:
         raise OutputError("the result is nested too deeply")
     if isinstance(value, bool) or value is None or isinstance(value, str):
