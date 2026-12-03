@@ -1116,3 +1116,11 @@ def test_a_printed_error_is_not_a_result():
     imp = ready(c, "errprint")              # first prints "Error: ...", then print(lookup("en"))
     assert imp["status"] == "ready", imp.get("failure")
     assert call(key, imp["operation"], {"language": "fr"})["output"] == {"result": ["le", "la"]}
+
+
+def test_a_use_case_is_checked_in_a_fresh_process_when_later_examples_change_global_state():
+    c = new_customer()
+    key = key_for(c, credits=1)
+    imp = ready(c, "statey")                # words("en"), then add_filter(...) changes every later call
+    assert imp["status"] == "ready" and imp["operation"] == "statey.words", imp.get("failure")
+    assert call(key, imp["operation"], {"language": "fr"})["output"] == {"result": ["le", "la", "de"]}

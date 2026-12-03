@@ -1011,6 +1011,30 @@ def _only_shows(tree) -> bool:
     return len(tree.body) == 1 and isinstance(tree.body[0], ast.Expr) and isinstance(tree.body[0].value, ast.Call)         and isinstance(tree.body[0].value.func, ast.Name) and tree.body[0].value.func.id in ("print", "display", "pprint")
 
 
+def _replay_fresh(spec: dict, sample: dict) -> Any:
+    """Replay a use case in a new interpreter, as a real call would run it: the README's later examples
+    (add_filter(...), caches, global settings) can't affect it. _MISSING if it fails."""
+    import subprocess
+    code = ("import json, sys\n"
+            "d = json.loads(sys.stdin.read())\n"
+            "sys.path[:0] = d['path']\n"
+            "from app.imports import runner\n"
+            "out = runner.to_json(runner.run_workflow(d['spec'], d['inputs']))\n"
+            "sys.stdout.write('\\n' + json.dumps({'__cognex__': out}) + '\\n')\n")
+    try:
+        proc = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=600,
+                              input=json.dumps({"path": [p for p in sys.path if p], "spec": spec, "inputs": sample}))
+    except (OSError, subprocess.TimeoutExpired, TypeError, ValueError):
+        return _MISSING
+    for line in reversed(proc.stdout.splitlines()):
+        if line.startswith('{"__cognex__"'):
+            try:
+                return json.loads(line)["__cognex__"]
+            except (ValueError, KeyError):
+                return _MISSING
+    return _MISSING
+
+
 def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = None,
                 check: bool = True) -> Tuple[Optional[dict], List[str]]:
     """The first documented use case (README order) that replays through the production path with the
@@ -1065,8 +1089,14 @@ def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = Non
         try:
             got = to_json(run_workflow(spec, sample))
         except BaseException as exc:  # noqa: BLE001
-            tried.append(f"{u['label']}(): replaying the example raised {type(exc).__name__}: {str(exc)[:120]}")
-            continue
+            got = _replay_fresh(spec, sample)   # later examples may have changed the library's global state
+            if got is _MISSING:
+                tried.append(f"{u['label']}(): replaying the example raised {type(exc).__name__}: {str(exc)[:120]}")
+                continue
+        if not _close(got, want):
+            fresh = _replay_fresh(spec, sample)   # a fresh process, like a real call (no state from later examples)
+            if fresh is not _MISSING and _close(fresh, want):
+                got = fresh
         if not _close(got, want):
             tried.append(f"{u['label']}(): replaying the example returned {json.dumps(got)[:80]}, not "
                          f"{json.dumps(want)[:80]} (not repeatable)")
