@@ -16,6 +16,8 @@
   {"repo": "OpenDroneMap/ODM", "expect": "UNSUPPORTED"},
   {"repo": "python-humanize/humanize", "expect": "READY"},
   {"repo": "Alir3z4/python-stop-words", "expect": "READY"},
-  {"repo": "seatgeek/thefuzz", "expect": "READY"}
+  {"repo": "seatgeek/thefuzz", "expect": "READY"},
+  {"repo": "deepcharles/ruptures", "expect": "READY", "entry_point": "ruptures"},
+  {"repo": "stumpy-dev/stumpy", "expect": "READY", "entry_point": "stumpy"}
  ]
 }

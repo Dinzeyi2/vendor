@@ -269,12 +269,10 @@ def _documented_paths(useful: List[Dict[str, Any]], docs_text: str) -> List[Dict
 
 
 def choose(endpoints: List[Dict[str, Any]], entry: Optional[str], docs_text: str = "") -> Dict[str, Any]:
-    if entry:
+    if entry:   # an entry point that names no endpoint (the repo's name, a typo) is ignored
         hit = next((e for e in endpoints if entry in (_label(e), e.get("operation_id"))), None)
-        if hit is None:
-            raise ImportFailure("entry_point_not_found", f"'{entry}' isn't one of the service's endpoints: "
-                                + ", ".join(_label(e) for e in endpoints[:15]), candidates=[_label(e) for e in endpoints[:15]])
-        return hit
+        if hit is not None:
+            return hit
     useful = [e for e in endpoints if not BORING.match(e["path"])]
     if not useful:  # only "/" (plus health/docs): the root page is the service's operation
         useful = [e for e in endpoints if e["path"] == "/" and e["method"] == "GET"]

@@ -1124,3 +1124,44 @@ def test_a_use_case_is_checked_in_a_fresh_process_when_later_examples_change_glo
     imp = ready(c, "statey")                # words("en"), then add_filter(...) changes every later call
     assert imp["status"] == "ready" and imp["operation"] == "statey.words", imp.get("failure")
     assert call(key, imp["operation"], {"language": "fr"})["output"] == {"result": ["le", "la", "de"]}
+
+
+# -- entry points, fit -> predict chains, bounded examples ---------------------------------------------------
+def test_an_entry_point_that_names_the_package_is_ignored_and_the_operation_found():
+    c = new_customer()
+    key = key_for(c, credits=1)
+    imp = ready(c, "changepts", entry_point="changepts")       # what a website form sends: the package name
+    assert imp["status"] == "ready", imp.get("failure")
+    assert imp["entry_point_ignored"] == "changepts"
+
+
+def test_a_documented_fit_then_predict_chain_is_one_operation_on_the_callers_data():
+    c = new_customer()
+    key = key_for(c, credits=1)
+    imp = ready(c, "changepts")             # signal = pw_constant(...) (random); Pelt().fit(signal).predict(pen=3)
+    assert imp["status"] == "ready" and imp["operation"] == "changepts.predict", imp.get("failure")
+    assert set(imp["input_schema"]["required"]) == {"signal", "pen"}
+    signal = [[0.0]] * 50 + [[8.0]] * 50                     # one known change point at index 50
+    assert call(key, imp["operation"], {"signal": signal, "pen": 3})["output"] == {"result": [50, 100]}
+
+
+def test_a_main_guarded_example_with_large_random_data_becomes_an_operation_with_a_small_sample():
+    import math
+    c = new_customer()
+    key = key_for(c, credits=1)
+    imp = ready(c, "mprofile")              # inside if __name__ == "__main__": np.random.rand(3000), m=50
+    assert imp["status"] == "ready" and imp["operation"] == "mprofile.stump", imp.get("failure")
+    assert set(imp["input_schema"]["required"]) == {"T_A", "m"}
+    assert len(imp["example_request"]["body"]["tasks"][0]["inputs"]["T_A"]) <= 256
+    series = [math.sin(2 * math.pi * i / 20) for i in range(200)]   # period 20: every window repeats
+    out = call(key, imp["operation"], {"T_A": series, "m": 10})["output"]["result"]
+    assert len(out) == 191 and max(row[0] for row in out) < 1e-6
+
+
+def test_discovery_stops_at_the_first_working_example_and_never_runs_the_expensive_one():
+    import time as _time
+    c = new_customer()
+    t0 = _time.time()
+    imp = ready(c, "slowdocs")              # block 1 works; block 2 would sleep for 1000 s
+    assert imp["status"] == "ready" and imp["operation"] == "slowdocs.scale", imp.get("failure")
+    assert _time.time() - t0 < 120

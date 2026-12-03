@@ -207,6 +207,9 @@ def main() -> int:
     if not urls:
         ap.error("give at least one GitHub URL (or --file / --expect)")
     choices = dict(c.split("=", 1) for c in args.choose)
+    for r in (expect or {}).get("repos", []):   # regression entries can submit an entry point, as a website would
+        if r.get("entry_point"):
+            choices.setdefault(r["repo"], r["entry_point"])
 
     health = http("GET", "/health")[1]
     owner = TestCustomer(credits=len(urls) + 5) if (expect or args.test_customer) else Operator()

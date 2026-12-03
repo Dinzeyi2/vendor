@@ -45,7 +45,11 @@ def _env(scratch: str) -> Dict[str, str]:
            # WebAssembly normally reserves ~10 GB of address space per instance; under the sandbox's
            # address-space limit that fails, so use bounds checks instead (Node 22.2+).
            "NODE_OPTIONS": "--disable-wasm-trap-handler",
-           "MALLOC_ARENA_MAX": "2"}   # one 64 MB malloc arena per thread adds up fast under a memory limit
+           "MALLOC_ARENA_MAX": "2",
+           # every parallel runtime on one thread: CPU time is counted across all threads
+           "NUMBA_NUM_THREADS": "1", "NUMEXPR_MAX_THREADS": "1", "VECLIB_MAXIMUM_THREADS": "1", "BLIS_NUM_THREADS": "1",
+           "GOTO_NUM_THREADS": "1", "RAYON_NUM_THREADS": "1", "POLARS_MAX_THREADS": "1",
+           "TF_NUM_INTRAOP_THREADS": "1", "TF_NUM_INTEROP_THREADS": "1", "JAX_NUM_THREADS": "1"}   # one 64 MB malloc arena per thread adds up fast under a memory limit
     if sys.platform == "win32":  # insecure-dev on Windows: the interpreter needs these to start
         for k in ("SYSTEMROOT", "WINDIR", "PATH"):
             if k in os.environ:

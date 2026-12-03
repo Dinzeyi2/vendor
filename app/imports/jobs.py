@@ -106,7 +106,8 @@ def public_view(row: Dict[str, Any], base_url: str) -> Dict[str, Any]:
             "worker_profile": (row.get("spec") or {}).get("profile", "standard"),
             **({"assets_source": row["spec"]["assets_source"]} if (row.get("spec") or {}).get("assets_source") else {}),
             **({"verified_asset": row["spec"]["verified_asset"]} if (row.get("spec") or {}).get("verified_asset") else {}),
-            **{k: row["spec"][k] for k in ("alternatives", "package_source") if (row.get("spec") or {}).get(k)},
+            **{k: row["spec"][k] for k in ("alternatives", "package_source", "entry_point_ignored")
+               if (row.get("spec") or {}).get(k)},
             "license": {"spdx": row["license_spdx"], "copyright": m["built_on"]["copyright"]},
             "example_request": {
                 "method": "POST", "url": f"{base_url}/v1/execute",

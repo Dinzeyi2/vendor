@@ -630,7 +630,7 @@ def discover(plan: Dict[str, Any], build: Dict[str, Any], entry_point: Optional[
         for _ in range(MAX_UNDECLARED + 1):   # imports it never declared: install them and look again
             res = sandbox.run("discover", {"module": build["module"], "repo_name": plan.get("repo_name", ""),
                                            "readme": build.get("readme"), "entry_point": entry, "docs": docs,
-                                           **_py_ctx(build)},
+                                           "time_budget": _discover_timeout(plan) - 30, **_py_ctx(build)},
                               paths=build["paths"], timeout=_discover_timeout(plan), scratch_root=_scratch(),
                               memory_mb=_mem(plan))
             if res.get("ok") or not res.get("missing_module") or not _install_undeclared(build, res["missing_module"]):
@@ -667,6 +667,8 @@ def discover(plan: Dict[str, Any], build: Dict[str, Any], entry_point: Optional[
         if res.get("kind") == "workflow":   # a documented use case, replayed with the caller's values
             return {"spec": {"kind": "workflow", "module": res["module"], "function": res["function"],
                              "program": res["program"], "params": res["params"],
+                             **({"entry_point_ignored": str(res["entry_point_ignored"])[:200]}
+                                if res.get("entry_point_ignored") else {}),
                              **({"package_source": build["package_source"]} if build.get("package_source") else {})},
                     "function": res["function"], "summary": res.get("summary") or build.get("summary") or "",
                     "input_schema": res["input_schema"], "sample_inputs": res["sample_inputs"],
@@ -675,6 +677,7 @@ def discover(plan: Dict[str, Any], build: Dict[str, Any], entry_point: Optional[
         return {"spec": {"kind": "function", "module": res["module"], "function": res["function"], "params": res["params"],
                          **({"init": res["init"]} if isinstance(res.get("init"), dict) else {}),
                          **({"alternatives": alternatives[:9]} if alternatives and not entry else {}),
+                         **({"entry_point_ignored": str(res["entry_point_ignored"])[:200]} if res.get("entry_point_ignored") else {}),
                          **({"package_source": build["package_source"]} if build.get("package_source") else {})},
                 "function": res["function"], "summary": res.get("summary") or build.get("summary") or "",
                 "input_schema": res["input_schema"], "sample_inputs": res["sample_inputs"],

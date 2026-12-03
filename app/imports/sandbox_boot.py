@@ -122,7 +122,8 @@ def _lockdown(cfg: dict) -> None:
                         ("RLIMIT_AS", max(3 * lim["memory_bytes"], 16 * 1024 ** 3)), ("RLIMIT_CPU", lim["cpu_seconds"]),
                         ("RLIMIT_FSIZE", lim["file_bytes"]), ("RLIMIT_NOFILE", lim["open_files"]),
                         ("RLIMIT_NPROC", lim["processes"])):
-        resource.setrlimit(getattr(resource, name), (value, value))
+        # CPU: the soft limit sends SIGXCPU (reported as "CPU time") before the hard limit kills
+        resource.setrlimit(getattr(resource, name), (value, value + 15) if name == "RLIMIT_CPU" else (value, value))
     uid = cfg["uid"]
     if os.geteuid() == 0:
         os.setgroups([])

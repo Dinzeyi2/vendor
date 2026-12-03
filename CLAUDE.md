@@ -45,6 +45,11 @@ is Ready, private to that customer.
   notebooks (`repodocs.examples`, collected as text by the trusted side). A service with several
   endpoints uses the one its README/docs show being called (or the only one taking a body); otherwise
   `choose_operation` lists the operations with their summaries (functions: with signatures).
+  Examples run block by block, each with its own time budget (`EXAMPLE_SECONDS`), with fixed random
+  seeds, and discovery stops at the first block that yields a checked use case. `if __name__ ==
+  "__main__":` bodies count as examples. Data a README builds and passes into the call (directly or
+  through a fit -> predict chain) becomes an input; large data samples are cut to `SAMPLE_ITEMS`.
+  An entry point that names nothing callable (e.g. the package name) is ignored (`entry_point_ignored`).
 - Unsupported requirements are reported, not guessed around: when an import fails and the repo
   states a GPU requirement, folder-in/folder-out commands, or API keys (`repodocs.requirements`),
   the failure is `unsupported_requirement` quoting the repo's own words.

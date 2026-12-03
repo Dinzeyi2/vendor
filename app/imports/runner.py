@@ -572,6 +572,83 @@ def _doc_snippets(docs: List[dict]) -> List[Tuple[str, Optional[str], int]]:
     return out
 
 
+EXAMPLE_SECONDS = 90          # each documented example (and each replay) gets its own budget
+DATA_MAX_ITEMS = 20_000       # README data passed into the call (a signal, a table) becomes an input up to this size
+SAMPLE_ITEMS = 256            # when the documented result is too large to publish, the sample data is cut to this
+_DEADLINE: List[float] = []   # discovery's overall deadline (monotonic seconds), when the payload gives one
+
+
+def _seed() -> None:
+    """The same random numbers every time: README examples often make random test data."""
+    import random
+    random.seed(0)
+    np = sys.modules.get("numpy")
+    if np is not None:
+        try:
+            np.random.seed(0)
+        except Exception:  # noqa: BLE001
+            pass
+    torch = sys.modules.get("torch")
+    if torch is not None:
+        try:
+            torch.manual_seed(0)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+class _Budget:
+    """Wall-clock budget for one example: SIGALRM raises TimeoutError in it (Linux; elsewhere no limit)."""
+
+    def __init__(self, seconds: float):
+        import time
+        if _DEADLINE:
+            seconds = min(seconds, _DEADLINE[0] - time.monotonic())
+        self.seconds = max(1.0, seconds)
+        self.armed = False
+
+    def __enter__(self):
+        import signal
+        import threading
+        if hasattr(signal, "setitimer") and threading.current_thread() is threading.main_thread():
+            def _raise(signum, frame):
+                raise TimeoutError(f"took longer than its {self.seconds:.0f}s budget")
+            self.old = signal.signal(signal.SIGALRM, _raise)
+            signal.setitimer(signal.ITIMER_REAL, self.seconds)
+            self.armed = True
+        return self
+
+    def __exit__(self, *exc):
+        if self.armed:
+            import signal
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, self.old)
+        return False
+
+
+def _out_of_time() -> bool:
+    import time
+    return bool(_DEADLINE) and time.monotonic() > _DEADLINE[0] - 5
+
+
+def _unwrap_main(snippets):
+    """`if __name__ == "__main__":` blocks (common in examples that use multiprocessing): their body is
+    the example."""
+    out = []
+    for src, expect, block in snippets:
+        try:
+            tree = ast.parse(src)
+        except (SyntaxError, ValueError, RecursionError):
+            out.append((src, expect, block))
+            continue
+        st = tree.body[0] if len(tree.body) == 1 else None
+        if isinstance(st, ast.If) and isinstance(st.test, ast.Compare) and isinstance(st.test.left, ast.Name) \
+                and st.test.left.id == "__name__" and not st.orelse:
+            out += [(ast.unparse(b), None, block) for b in st.body]
+        else:
+            out.append((src, expect, block))
+    return out
+
+
 def _run_units(snippets, ns: dict, rec: "Recorder", pkg: str, start: int = 0) -> List[dict]:
     """Run the documented examples in order (shared namespace, like a reader would), recording each
     statement: did it run, what it returned, does it call the package."""
@@ -584,14 +661,18 @@ def _run_units(snippets, ns: dict, rec: "Recorder", pkg: str, start: int = 0) ->
         except (SyntaxError, ValueError, RecursionError):
             continue
         unit["tree"] = tree
+        if _out_of_time():
+            unit["error"] = "not run: discovery's time ran out"
+            continue
         _progress(f"running documented example {i + 1}: {src.strip().splitlines()[0][:150]}")
         rec.current_expect = expect
+        _seed()
         import contextlib
         import io
         buf = io.StringIO()
         try:
             expr, target = _value_node(tree)
-            with contextlib.redirect_stdout(buf):
+            with contextlib.redirect_stdout(buf), _Budget(EXAMPLE_SECONDS):
                 if expr is not None and target is None:
                     unit["value"] = eval(compile(ast.fix_missing_locations(ast.Expression(expr)), "<example>", "eval"), ns)  # noqa: S307
                 else:
@@ -687,9 +768,10 @@ def _bound_here(tree) -> set:
     return out
 
 
-def _slice(units: List[dict], t: int, ns: Optional[dict] = None) -> List[int]:
-    """The statements the use case at `t` depends on (its inputs, the objects it uses and what set them up)."""
-    needed = _names(units[t]["tree"], ast.Load) - _bound_here(units[t]["tree"])
+def _slice(units: List[dict], t: int, ns: Optional[dict] = None, given: frozenset = frozenset()) -> List[int]:
+    """The statements the use case at `t` depends on (its inputs, the objects it uses and what set them up).
+    `given` names are supplied as inputs, so what made them in the README isn't replayed."""
+    needed = _names(units[t]["tree"], ast.Load) - _bound_here(units[t]["tree"]) - set(given)
     keep = [t]
     for j in range(t - 1, -1, -1):
         u = units[j]
@@ -697,7 +779,7 @@ def _slice(units: List[dict], t: int, ns: Optional[dict] = None) -> List[int]:
             continue
         if _names(u["tree"], ast.Store) & needed or _mutated(u["tree"], ns) & needed:
             keep.append(j)
-            needed |= _names(u["tree"], ast.Load) - _bound_here(u["tree"])
+            needed |= _names(u["tree"], ast.Load) - _bound_here(u["tree"]) - set(given)
     return sorted(keep)
 
 
@@ -861,7 +943,7 @@ def _imports_for(program: str, ns: dict) -> str:
     except SyntaxError:
         return ""
     free = _names(tree, ast.Load) - _names(tree, ast.Store) - set(dir(builtins)) - {
-        "__cognex_in__", "__cognex_extra__", "__cognex_printed__"}
+        "__cognex_in__", "__cognex_extra__", "__cognex_printed__", "__cognex_seed__"}
     out = []
     for name in sorted(free):
         obj = ns.get(name)
@@ -884,6 +966,60 @@ def _imports_for(program: str, ns: dict) -> str:
     return "\n".join(out)
 
 
+def _flow_names(call) -> set:
+    """Names a call is given (its arguments) and the object it is called on (algo in algo.predict())."""
+    names = {a.id for a in list(call.args) + [k.value for k in call.keywords] if isinstance(a, ast.Name)}
+    base = call.func
+    while isinstance(base, (ast.Attribute, ast.Call)):
+        base = base.value if isinstance(base, ast.Attribute) else base.func
+    if isinstance(base, ast.Name):
+        names.add(base.id)
+    return names
+
+
+def _is_data(value: Any) -> bool:
+    """README data a caller would send: numeric arrays and (nested) lists of numbers, not too large."""
+    np = sys.modules.get("numpy")
+    if np is not None and isinstance(value, np.ndarray):
+        return value.dtype.kind in "biuf" and 0 < value.size <= DATA_MAX_ITEMS and value.ndim <= 2
+    if isinstance(value, (list, tuple)) and value:
+        flat = [x for row in value for x in (row if isinstance(row, (list, tuple)) else [row])]
+        return len(flat) <= DATA_MAX_ITEMS and all(isinstance(x, (int, float)) and not isinstance(x, bool)
+                                                   for x in flat)
+    return False
+
+
+def _data_inputs(units: List[dict], t: int, ns: dict) -> Dict[str, Any]:
+    """Variables holding data that reach the documented call through its arguments or the object it is
+    called on (fit -> predict chains), made by code rather than written as literals or read from files."""
+    call = units[t].get("callee")
+    if call is None:
+        return {}
+    pending, out, seen = set(_flow_names(call)), {}, set()
+    for j in range(t - 1, -1, -1):
+        u = units[j]
+        if not pending or not u["ok"] or u["tree"] is None:
+            continue
+        made = _names(u["tree"], ast.Store) & pending
+        if not made:
+            continue
+        pending -= made
+        for name in made:
+            if name in seen:
+                continue
+            seen.add(name)
+            st = u["tree"].body[0] if len(u["tree"].body) == 1 else None
+            literal = isinstance(st, ast.Assign) and _literal(st.value)[0]
+            reads = any(isinstance(n, ast.Call) and _callee(n.func) in READERS for n in ast.walk(u["tree"]))
+            if not literal and not reads and _is_data(ns.get(name)):
+                out[name] = ns[name]
+            elif not literal:   # an object built from data (algo = Pelt().fit(signal)): follow what it is given
+                for n in ast.walk(u["tree"]):
+                    if isinstance(n, ast.Call):
+                        pending |= _flow_names(n) - {name}
+    return out
+
+
 def _fed_by(units: List[dict], t: int, keep: List[int]) -> set:
     """The setup statements that produce the values the documented call is given (token in
     s.loads(token)): what they're made from is the caller's data, not a constant."""
@@ -903,8 +1039,10 @@ def _fed_by(units: List[dict], t: int, keep: List[int]) -> set:
 def _use_case(units: List[dict], t: int, ns: dict, pkg: str) -> dict:
     """The workflow (spec) that replays use case `t` with its literal values as inputs."""
     import copy
-    keep = _slice(units, t, ns)
-    tr = _Params(ns, pkg, _arg_names(units[t], ns))
+    data = _data_inputs(units, t, ns)
+    keep = _slice(units, t, ns, frozenset(data))
+    rename = _arg_names(units[t], ns)
+    tr = _Params(ns, pkg, rename)
     extras: List[dict] = []
     trees = {j: copy.deepcopy(units[j]["tree"]) for j in keep}
     done: Dict[int, str] = {}
@@ -936,11 +1074,23 @@ def _use_case(units: List[dict], t: int, ns: dict, pkg: str) -> dict:
                 (f"\n__cognex_result__ = {target}" if target is not None else "")
         else:
             done[j] = ast.unparse(ast.fix_missing_locations(tr.visit(tree)))
-    lines = [done[j] for j in keep]
+    lines = ["__cognex_seed__()\n" + done[j] for j in keep]   # the same random numbers as the README run
+    data_params = []
+    for name, value in data.items():
+        api = rename.get(name, name)
+        if api in tr.params or not re.fullmatch(r"[A-Za-z_]\w{0,59}", api):
+            api = tr._name(api)
+        np = sys.modules.get("numpy")
+        is_array = np is not None and isinstance(value, np.ndarray)
+        schema = {"type": "array", "description": "data" + (f" (shape {list(value.shape)} in the documented example)"
+                                                           if is_array else "")}
+        lines.insert(0, f"{name} = __cognex_in__[{api!r}]")
+        data_params.append({"name": api, "schema": schema, "convert": "ndarray" if is_array else None,
+                            "required": True, "default": to_json(value), "data": True})
     preamble = _imports_for("\n".join(lines), ns)
     if preamble:
         lines.insert(0, preamble)
-    params = list(extras)
+    params = data_params + list(extras)
     for name, p in tr.params.items():
         v = p["value"]
         if p["file"]:
@@ -983,7 +1133,7 @@ def run_workflow(spec: dict, inputs: dict) -> Any:
     module = importlib.import_module(spec["module"].split(".")[0])
     ns.update({k: getattr(module, k) for k in dir(module) if not k.startswith("_")})
     ns.update({spec["module"].split(".")[0]: module, "__cognex_in__": values, "__cognex_extra__": extra,
-               "__cognex_printed__": _printed})
+               "__cognex_printed__": _printed, "__cognex_seed__": _seed})
     exec(compile(spec["program"], "<workflow>", "exec"), ns)  # noqa: S102 - the documented use case, in the sandbox
     return ns.get("__cognex_result__")
 
@@ -1022,7 +1172,8 @@ def _replay_fresh(spec: dict, sample: dict) -> Any:
             "out = runner.to_json(runner.run_workflow(d['spec'], d['inputs']))\n"
             "sys.stdout.write('\\n' + json.dumps({'__cognex__': out}) + '\\n')\n")
     try:
-        proc = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=600,
+        proc = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True,
+                              timeout=_Budget(EXAMPLE_SECONDS).seconds,
                               input=json.dumps({"path": [p for p in sys.path if p], "spec": spec, "inputs": sample}))
     except (OSError, subprocess.TimeoutExpired, TypeError, ValueError):
         return _MISSING
@@ -1036,11 +1187,13 @@ def _replay_fresh(spec: dict, sample: dict) -> Any:
 
 
 def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = None,
-                check: bool = True) -> Tuple[Optional[dict], List[str]]:
-    """The first documented use case (README order) that replays through the production path with the
-    documented result. Returns (result, what failed)."""
+                check: bool = True, start: int = 0) -> Tuple[Optional[dict], List[str]]:
+    """The first documented use case (README order, from `start`) that replays through the production
+    path with the documented result. Returns (result, what failed)."""
     tried = []
     for t, u in enumerate(units):
+        if t < start:
+            continue
         if not (u["ok"] and u["related"] and u["value"] is not None) or UTILITY.match(u.get("label") or ""):
             continue
         made = _value_node(u["tree"])[1]
@@ -1057,7 +1210,9 @@ def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = Non
             want = to_json(u["value"])
         except OutputError:
             continue
-        if len(json.dumps(want)) > 200_000:
+        cut = len(json.dumps(want)) > 200_000
+        if cut and not _data_inputs(units, t, ns):
+            tried.append(f"{u.get('label')}(): its documented result is too large to publish")
             continue
         if _trivial(want, bool(u.get("printed"))):
             tried.append(f"{u.get('label')}(): the documented example returns {json.dumps(want)[:60]}, "
@@ -1074,6 +1229,22 @@ def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = Non
         if not check:   # only asking whether there is a candidate at all
             return {"ok": True, "unit": t}, tried
         spec = _use_case(units, t, ns, pkg)
+        cut = cut or any(p.get("data") and len(json.dumps(p["default"])) > 50_000 for p in spec["params"])
+        if cut:   # the README's data is too large to publish (or makes the result so): check on the first rows
+            for p in spec["params"]:
+                if p.get("data") and isinstance(p["default"], list) and len(p["default"]) > SAMPLE_ITEMS:
+                    p["default"] = p["default"][:SAMPLE_ITEMS]
+            try:
+                with _Budget(EXAMPLE_SECONDS):
+                    want = to_json(run_workflow(spec, {q["name"]: q["default"] for q in spec["params"]
+                                                       if not q.get("extra") and (q["required"] or not q.get("file"))}))
+            except BaseException as exc:  # noqa: BLE001
+                tried.append(f"{u.get('label')}(): with less data the example raised {type(exc).__name__}: "
+                             f"{str(exc)[:100]}")
+                continue
+            if len(json.dumps(want)) > 200_000 or _trivial(want, False):
+                tried.append(f"{u.get('label')}(): its result is too large to publish even with less data")
+                continue
         if len(spec["program"]) > MAX_PROGRAM:
             continue
         if not spec["params"]:
@@ -1087,7 +1258,8 @@ def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = Non
             tried.append(f"{u['label']}(): its example inputs are too large to publish")
             continue
         try:
-            got = to_json(run_workflow(spec, sample))
+            with _Budget(EXAMPLE_SECONDS):
+                got = to_json(run_workflow(spec, sample))
         except BaseException as exc:  # noqa: BLE001
             got = _replay_fresh(spec, sample)   # later examples may have changed the library's global state
             if got is _MISSING:
@@ -1613,6 +1785,8 @@ def _attempt(chosen: dict) -> dict:
 
 def discover(payload: dict) -> dict:
     pkg, repo_name = payload["module"], payload.get("repo_name", "")
+    import time
+    _DEADLINE[:] = [time.monotonic() + float(payload["time_budget"])] if payload.get("time_budget") else []
     if payload.get("scratch"):
         os.environ["COGNEX_SCRATCH"] = payload["scratch"]
     _progress(f"importing {pkg}")
@@ -1649,13 +1823,34 @@ def discover(payload: dict) -> dict:
         snippets += [(m, None, 1000 + k) for m in re.findall(rf"``({re.escape(c['attr'])}\(.*?\))``", doc)]
     ns: Dict[str, Any] = {"__name__": "__cognex_examples__", pkg: module}
     ns.update({k: getattr(module, k) for k in dir(module) if not k.startswith("_")})
+    # An entry point must name something callable here (a function, Class.method, or a method name);
+    # anything else (the package or repo name, a typo) is ignored and the operation is found as usual.
+    entry = payload.get("entry_point")
+    entry_ignored = None
+    if entry and entry not in cands and entry.split(".")[-1] not in {c["attr"] for c in cands.values()}:
+        entry_ignored, entry = entry, None
+    only = entry.split(".")[-1] if entry else None
+    # The README, then examples/ and docs/, block by block: stop at the first block that yields a checked
+    # use case, so an expensive example later in the docs never runs (or eats the time budget).
+    units: List[dict] = []
+    found, tried_docs = None, []
     try:
-        units = _run_units(snippets, ns, rec, pkg)
-        docs = payload.get("docs") or []
-        first, _ = (None, None) if not docs else _documented(units, ns, pkg, only=None, check=False)
-        if docs and first is None:   # nothing usable in the README: the repo's examples/ and docs/ pages
-            _progress("reading the examples and docs folders")
-            units += _run_units(_doc_snippets(docs), ns, rec, pkg, start=len(units))
+        for group in (_unwrap_main(snippets), _unwrap_main(_doc_snippets(payload.get("docs") or []))):
+            blocks: Dict[int, list] = {}
+            for sn in group:
+                blocks.setdefault(sn[2], []).append(sn)
+            for b in blocks.values():
+                if _out_of_time():
+                    tried_docs.append("discovery's time ran out before the remaining examples")
+                    break
+                first = len(units)
+                units += _run_units(b, ns, rec, pkg, start=first)
+                found, tried = _documented(units, ns, pkg, only=only, start=first)
+                tried_docs += tried
+                if found is not None:
+                    break
+            if found is not None:
+                break
     finally:
         _restore(undo)
     import gc
@@ -1664,10 +1859,10 @@ def discover(payload: dict) -> dict:
     keys = {_norm(pkg), _norm(repo_name), _norm(repo_name.removeprefix("python-").removeprefix("py"))}
     scored = sorted((_score(n, c, rec, keys, readme) for n, c in cands.items()), key=lambda c: -c["score"])
     ranked = [{"name": c["name"], "score": c["score"]} for c in scored[:10]]
-    entry = payload.get("entry_point")
     # Ready only for a documented use case (an example that runs and returns its documented result through
     # the production path) or an operation the user explicitly chose. Otherwise: ask.
-    found, tried_docs = _documented(units, ns, pkg, only=entry.split(".")[-1] if entry else None)
+    if found is not None and entry_ignored:
+        found["entry_point_ignored"] = entry_ignored
     if not tried_docs:   # nothing got as far as a replay: say what the examples themselves raised
         for u in units:
             if u.get("error") and u["tree"] is not None and (_mentions(u["tree"], ns, pkg) or pkg in ast.unparse(u["tree"])):
