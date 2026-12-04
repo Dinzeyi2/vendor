@@ -1165,3 +1165,19 @@ def test_discovery_stops_at_the_first_working_example_and_never_runs_the_expensi
     imp = ready(c, "slowdocs")              # block 1 works; block 2 would sleep for 1000 s
     assert imp["status"] == "ready" and imp["operation"] == "slowdocs.scale", imp.get("failure")
     assert _time.time() - t0 < 120
+
+
+def test_discovery_budget_counts_from_process_start(monkeypatch):
+    """Time spent importing the package counts: once the budget is used up, discovery stops checking
+    examples and asks the user to choose instead of running past the worker's limit."""
+    import time as _t
+    from app.imports import runner
+    monkeypatch.setattr(runner, "_STARTED", _t.monotonic() - 500)   # as if importing took 500 s
+    t0 = _t.monotonic()
+    out = runner.discover({"module": "textwrap", "readme": "```python\nimport textwrap\n"
+                                                          "textwrap.shorten('Hello  world, again', width=12)\n```",
+                           "time_budget": 200})
+    assert _t.monotonic() - t0 < 30
+    assert out["ok"] is False and out["code"] == "choose_operation", out
+    assert "time ran out" in out["reason"], out["reason"]
+    runner._DEADLINE[:] = []

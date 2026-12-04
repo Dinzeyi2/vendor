@@ -576,6 +576,7 @@ EXAMPLE_SECONDS = 90          # each documented example (and each replay) gets i
 DATA_MAX_ITEMS = 20_000       # README data passed into the call (a signal, a table) becomes an input up to this size
 SAMPLE_ITEMS = 256            # when the documented result is too large to publish, the sample data is cut to this
 _DEADLINE: List[float] = []   # discovery's overall deadline (monotonic seconds), when the payload gives one
+_STARTED = __import__("time").monotonic()   # the budget counts from process start (importing the package too)
 
 
 def _seed() -> None:
@@ -1165,6 +1166,8 @@ def _replay_fresh(spec: dict, sample: dict) -> Any:
     """Replay a use case in a new interpreter, as a real call would run it: the README's later examples
     (add_filter(...), caches, global settings) can't affect it. _MISSING if it fails."""
     import subprocess
+    if _out_of_time():
+        return _MISSING
     code = ("import json, sys\n"
             "d = json.loads(sys.stdin.read())\n"
             "sys.path[:0] = d['path']\n"
@@ -1228,6 +1231,9 @@ def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = Non
             continue
         if not check:   # only asking whether there is a candidate at all
             return {"ok": True, "unit": t}, tried
+        if _out_of_time():
+            tried.append(f"{u.get('label')}(): discovery's time ran out before its result could be checked")
+            break
         spec = _use_case(units, t, ns, pkg)
         cut = cut or any(p.get("data") and len(json.dumps(p["default"])) > 50_000 for p in spec["params"])
         if cut:   # the README's data is too large to publish (or makes the result so): check on the first rows
@@ -1786,7 +1792,7 @@ def _attempt(chosen: dict) -> dict:
 def discover(payload: dict) -> dict:
     pkg, repo_name = payload["module"], payload.get("repo_name", "")
     import time
-    _DEADLINE[:] = [time.monotonic() + float(payload["time_budget"])] if payload.get("time_budget") else []
+    _DEADLINE[:] = [_STARTED + float(payload["time_budget"])] if payload.get("time_budget") else []
     if payload.get("scratch"):
         os.environ["COGNEX_SCRATCH"] = payload["scratch"]
     _progress(f"importing {pkg}")

@@ -144,8 +144,9 @@ def _run(sandbox_mode: str, payload: Dict[str, Any], *, paths: List[str], timeou
                 proc.communicate(json.dumps(cfg).encode(), timeout=timeout)
             except subprocess.TimeoutExpired:
                 _kill(proc)
+                where = _crash_context(Path(scratch))   # what was running when time ran out
                 return {"ok": False, "error_type": "timeout", "code": "timeout",
-                        "error": f"operation exceeded {timeout:g}s", "reason": f"exceeded {timeout:g}s"}
+                        "error": f"operation exceeded {timeout:g}s{where}", "reason": f"exceeded {timeout:g}s{where}"}
         with open(out_path, "rb") as fh:
             raw = fh.read(MAX_RESULT + 1)
         result = None
