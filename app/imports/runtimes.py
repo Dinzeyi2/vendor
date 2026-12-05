@@ -648,7 +648,10 @@ def discover(plan: Dict[str, Any], build: Dict[str, Any], entry_point: Optional[
                               {"entry_point": (res.get("candidates") or ["name"])[0]}, code="choose_operation",
                               candidates=(res.get("candidates") or [])[:12], tried=(res.get("tried") or [])[:10],
                               operations=[{k: str(o.get(k) or "")[:200] for k in ("name", "signature", "summary")}
-                                          for o in (res.get("operations") or []) if isinstance(o, dict)][:12])
+                                          for o in (res.get("operations") or []) if isinstance(o, dict)][:12],
+                              ranking=[{"name": str(r.get("name"))[:120], "score": r.get("score"),
+                                        "why": [str(w)[:80] for w in (r.get("why") or [])][:8]}
+                                       for r in (res.get("ranking") or []) if isinstance(r, dict)][:10])
         if not res.get("ok") and res.get("code") in ("no_callable_function", "unsupported_input", "unsupported_output",
                                                        "multiple_entry_points"):
             raise NeedsConfig(str(res.get("reason")), [{"field": "operation" if res.get("code") != "multiple_entry_points"

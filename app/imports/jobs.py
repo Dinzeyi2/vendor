@@ -644,7 +644,7 @@ def _with_requirements(exc: ImportFailure, src: Path) -> ImportFailure:
     reason = ("This repository needs something Cognex's workers don't provide: "
               + "; ".join(f"it {r['why']} (the repository says: “{r['evidence']}”)" for r in reqs)
               + f". Discovery stopped with {exc.code}: {exc.reason[:300]}")
-    keep = {k: v for k, v in (exc.details or {}).items() if k in ("candidates", "operations", "tried", "log_tail")}
+    keep = {k: v for k, v in (exc.details or {}).items() if k in ("candidates", "operations", "tried", "ranking", "log_tail")}
     return ImportFailure("unsupported_requirement", reason[:1800], requirements=reqs,
                          discovery={"code": exc.code, "reason": exc.reason[:600]}, **keep)
 

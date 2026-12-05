@@ -1181,3 +1181,17 @@ def test_discovery_budget_counts_from_process_start(monkeypatch):
     assert out["ok"] is False and out["code"] == "choose_operation", out
     assert "time ran out" in out["reason"], out["reason"]
     runner._DEADLINE[:] = []
+
+
+def test_ranking_excludes_plot_helpers_and_explains_itself():
+    """filterpy-style: the only free functions are chart helpers. They are never offered as the operation,
+    and every ranked candidate says why it ranked where it did."""
+    c = new_customer()
+    imp = ready(c, "kalmanish")
+    f = imp["failure"]
+    names = [o["name"] for o in f["details"]["operations"]] if "details" in f else [o["name"] for o in f["operations"]]
+    assert not any(n.startswith("plot") for n in names), names
+    ranking = (f.get("details") or f).get("ranking")
+    assert ranking and all(r["why"] for r in ranking), ranking
+    plot = [r for r in ranking if r["name"].startswith("plot")]
+    assert all(any("excluded" in w for w in r["why"]) for r in plot), plot

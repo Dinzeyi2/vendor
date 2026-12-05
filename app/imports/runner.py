@@ -1312,6 +1312,23 @@ UTILITY = re.compile(r"^(show_\w*|print_\w*|get_includes?|get_lib\w*|get_version
                      r"about|cite|citation|info|license|help|doctor|debug\w*|setup\w*|main|run_tests?|configure\w*|"
                      r"set_\w+|enable_\w+|disable_\w+|reset\w*|seed\w*|cleanup|close)$")
 MAX_CLASSES, MAX_METHODS, MAX_TRIES = 15, 12, 8
+# Never an operation on its own: charts, printing, test and setup helpers (a user can still name one).
+NOT_OPERATION = re.compile(r"^(plot|draw|render|display|show|print|visuali[sz]e|animate|imshow|savefig|test|setup)"
+                           r"(_\w*)?$|^(plot|draw|render|test)\w*$|\w*_(plot|plots|figure|chart|fig|show)$")
+NOT_OPERATION_MODULE = re.compile(r"(^|\.)(plot\w*|plotting|vis|viz|visuali[sz]\w*|draw\w*|graphics|gui|"
+                                  r"tests?|testing|setup|examples?|benchmarks?)(\.|$)")
+
+
+def _excluded(c: dict) -> Optional[str]:
+    """Why a candidate is never offered as an operation (None if it may be)."""
+    if NOT_OPERATION.match(c["attr"]) or UTILITY.match(c["attr"]):
+        return "a plotting, printing, test or setup helper"
+    where = getattr(c["fn"], "__module__", None) or c.get("module") or ""
+    if NOT_OPERATION_MODULE.search(where):
+        return f"lives in {where}, a plotting/test/setup module"
+    if c["kind"] != "function" and NOT_OPERATION.match(c["owner"].__name__.lower()):
+        return "a method of a plotting/test helper class"
+    return None
 
 
 def _import_submodules(module, pkg: str, limit: int = 60) -> None:
@@ -1688,15 +1705,40 @@ def _ctor_required(cls) -> bool:
 def _score(name: str, c: dict, rec: "Recorder", keys: set, readme: str) -> dict:
     ok_calls = [x for x in rec.calls.get(name, []) if "error" not in x]
     attr, method = c["attr"], c["kind"] != "function"
-    score = 0.0
-    score += 5 if _norm(attr) in keys else 0
-    score += 2 if method and _norm(c["owner"].__name__) in keys else 0
-    score += 3 if ok_calls else 0
-    score += 1 if c["fn"].__doc__ else 0
-    score += 1 if re.search(rf"\b{re.escape(attr)}\(", readme) else 0
-    score -= 4 if set(re.split(r"_+", attr.lower())) & IO_WORDS else 0
-    score -= 8 if UTILITY.match(attr) else 0
-    score -= 1 if method else 0
+    score, reasons = 0.0, []
+
+    def add(points, why_):
+        nonlocal score
+        score += points
+        reasons.append(f"{why_} {points:+g}")
+    if _norm(attr) in keys:
+        add(5, "named like the package")
+    if method and _norm(c["owner"].__name__) in keys:
+        add(2, "its class is named like the package")
+    if ok_calls:
+        add(3, "called successfully by a documented example")
+    if c["fn"].__doc__:
+        add(1, "has a docstring")
+    if re.search(rf"\b{re.escape(attr)}\(", readme):
+        add(1, "called in the README")
+    elif method and re.search(rf"\b{re.escape(c['owner'].__name__)}\(", readme):
+        add(1, "its class is built in the README")
+    try:
+        n_args = len([q for q in _signature(c["fn"], c["kind"] == "method").parameters.values()
+                      if q.kind not in (q.VAR_POSITIONAL, q.VAR_KEYWORD)])
+    except (TypeError, ValueError):
+        n_args = -1
+    if n_args == 0:
+        add(-2, "takes no inputs")
+    if set(re.split(r"_+", attr.lower())) & IO_WORDS:
+        add(-4, "reads, writes or configures rather than computes")
+    if UTILITY.match(attr):
+        add(-8, "a utility helper")
+    if method:
+        add(-1, "needs an instance")
+    excluded = _excluded(c)
+    if excluded:
+        add(-20, f"excluded: {excluded}")
     skip = c["kind"] == "method"
     observed = _bind_observed(c["fn"], ok_calls[0], skip_first=skip) if ok_calls else None
     params, why = _plan_params(c["fn"], observed, skip_first=skip)
@@ -1715,7 +1757,8 @@ def _score(name: str, c: dict, rec: "Recorder", keys: set, readme: str) -> dict:
         if init_why:
             params, why = None, init_why
     return {"name": name, "fn": c["fn"], "kind": c["kind"], "owner": c["owner"], "attr": attr, "module": c["module"],
-            "score": score, "calls": ok_calls, "params": params, "why": why, "observed": observed, "init": init}
+            "score": score, "reasons": reasons, "excluded": excluded, "calls": ok_calls, "params": params,
+            "why": why, "observed": observed, "init": init}
 
 
 def _bound(chosen: dict):
@@ -1864,7 +1907,7 @@ def discover(payload: dict) -> dict:
 
     keys = {_norm(pkg), _norm(repo_name), _norm(repo_name.removeprefix("python-").removeprefix("py"))}
     scored = sorted((_score(n, c, rec, keys, readme) for n, c in cands.items()), key=lambda c: -c["score"])
-    ranked = [{"name": c["name"], "score": c["score"]} for c in scored[:10]]
+    ranked = [{"name": c["name"], "score": c["score"], "why": c["reasons"]} for c in scored[:10]]
     # Ready only for a documented use case (an example that runs and returns its documented result through
     # the production path) or an operation the user explicitly chose. Otherwise: ask.
     if found is not None and entry_ignored:
@@ -1878,7 +1921,8 @@ def discover(payload: dict) -> dict:
         found["candidates"] = ranked
         return found
     if not entry:
-        pool = [c for c in scored if c["params"] is not None and not UTILITY.match(c["attr"])] or scored
+        pool = [c for c in scored if c["params"] is not None and not c["excluded"]] or \
+            [c for c in scored if not c["excluded"]]
         names = [c["name"] for c in pool[:12]]
         operations = []
         for c in pool[:12]:
@@ -1894,7 +1938,7 @@ def discover(payload: dict) -> dict:
                   if tried_docs else
                   " (no runnable example that calls the package was found in the README or docstrings)"))
         return {"ok": False, "code": "choose_operation", "candidates": names, "operations": operations,
-                "tried": tried_docs[:10],
+                "tried": tried_docs[:10], "ranking": ranked,
                 "reason": (why + ", so Cognex can't tell which operation is intended. Choose one with entry_point: "
                            + ", ".join(names[:10]) + ".")[:1500]}
     if entry:
