@@ -69,7 +69,7 @@ def _slug(s: str, limit: int = 40) -> str:
 
 
 # -- public view of an import -----------------------------------------------------------------------
-COLUMNS = ("id, customer_id, repo_url, repo_full_name, commit_sha, entry_point, status, stage, failure_code, "
+COLUMNS = ("id, customer_id, repo_url, repo_full_name, commit_sha, entry_point, goal, status, stage, failure_code, "
            "failure_reason, failure_details, operation, manifest, spec, pins, license_spdx, example_response, "
            "created_at, updated_at, ready_at, attempts, published_name, published_summary, published_at, "
            "published_when_to_use, runtime, build_key, config_hash")
@@ -84,6 +84,7 @@ def public_view(row: Dict[str, Any], base_url: str) -> Dict[str, Any]:
     out: Dict[str, Any] = {
         "id": str(row["id"]), "repo": row["repo_full_name"], "url": row["repo_url"], "commit": row["commit_sha"],
         "status": row["status"], "stage": row["stage"], "entry_point": row["entry_point"],
+        **({"goal": row["goal"]} if row.get("goal") else {}),
         "created_at": row["created_at"], "updated_at": row["updated_at"], "ready_at": row["ready_at"]}
     if row.get("runtime"):
         out["runtime"] = row["runtime"]
@@ -106,8 +107,11 @@ def public_view(row: Dict[str, Any], base_url: str) -> Dict[str, Any]:
             "worker_profile": (row.get("spec") or {}).get("profile", "standard"),
             **({"assets_source": row["spec"]["assets_source"]} if (row.get("spec") or {}).get("assets_source") else {}),
             **({"verified_asset": row["spec"]["verified_asset"]} if (row.get("spec") or {}).get("verified_asset") else {}),
-            **{k: row["spec"][k] for k in ("alternatives", "package_source", "entry_point_ignored")
+            **{k: row["spec"][k] for k in ("alternatives", "package_source", "entry_point_ignored", "path")
                if (row.get("spec") or {}).get(k)},
+            # how the operation was found; an auto-wrapped one shows the generated code it runs
+            **({"auto_wrapped": True, "wrapper_code": row["spec"]["wrapper"]}
+               if (row.get("spec") or {}).get("wrapper") else {}),
             "license": {"spdx": row["license_spdx"], "copyright": m["built_on"]["copyright"]},
             "example_request": {
                 "method": "POST", "url": f"{base_url}/v1/execute",
@@ -142,7 +146,7 @@ class SubmitError(Exception):
 
 
 def submit(customer_id: str, url: str, entry_point: Optional[str] = None,
-           retry: bool = False) -> Tuple[Dict[str, Any], bool]:
+           retry: bool = False, goal: Optional[str] = None) -> Tuple[Dict[str, Any], bool]:
     """Validate, pin the commit and queue an import. Returns (row, created). Dedupes per commit."""
     if entry_point is not None and not re.fullmatch(r"(?:[A-Za-z_$][A-Za-z0-9_$.]{0,199}|(?:GET|POST|PUT|PATCH|DELETE) /[^\s]{0,200})", entry_point):
         raise SubmitError(400, "invalid_entry_point", "entry_point must be a function, export or command name, or an "
@@ -164,12 +168,14 @@ def submit(customer_id: str, url: str, entry_point: Optional[str] = None,
         if existing:
             row = _row(existing)
             new_config = row.get("config_hash") is not None and row["config_hash"] != configs.current_hash(ref.full_name)
-            if row["status"] == "failed" and (retry or new_config or (entry_point and entry_point != row["entry_point"])):
+            if row["status"] == "failed" and (retry or new_config or (entry_point and entry_point != row["entry_point"])
+                                              or (goal and goal != row.get("goal"))):
                 fresh = conn.execute(
                     f"UPDATE github_imports SET status = 'queued', stage = 'queued', failure_code = NULL, "
                     f"failure_reason = NULL, failure_details = NULL, operation = NULL, manifest = NULL, spec = NULL, "
-                    f"entry_point = COALESCE(%s, entry_point), attempts = 0, claimed_by = NULL, updated_at = now() "
-                    f"WHERE id = %s RETURNING {COLUMNS}", (entry_point, row["id"])).fetchone()
+                    f"entry_point = COALESCE(%s, entry_point), goal = COALESCE(%s, goal), attempts = 0, "
+                    f"claimed_by = NULL, updated_at = now() "
+                    f"WHERE id = %s RETURNING {COLUMNS}", (entry_point, goal, row["id"])).fetchone()
                 return _row(fresh), True
             return row, False
         active, today = conn.execute(
@@ -182,10 +188,10 @@ def submit(customer_id: str, url: str, entry_point: Optional[str] = None,
         if today >= DAILY_LIMIT:
             raise SubmitError(429, "daily_import_limit", f"At most {DAILY_LIMIT} imports per day.")
         row = conn.execute(
-            f"INSERT INTO github_imports (id, customer_id, repo_url, repo_full_name, commit_sha, entry_point) "
-            f"VALUES (%s, %s, %s, %s, %s, %s) RETURNING {COLUMNS}",
+            f"INSERT INTO github_imports (id, customer_id, repo_url, repo_full_name, commit_sha, entry_point, goal) "
+            f"VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING {COLUMNS}",
             (uuid.uuid4(), customer_id, ref.url + (f"/tree/{ref.ref}" if ref.ref else ""), ref.full_name, commit,
-             entry_point)).fetchone()
+             entry_point, goal)).fetchone()
     return _row(row), True
 
 
@@ -494,6 +500,8 @@ def _validate_workflow(spec: Dict[str, Any], module: str) -> None:
             raise ImportFailure("internal_error", "The analysis returned an invalid parameter.")
     if len(json.dumps(params)) > 4_000_000:
         raise ImportFailure("unsupported_output", "The use case's default inputs are too large to store.")
+    if spec.get("wrapper") is not None and (not isinstance(spec["wrapper"], str) or len(spec["wrapper"]) > 60_000):
+        raise ImportFailure("internal_error", "The generated wrapper is invalid.")
 
 
 def _check_result(res: Dict[str, Any], build: Dict[str, Any]) -> None:
@@ -584,7 +592,7 @@ def process(row: Dict[str, Any]) -> None:
             _update(import_id, plan=plan)
         log.info("import %s: %s build %s (%s)", import_id, plan["runtime"], key[:12], "reused" if reused else "built")
         _update(import_id, stage="discovering", build_key=key, pins=build.get("pins") or [])
-        res = runtimes.discover(plan, build, row["entry_point"])
+        res = runtimes.discover(plan, build, row["entry_point"], goal=row.get("goal"))
         if build.get("undeclared"):   # dependencies installed during discovery: record their pins
             _update(import_id, pins=build.get("pins") or [])
         _check_result(res, build)

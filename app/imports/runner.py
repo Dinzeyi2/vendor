@@ -879,15 +879,23 @@ def _mutated(tree, ns: Optional[dict] = None) -> set:
     """Objects a statement changes in place: `idx.insert(...)`, `model.load_state_dict(...)`. Calling a
     module's function (`humanize.intcomma(5)`) or a class's changes nothing."""
     out = set()
+
+    def root(node):
+        while isinstance(node, (ast.Attribute, ast.Subscript)):
+            node = node.value
+        if isinstance(node, ast.Name):
+            obj = (ns or {}).get(node.id)
+            if not (inspect.ismodule(obj) or inspect.isclass(obj)):
+                out.add(node.id)
     for st in tree.body:
         if isinstance(st, ast.Expr) and isinstance(st.value, ast.Call) and isinstance(st.value.func, ast.Attribute):
-            base = st.value.func
-            while isinstance(base, ast.Attribute):
-                base = base.value
-            if isinstance(base, ast.Name):
-                obj = (ns or {}).get(base.id)
-                if not (inspect.ismodule(obj) or inspect.isclass(obj)):
-                    out.add(base.id)
+            root(st.value.func)
+        # kf.F = ..., kf.R *= 4, cfg["k"] = v: configuring an object in place
+        targets = st.targets if isinstance(st, ast.Assign) else [st.target] if isinstance(st, (ast.AugAssign, ast.AnnAssign)) else []
+        for tgt in targets:
+            for el in (tgt.elts if isinstance(tgt, (ast.Tuple, ast.List)) else [tgt]):
+                if isinstance(el, (ast.Attribute, ast.Subscript)):
+                    root(el)
     return out
 
 
@@ -1260,7 +1268,72 @@ def _use_case(units: List[dict], t: int, ns: dict, pkg: str) -> dict:
         dv = v if not isinstance(v, tuple) else list(v)
         params.append({"name": name, "schema": schema if p["required"] else {**schema, "default": dv},
                        "convert": conv, "required": p["required"], "default": dv})
-    return {"kind": "workflow", "module": pkg, "program": "\n".join(lines), "params": params}
+    return {"kind": "workflow", "module": pkg, "program": "\n".join(lines), "params": params,
+            **({"wrapper": _WRAPPER[0]} if _WRAPPER else {})}
+
+
+# -- generated wrappers (auto-wrap fallback) -----------------------------------------------------------
+WRAPPER_MODULE = "cognex_wrapper"
+_WRAPPER: List[str] = []   # the wrapper's code while discovery runs on it (carried into the use case)
+
+
+def _install_wrapper(code: str):
+    """Load a generated wrapper module (plain functions over the package) as `cognex_wrapper`."""
+    mod = sys.modules.get(WRAPPER_MODULE)
+    if mod is not None and getattr(mod, "__cognex_code__", None) == code:
+        return mod
+    mod = types.ModuleType(WRAPPER_MODULE)
+    mod.__cognex_code__ = code
+    sys.modules[WRAPPER_MODULE] = mod
+    exec(compile(code, f"<{WRAPPER_MODULE}>", "exec"), mod.__dict__)  # noqa: S102 - generated code, in the sandbox
+    return mod
+
+
+def _wrapper_functions(mod) -> List[Tuple[str, Any]]:
+    return [(n, f) for n, f in vars(mod).items() if inspect.isfunction(f) and not n.startswith("_")
+            and f.__module__ == WRAPPER_MODULE]
+
+
+def _wrapper_tests(mod) -> Tuple[List[Tuple[str, Optional[str], int]], List[str]]:
+    """Every function's docstring examples, run as tests: (snippets for discovery, failures)."""
+    snippets, failures = [], []
+    funcs = _wrapper_functions(mod)
+    if not funcs:
+        return [], ["the wrapper defines no public functions"]
+    for k, (name, fn) in enumerate(funcs):
+        try:
+            examples = doctest.DocTestParser().get_examples(fn.__doc__ or "")
+        except ValueError as exc:
+            failures.append(f"{name}(): its docstring example can't be parsed ({exc})")
+            continue
+        if not examples:
+            failures.append(f"{name}(): no docstring example")
+            continue
+        tns = {"__name__": "__cognex_wrapper_test__", **{n: f for n, f in funcs}, WRAPPER_MODULE: mod}
+        for ex in examples:
+            try:
+                with _Budget(EXAMPLE_SECONDS):
+                    _seed()
+                    exec(compile(ex.source, "<wrapper example>", "exec"), tns)  # noqa: S102 - sandbox
+            except BaseException as exc:  # noqa: BLE001
+                failures.append(f"{name}(): `{ex.source.strip()[:80]}` raised {type(exc).__name__}: {str(exc)[:160]}")
+                break
+        snippets += [(ex.source, None, 2000 + k) for ex in examples]
+    return snippets, failures
+
+
+def _run_check(check: str, ns: dict) -> Optional[str]:
+    """A generated example's own check (asserts about `result`): None if it passes, else why not."""
+    if not (check or "").strip():
+        return "it has no check"
+    try:
+        with _Budget(EXAMPLE_SECONDS):
+            exec(compile(check, "<check>", "exec"), dict(ns))  # noqa: S102 - generated code, in the sandbox
+    except AssertionError as exc:
+        return f"its check failed ({str(exc)[:120] or check.strip().splitlines()[0][:120]})"
+    except BaseException as exc:  # noqa: BLE001
+        return f"its check raised {type(exc).__name__}: {str(exc)[:120]}"
+    return None
 
 
 def run_workflow(spec: dict, inputs: dict) -> Any:
@@ -1278,6 +1351,8 @@ def run_workflow(spec: dict, inputs: dict) -> Any:
         except (InputError, TypeError, ValueError) as exc:
             raise InputError(f"input '{p['name']}': {exc}") from None
     ns = {"__name__": "__cognex_workflow__"}
+    if spec.get("wrapper"):   # an auto-wrapped operation: its generated module first
+        _install_wrapper(spec["wrapper"])
     module = importlib.import_module(spec["module"].split(".")[0])
     ns.update({k: getattr(module, k) for k in dir(module) if not k.startswith("_")})
     ns.update({spec["module"].split(".")[0]: module, "__cognex_in__": values, "__cognex_extra__": extra,
@@ -1305,7 +1380,9 @@ def _trivial(value: Any, printed: bool) -> bool:
 
 
 def _only_shows(tree) -> bool:
-    """print(x) / display(x): shows a result, doesn't use it."""
+    """print(x) / display(x) / assert x == ...: shows or checks a result, doesn't use it."""
+    if tree.body and all(isinstance(st, ast.Assert) for st in tree.body):
+        return True
     return len(tree.body) == 1 and isinstance(tree.body[0], ast.Expr) and isinstance(tree.body[0].value, ast.Call)         and isinstance(tree.body[0].value.func, ast.Name) and tree.body[0].value.func.id in ("print", "display", "pprint")
 
 
@@ -2059,6 +2136,27 @@ def _attempt(chosen: dict) -> dict:
             "sample_source": source, "expected_checked": has_expected}
 
 
+def _context(scored: List[dict], limit: int = 15) -> List[dict]:
+    """What an example writer needs about the best candidates: name, signature, docstring, and for a
+    method the constructor's signature (plain text, trimmed)."""
+    out = []
+    for c in [c for c in scored if not c["excluded"]][:limit]:
+        try:
+            sig = str(_signature(c["fn"], c["kind"] == "method"))
+        except (TypeError, ValueError):
+            sig = "(...)"
+        item = {"name": c["name"], "module": getattr(c["fn"], "__module__", "") or "", "signature": sig[:300],
+                "doc": inspect.cleandoc(c["fn"].__doc__ or "")[:600]}
+        if c["kind"] == "method":
+            try:
+                item["constructor"] = f"{c['owner'].__name__}{inspect.signature(c['owner'])}"[:300]
+            except (TypeError, ValueError):
+                pass
+            item["class_doc"] = inspect.cleandoc(c["owner"].__doc__ or "")[:300]
+        out.append(item)
+    return out
+
+
 def discover(payload: dict) -> dict:
     pkg, repo_name = payload["module"], payload.get("repo_name", "")
     import time
@@ -2108,10 +2206,42 @@ def discover(payload: dict) -> dict:
     only = entry.split(".")[-1] if entry else None
     # The README, then examples/ and docs/, block by block: stop at the first block that yields a checked
     # use case, so an expensive example later in the docs never runs (or eats the time budget).
+    # Generated examples (payload "synth") come after them, or alone ("skip_docs"); each must pass its own
+    # check. A generated wrapper (payload "wrapper") must pass every docstring example, then its examples
+    # are the use cases.
+    real_pkg = pkg
+    groups = [(_unwrap_main(snippets), "readme_example"),
+              (_unwrap_main(_doc_snippets(payload.get("docs") or [])), "docs_example")]
+    checks: Dict[int, str] = {}
+    _WRAPPER[:] = []
+    if payload.get("wrapper"):
+        try:
+            wmod = _install_wrapper(str(payload["wrapper"]))
+        except BaseException as exc:  # noqa: BLE001
+            _restore(undo)
+            return {"ok": False, "code": "wrapper_failed",
+                    "reason": f"The generated wrapper doesn't load: {type(exc).__name__}: {str(exc)[:300]}"}
+        wsnips, failures = _wrapper_tests(wmod)
+        if failures:
+            _restore(undo)
+            return {"ok": False, "code": "wrapper_failed", "failures": failures[:10],
+                    "reason": "The generated wrapper's examples don't all pass: " + "; ".join(failures[:3])}
+        _WRAPPER[:] = [str(payload["wrapper"])]
+        pkg = WRAPPER_MODULE   # its functions are the operations (they call the package)
+        ns = {"__name__": "__cognex_examples__", WRAPPER_MODULE: wmod, real_pkg: module,
+              **dict(_wrapper_functions(wmod))}
+        groups, only = [(wsnips, "auto_wrapper")], None
+    elif payload.get("synth"):
+        gen = []
+        for k, ex in enumerate(payload["synth"][:5]):
+            if isinstance(ex, dict) and isinstance(ex.get("code"), str):
+                gen += [(src, None, 3000 + k) for src, _ in _statements(ex["code"])]
+                checks[3000 + k] = str(ex.get("check") or "")
+        groups = ([] if payload.get("skip_docs") else groups) + [(gen, "synthesized_example")]
     units: List[dict] = []
-    found, tried_docs = None, []
+    found, tried_docs, path = None, [], None
     try:
-        for group in (_unwrap_main(snippets), _unwrap_main(_doc_snippets(payload.get("docs") or []))):
+        for group, path in groups:
             blocks: Dict[int, list] = {}
             for sn in group:
                 blocks.setdefault(sn[2], []).append(sn)
@@ -2121,6 +2251,12 @@ def discover(payload: dict) -> dict:
                     break
                 first = len(units)
                 units += _run_units(b, ns, rec, pkg, start=first)
+                if b[0][2] in checks:   # a generated example: it must do what it claims
+                    broken = next((u["error"] for u in units[first:] if u.get("error")), None)
+                    why = f"it raised {broken}" if broken else _run_check(checks[b[0][2]], ns)
+                    if why:
+                        tried_docs.append(f"generated example {b[0][2] - 2999}: {why}")
+                        continue
                 found, tried = _documented(units, ns, pkg, only=only, start=first)
                 tried_docs += tried
                 if found is not None:
@@ -2129,6 +2265,11 @@ def discover(payload: dict) -> dict:
                 break
     finally:
         _restore(undo)
+    if found is not None:
+        found["path"] = path
+        if pkg != real_pkg:
+            found["module"], found["wrapper"] = real_pkg, _WRAPPER[0]
+    pkg = real_pkg
     import gc
     gc.collect()   # the examples' objects (often a loaded model) before the replay check loads its own
 
@@ -2144,8 +2285,9 @@ def discover(payload: dict) -> dict:
             if u.get("error") and u["tree"] is not None and (_mentions(u["tree"], ns, pkg) or pkg in ast.unparse(u["tree"])):
                 first = ast.unparse(u["tree"]).splitlines()[0][:100]
                 tried_docs.append(f"documented example {u['i'] + 1} `{first}` raised {u['error'][:200]}")
+    context = _context(scored)
     if found is not None:
-        found["candidates"] = ranked
+        found["candidates"], found["context"] = ranked, context
         return found
     if not entry:
         pool = [c for c in scored if c["params"] is not None and not c["excluded"]] or \
@@ -2165,7 +2307,7 @@ def discover(payload: dict) -> dict:
                   if tried_docs else
                   " (no runnable example that calls the package was found in the README or docstrings)"))
         return {"ok": False, "code": "choose_operation", "candidates": names, "operations": operations,
-                "tried": tried_docs[:10], "ranking": ranked,
+                "tried": tried_docs[:10], "ranking": ranked, "context": context,
                 "reason": (why + ", so Cognex can't tell which operation is intended. Choose one with entry_point: "
                            + ", ".join(names[:10]) + ".")[:1500]}
     if entry:
@@ -2189,6 +2331,7 @@ def discover(payload: dict) -> dict:
     for chosen in tries:
         res = _attempt(chosen)
         if res.get("ok"):
+            res["path"] = "class_support" if chosen["kind"] == "method" else "chosen_function"
             res["candidates"] = ranked
             return res
         failures.append(res)

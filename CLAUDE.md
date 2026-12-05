@@ -50,6 +50,15 @@ is Ready, private to that customer.
   "__main__":` bodies count as examples. Data a README builds and passes into the call (directly or
   through a fit -> predict chain) becomes an input; large data samples are cut to `SAMPLE_ITEMS`.
   An entry point that names nothing callable (e.g. the package name) is ignored (`entry_point_ignored`).
+- When no documented use case works (or the import has a plain-English `goal`), `synth.py` asks
+  Claude (`COGNEX_SYNTH_MODEL`, only with `ANTHROPIC_API_KEY`) for examples: each must run in the sandbox,
+  pass its own check (asserts about `result`) and replay like a README example. Failing that, a
+  generated wrapper module (JSON-in/JSON-out functions) is kept only if every docstring example passes;
+  the import shows `auto_wrapped` + `wrapper_code`. Each import records its `path` (readme_example,
+  docs_example, synthesized_example, auto_wrapper, class_support, chosen_function). Candidates are ranked
+  with reasons; plot/print/test/setup helpers are never offered. Class methods whose constructor needs
+  arguments work (constructor arguments are overridable inputs); package-class parameters are built from
+  JSON (`obj:` converter); library objects in results become their public fields.
 - Unsupported requirements are reported, not guessed around: when an import fails and the repo
   states a GPU requirement, folder-in/folder-out commands, or API keys (`repodocs.requirements`),
   the failure is `unsupported_requirement` quoting the repo's own words.

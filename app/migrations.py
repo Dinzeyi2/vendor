@@ -319,6 +319,11 @@ CREATE TABLE execution_jobs (
 CREATE INDEX execution_jobs_customer ON execution_jobs (customer_id, created_at DESC);
 """
 
+V11_IMPORT_GOAL = """
+-- An optional plain-English goal ("PageRank on an edge list") that steers which operation an import exposes.
+ALTER TABLE github_imports ADD COLUMN goal TEXT;
+"""
+
 MIGRATIONS: List[Tuple[int, str, str]] = [
     (1, "accounts_keys_usage", V1_ACCOUNTS_KEYS_USAGE),
     (2, "prepaid_credits", V2_PREPAID_CREDITS),
@@ -330,6 +335,7 @@ MIGRATIONS: List[Tuple[int, str, str]] = [
     (8, "published_imports", V8_PUBLISHED_IMPORTS),
     (9, "published_when_to_use", V9_PUBLISHED_WHEN_TO_USE),
     (10, "general_importer", V10_GENERAL_IMPORTER),
+    (11, "import_goal", V11_IMPORT_GOAL),
 ]
 
 

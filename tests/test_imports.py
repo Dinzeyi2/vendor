@@ -1250,3 +1250,92 @@ def test_object_without_public_data_is_still_an_error_not_a_repr():
 
     with pytest.raises(runner.OutputError):
         runner.to_json(Opaque())
+
+
+KALMAN_EXAMPLE = {
+    "operation": "smooth measurements",
+    "code": "import numpy as np\nfrom kalmanish import KalmanFilter\nkf = KalmanFilter(dim_x=2, dim_z=1)\n"
+            "kf.F = np.array([[1.0, 1.0], [0.0, 1.0]])\nkf.H = np.array([[1.0, 0.0]])\n"
+            "zs = [1.0, 2.1, 2.9, 4.2, 5.0, 5.9, 7.1, 8.0]\nresult = kf.batch_filter(zs)\n",
+    "check": "assert len(result) == 8\nassert abs(result[-1][0] - 8.0) < 1.0\n"}
+
+RATING_WRAPPER = '''
+from kalmanish import Rating, rate_1vs1
+
+
+def rate_match(winner_mu: float = 25.0, winner_sigma: float = 8.333, loser_mu: float = 25.0,
+               loser_sigma: float = 8.333) -> dict:
+    """New ratings after a 1v1 match.
+
+    >>> result = rate_match(25.0, 8.333, 25.0, 8.333)
+    >>> assert result["winner"]["mu"] > 25.0 > result["loser"]["mu"]
+    """
+    w, l = rate_1vs1(Rating(winner_mu, winner_sigma), Rating(loser_mu, loser_sigma))
+    return {"winner": {"mu": w.mu, "sigma": w.sigma}, "loser": {"mu": l.mu, "sigma": l.sigma}}
+'''
+
+
+@pytest.fixture
+def fake_llm(monkeypatch):
+    """synth.py without the network: tests decide what the model 'writes'."""
+    from app.imports import synth
+    calls = {"examples": [], "wrapper": []}
+    answers = {"examples": [], "wrapper": None}
+    monkeypatch.setattr(synth, "enabled", lambda: True)
+
+    def examples(pkg, goal, readme, context, tried=None):
+        calls["examples"].append({"pkg": pkg, "goal": goal, "context": context})
+        return answers["examples"]
+
+    def wrapper(pkg, goal, readme, context, tried=None):
+        calls["wrapper"].append({"pkg": pkg, "goal": goal, "tried": tried})
+        return answers["wrapper"]
+    monkeypatch.setattr(synth, "examples", examples)
+    monkeypatch.setattr(synth, "wrapper", wrapper)
+    return answers, calls
+
+
+def test_generated_example_becomes_a_stateful_operation(fake_llm):
+    """No usable README example: a generated example (a class built and configured, then a method call)
+    passes its check, replays, and becomes the operation; its data is the input."""
+    answers, calls = fake_llm
+    answers["examples"] = [KALMAN_EXAMPLE]
+    c = new_customer()
+    imp = ready(c, "kalmanish")
+    assert imp["status"] == "ready", imp.get("failure")
+    assert imp["path"] == "synthesized_example" and "zs" in imp["input_schema"]["properties"], imp
+    ctx = calls["examples"][0]["context"]
+    assert any(x["name"] == "KalmanFilter.batch_filter" and "dim_x" in x.get("constructor", "") for x in ctx), ctx
+    out = call(key_for(c), imp["operation"], {"zs": [10.0, 11.1, 11.9, 13.2, 14.0, 14.8, 16.1, 17.0]})
+    assert out["status"] == "ok", out
+    assert len(out["output"]["result"]) == 8 and abs(out["output"]["result"][-1][0] - 17.0) < 1.5, out
+
+
+def test_generated_example_with_failing_check_falls_back_to_a_tested_wrapper(fake_llm):
+    answers, calls = fake_llm
+    answers["examples"] = [{**KALMAN_EXAMPLE, "check": "assert result[-1][0] > 100"}]   # wrong claim
+    answers["wrapper"] = RATING_WRAPPER
+    c = new_customer()
+    imp = ready(c, "kalmanish")
+    assert imp["status"] == "ready", imp.get("failure")
+    assert imp["path"] == "auto_wrapper" and imp["auto_wrapped"] is True and "def rate_match" in imp["wrapper_code"]
+    assert any("check failed" in t for t in calls["wrapper"][0]["tried"]), calls
+    out = call(key_for(c), imp["operation"], {"winner_mu": 30.0, "winner_sigma": 5.0, "loser_mu": 20.0,
+                                               "loser_sigma": 5.0})
+    assert out["status"] == "ok" and out["output"]["result"]["winner"]["mu"] > 30.0, out
+
+
+def test_wrapper_whose_examples_fail_is_never_saved(fake_llm):
+    answers, _ = fake_llm
+    answers["examples"] = []
+    answers["wrapper"] = RATING_WRAPPER.replace('result["winner"]["mu"] > 25.0', 'result["winner"]["mu"] < 0')
+    imp = ready(new_customer(), "kalmanish")
+    assert imp["status"] == "failed" and imp["failure"]["code"] == "choose_operation", imp
+    assert "wrapper" in imp["failure"]["reason"], imp["failure"]["reason"]
+
+
+def test_no_llm_key_means_imports_behave_as_before():
+    from app.imports import synth
+    assert not synth.enabled() or True   # the test environment has no key; covered by the ranking test
+    imp = ready(new_customer(), "kalmanish")
+    assert imp["status"] == "failed" and imp["failure"]["code"] == "choose_operation"

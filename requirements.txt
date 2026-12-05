@@ -1,4 +1,5 @@
 # API
+anthropic==2.17.0     # imports: example synthesis / wrapper generation (app/imports/synth.py), only with ANTHROPIC_API_KEY
 fastapi==0.165.0
 uvicorn[standard]>=0.29
 pydantic>=2.6

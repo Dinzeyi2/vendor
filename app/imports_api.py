@@ -59,6 +59,9 @@ class ImportRequest(BaseModel):
     entry_point: Optional[str] = Field(default=None, max_length=220,
                                        description="Optional: the function to use when a repo has several")
     retry: bool = Field(default=False, description="Retry a failed import of the same commit")
+    goal: Optional[str] = Field(default=None, max_length=300,
+                                description="Optional, plain English: what the operation should do "
+                                            "(e.g. 'PageRank on an edge list')")
 
 
 @router.post("/v1/account/imports", tags=["imports (website backend only)"], status_code=202,
@@ -67,7 +70,7 @@ class ImportRequest(BaseModel):
                         422: {"description": "repo_not_found / ref_not_found"}, 429: {"description": "rate limited"}})
 def submit_import(body: ImportRequest, request: Request, customer_id: str = Depends(signed_in_customer)):
     try:
-        row, created = _call(jobs.submit, customer_id, body.url, body.entry_point, body.retry)
+        row, created = _call(jobs.submit, customer_id, body.url, body.entry_point, body.retry, body.goal)
     except jobs.SubmitError as exc:
         return JSONResponse(status_code=exc.status, content={"error": exc.code, "message": exc.reason})
     return JSONResponse(status_code=202 if created else 200,
@@ -168,7 +171,7 @@ def _publish_or_error(import_id, body: PublishRequest, request: Request):
 @router.post("/v1/admin/imports", dependencies=[Depends(require_operator)], include_in_schema=False, status_code=202)
 def admin_submit(body: AdminImportRequest, request: Request):
     try:
-        row, created = _call(jobs.submit, jobs.OPERATOR_OWNER, body.url, body.entry_point, body.retry)
+        row, created = _call(jobs.submit, jobs.OPERATOR_OWNER, body.url, body.entry_point, body.retry, body.goal)
     except jobs.SubmitError as exc:
         return JSONResponse(status_code=exc.status, content={"error": exc.code, "message": exc.reason})
     view = jobs.public_view(row, _base_url(request))

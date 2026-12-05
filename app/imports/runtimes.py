@@ -576,8 +576,64 @@ def service_build(src: Path, plan: Dict[str, Any], out: Path, pins: Optional[Lis
             "readme": _readme(proj), "summary": "", "scratch_root": str(_scratch()), "app": app}
 
 
+# -- generated examples and wrappers (synth.py writes them; only the sandbox runs them) ----------------
+SYNTH_CODES = ("choose_operation", "no_callable_function", "unsupported_input", "unsupported_output", "test_failed")
+
+
+def _synthesize(plan: Dict[str, Any], build: Dict[str, Any], res: Dict[str, Any],
+                goal: Optional[str]) -> Dict[str, Any]:
+    """No documented use case (or a goal to meet): ask for examples, test them in the sandbox, then fall
+    back to a generated wrapper whose every example passes. Returns the first that works, else `res`
+    (with what was tried added to it)."""
+    from app.imports import synth
+    if not synth.enabled():
+        return res
+    if goal and res.get("ok") and _meets_goal(res, goal):
+        return res
+    readme, context = build.get("readme") or "", res.get("context") or []
+    tried = list(res.get("tried") or [])
+    run = lambda extra: sandbox.run("discover", {"module": build["module"], "repo_name": plan.get("repo_name", ""),  # noqa: E731
+                                                 "readme": "", "docs": [], "skip_docs": True, **extra,
+                                                 "time_budget": _discover_timeout(plan) - 30, **_py_ctx(build)},
+                                    paths=build["paths"], timeout=_discover_timeout(plan), scratch_root=_scratch(),
+                                    memory_mb=_mem(plan))
+    examples = synth.examples(build["module"], goal, readme, context, tried)
+    if examples:
+        got = run({"synth": examples})
+        if got.get("ok"):
+            return got
+        tried += list(got.get("tried") or [got.get("reason") or "the generated examples didn't work"])[:6]
+    else:
+        tried.append("no examples could be generated")
+    for _ in range(2):   # a wrapper; once more with what went wrong
+        code = synth.wrapper(build["module"], goal, readme, context, tried)
+        if not code:
+            tried.append("no wrapper could be generated")
+            break
+        got = run({"wrapper": code})
+        if got.get("ok"):
+            got["wrapper"] = code
+            return got
+        tried += list(got.get("failures") or [got.get("reason") or "the generated wrapper didn't work"])[:4]
+    if res.get("ok"):   # the goal couldn't be met: keep the documented use case
+        return res
+    out = dict(res)
+    out["tried"] = tried[-10:]
+    out["reason"] = (str(res.get("reason") or "") + " Generated examples and a generated wrapper were also "
+                     "tried: " + "; ".join(t[:160] for t in tried[-4:]))[:1500]
+    return out
+
+
+def _meets_goal(res: Dict[str, Any], goal: str) -> bool:
+    """A documented use case already named like the goal (e.g. goal "pagerank on edges", op "pagerank")."""
+    words = {w for w in re.findall(r"[a-z]{4,}", goal.lower())}
+    name = re.sub(r"[^a-z]", " ", str(res.get("function") or "").lower())
+    return any(w in name.split() or w == name.replace(" ", "") for w in words)
+
+
 # -- discovery: one entry point per runtime -----------------------------------------------------------
-def discover(plan: Dict[str, Any], build: Dict[str, Any], entry_point: Optional[str]) -> Dict[str, Any]:
+def discover(plan: Dict[str, Any], build: Dict[str, Any], entry_point: Optional[str],
+             goal: Optional[str] = None) -> Dict[str, Any]:
     """The operation to register: {"spec": how to call it, input_schema, sample_inputs, sample_output, ...}."""
     op = plan.get("operation")
     entry = entry_point or plan.get("entry_point")
@@ -635,6 +691,8 @@ def discover(plan: Dict[str, Any], build: Dict[str, Any], entry_point: Optional[
                               memory_mb=_mem(plan))
             if res.get("ok") or not res.get("missing_module") or not _install_undeclared(build, res["missing_module"]):
                 break
+        if not entry and (goal or (not res.get("ok") and res.get("code") in SYNTH_CODES)):
+            res = _synthesize(plan, build, res, goal)   # generated examples, then a generated wrapper
         if not res.get("ok") and res.get("code") in ("no_callable_function", "multiple_entry_points", "choose_operation",
                                                        "unsupported_input") and build.get("scripts") and not entry:
             try:  # a command-line tool: fall back to its documented commands
@@ -670,6 +728,8 @@ def discover(plan: Dict[str, Any], build: Dict[str, Any], entry_point: Optional[
         if res.get("kind") == "workflow":   # a documented use case, replayed with the caller's values
             return {"spec": {"kind": "workflow", "module": res["module"], "function": res["function"],
                              "program": res["program"], "params": res["params"],
+                             **({"path": str(res["path"])[:40]} if res.get("path") else {}),
+                             **({"wrapper": res["wrapper"]} if isinstance(res.get("wrapper"), str) else {}),
                              **({"entry_point_ignored": str(res["entry_point_ignored"])[:200]}
                                 if res.get("entry_point_ignored") else {}),
                              **({"package_source": build["package_source"]} if build.get("package_source") else {})},
@@ -678,6 +738,7 @@ def discover(plan: Dict[str, Any], build: Dict[str, Any], entry_point: Optional[
                     "sample_output": res["sample_output"], "signature": res.get("signature"), "_raw": res}
         alternatives = [c["name"] for c in res.get("candidates") or [] if isinstance(c, dict) and c.get("name") != res["function"]]
         return {"spec": {"kind": "function", "module": res["module"], "function": res["function"], "params": res["params"],
+                         **({"path": str(res["path"])[:40]} if res.get("path") else {}),
                          **({"init": res["init"]} if isinstance(res.get("init"), dict) else {}),
                          **({"alternatives": alternatives[:9]} if alternatives and not entry else {}),
                          **({"entry_point_ignored": str(res["entry_point_ignored"])[:200]} if res.get("entry_point_ignored") else {}),
