@@ -121,7 +121,42 @@ def _to_json(value: Any, depth: int = 0) -> Any:
         return value.isoformat()
     if mod.startswith("pathlib"):
         return str(value)
+    fields = _public_fields(value)
+    if fields:   # a plain library object (a Rating, a Match): its public data, never its repr
+        return to_json(fields, depth + 1)
     raise OutputError(f"the result is a {type(value).__name__}, which can't be converted to JSON")
+
+
+def _public_fields(value: Any) -> Dict[str, Any]:
+    """Public read-only properties and public instance attributes of an ordinary object (no methods,
+    modules, classes or functions); {} when it has none that convert."""
+    if isinstance(value, (type, types.ModuleType, types.FunctionType, types.BuiltinFunctionType,
+                          types.MethodType)) or callable(value) and not hasattr(value, "__dict__"):
+        return {}
+    out: Dict[str, Any] = {}
+    cls = type(value)
+    for name in dir(cls):   # properties first: they are the documented view (Rating.mu, Rating.sigma)
+        if name.startswith("_") or len(out) >= 50:
+            continue
+        if isinstance(inspect.getattr_static(cls, name, None), property):
+            try:
+                v = getattr(value, name)
+                if not callable(v):
+                    out[name] = to_json(v, 18)
+            except Exception:  # noqa: BLE001 - a property that fails or doesn't convert
+                continue
+    attrs = dict(getattr(value, "__dict__", None) or {})
+    for slot in getattr(cls, "__slots__", ()) or ():
+        if isinstance(slot, str) and hasattr(value, slot):
+            attrs.setdefault(slot, getattr(value, slot))
+    for name, v in attrs.items():
+        if name.startswith("_") or name in out or callable(v) or len(out) >= 50:
+            continue
+        try:
+            out[name] = to_json(v, 18)
+        except Exception:  # noqa: BLE001
+            continue
+    return out
 
 
 # -- types -> JSON Schema + converters ------------------------------------------------------------------
@@ -1301,6 +1336,24 @@ def _replay_fresh(spec: dict, sample: dict) -> Any:
     return _MISSING
 
 
+def _returns_itself(u: dict, ns: dict) -> bool:
+    """True when a method call returned the object it was called on (a fluent fit(), configure(), ...)."""
+    call = u.get("callee")
+    if call is None or not isinstance(call.func, ast.Attribute):
+        return False
+    recv = call.func.value
+    try:
+        if isinstance(recv, ast.Name):
+            return ns.get(recv.id) is u["value"]
+        if isinstance(recv, ast.Call) and isinstance(recv.func, (ast.Name, ast.Attribute)) and not any(
+                isinstance(n, ast.Call) for n in ast.walk(recv.func)):   # Cls(...).fit(x): built just now
+            cls = eval(compile(ast.Expression(recv.func), "<recv>", "eval"), ns)  # noqa: S307 - a name lookup
+            return inspect.isclass(cls) and isinstance(u["value"], cls)
+    except Exception:  # noqa: BLE001
+        return False
+    return False
+
+
 def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = None,
                 check: bool = True, start: int = 0) -> Tuple[Optional[dict], List[str]]:
     """The first documented use case (README order, from `start`) that replays through the production
@@ -1319,6 +1372,8 @@ def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = Non
                  and units[k]["tree"] is not None and units[k].get("related") and units[k]["value"] is not None]
         if any(t in _slice(units, k, ns) for k in later):
             continue   # setup: a later step of the same example depends on it (model.load_state_dict(...))
+        if _returns_itself(u, ns):
+            continue   # setup: model.fit(X) / Pelt().fit(x) returns the object it was called on
         if only and u.get("label") != only:
             continue
         try:

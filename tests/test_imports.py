@@ -1224,3 +1224,29 @@ def test_library_object_inputs_are_built_from_json():
     assert out["output"]["result"] == round(1 / (1 + math.exp(-(30 - 20) / math.sqrt(25 + 8.333 ** 2))), 4), out
     bad = call(key, imp["operation"], {"a": {"mu": 30, "sigma": 5}, "b": {"skill": 3}})
     assert bad["status"] != "ok" and "Rating" in json.dumps(bad), bad
+
+
+def test_library_object_results_become_plain_json():
+    """A result made of library objects (a pair of Ratings) comes back as their public data, and that
+    data can be passed straight back in as an input."""
+    c = new_customer()
+    imp = ready(c, "kalmanish", entry_point="rate_1vs1")
+    assert imp["status"] == "ready", imp.get("failure")
+    key = key_for(c)
+    out = call(key, imp["operation"], {"winner": {"mu": 25, "sigma": 8.333}, "loser": {"mu": 25, "sigma": 8.333}})
+    assert out["status"] == "ok", out
+    won, lost = out["output"]["result"]
+    assert set(won) == {"mu", "sigma"} and won["mu"] > 25 > lost["mu"], out
+    again = call(key, imp["operation"], {"winner": won, "loser": lost})
+    assert again["status"] == "ok" and again["output"]["result"][0]["mu"] > won["mu"], again
+
+
+def test_object_without_public_data_is_still_an_error_not_a_repr():
+    from app.imports import runner
+
+    class Opaque:
+        def __init__(self):
+            self._secret = 1
+
+    with pytest.raises(runner.OutputError):
+        runner.to_json(Opaque())
