@@ -164,9 +164,11 @@ def schema_for_type(tp: Any) -> Tuple[Optional[dict], Optional[str]]:
             if any(s is None for s in subs):
                 return None, None
             return {"type": "array", "prefixItems": subs, "minItems": len(args), "maxItems": len(args)}, "tuple"
-        item = schema_for_type(args[0])[0] if args else {}
+        item, iconv = schema_for_type(args[0]) if args else ({}, None)
         if item is None:
             return None, None
+        if iconv and iconv.startswith("obj:"):   # a list of library objects: each item is built
+            conv = iconv
         return {"type": "array", "items": item}, conv
     if origin in (dict, typing.Dict) or tp is dict:
         val = schema_for_type(args[1])[0] if len(args) == 2 else {}
@@ -180,7 +182,79 @@ def schema_for_type(tp: Any) -> Tuple[Optional[dict], Optional[str]]:
     name = getattr(tp, "__name__", str(tp))
     if name == "ndarray" or "ndarray" in str(tp) or "ArrayLike" in str(tp):
         return {"type": "array"}, "ndarray"
+    if _buildable(tp):
+        return _object_schema(tp), "obj:" + _qual(tp)
     return None, None
+
+
+# Library objects as inputs: {"mu": 25, "sigma": 8} -> Rating(mu=25, sigma=8); 25 -> Rating(25); a list of
+# those -> a list of objects (any nesting). Only the package's own (or other third-party) classes.
+_NOT_BUILDABLE = ("builtins", "typing", "collections", "numpy", "pandas", "datetime", "pathlib", "io", "abc",
+                  "enum", "decimal", "fractions", "types", "os", "re")
+
+
+def _buildable(tp) -> bool:
+    if not inspect.isclass(tp) or issubclass(tp, (BaseException, enum.Enum)):
+        return False
+    mod = (getattr(tp, "__module__", "") or "").split(".")[0]
+    if not mod or mod in _NOT_BUILDABLE or mod in sys.stdlib_module_names:
+        return False
+    try:
+        inspect.signature(tp)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def _object_schema(cls, depth: int = 0) -> dict:
+    """A JSON shape for building cls: an object of its constructor's arguments (or one positional value)."""
+    props = {}
+    try:
+        params = list(inspect.signature(cls).parameters.values())
+    except (TypeError, ValueError):
+        params = []
+    try:
+        hints = typing.get_type_hints(cls.__init__)
+    except Exception:  # noqa: BLE001
+        hints = {}
+    for p in params:
+        if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD):
+            continue
+        s = None
+        if p.name in hints and depth < 2:
+            s = schema_for_type(hints[p.name])[0]
+        if s is None and p.default is not p.empty:
+            s = schema_for_value(p.default)[0]
+        s = dict(s or {})
+        if p.default is not p.empty:
+            try:
+                s["default"] = to_json(p.default)
+            except OutputError:
+                pass
+        props[p.name] = s
+    return {"description": f"a {cls.__name__}: an object of its constructor arguments "
+                           f"({', '.join(props) or 'none'}), or a single value",
+            "anyOf": [{"type": "object", "properties": props}, {"type": "number"}, {"type": "string"},
+                      {"type": "array"}]}
+
+
+def _build(cls, value: Any) -> Any:
+    if isinstance(value, cls):
+        return value
+    if isinstance(value, list):
+        return [_build(cls, v) for v in value]
+    if isinstance(value, dict):
+        try:
+            sig = inspect.signature(cls)
+            if not any(p.kind == p.VAR_KEYWORD for p in sig.parameters.values()):
+                known = {k: v for k, v in value.items() if k in sig.parameters}
+                if value and not known:
+                    raise TypeError(f"none of {sorted(value)} is one of its arguments ({', '.join(sig.parameters)})")
+                value = known   # extra fields (e.g. computed ones from an earlier result) are ignored
+        except (TypeError, ValueError):
+            pass
+        return cls(**value)
+    return cls(value)
 
 
 def schema_for_value(v: Any) -> Tuple[Optional[dict], Optional[str]]:
@@ -212,12 +286,41 @@ def schema_for_value(v: Any) -> Tuple[Optional[dict], Optional[str]]:
             return s, conv
         if v and all(isinstance(x, str) for x in v):
             return {"type": "array", "items": {"type": "string"}}, conv
+        if v and _leaf_class(v) is not None:
+            cls = _leaf_class(v)
+            schema = _object_schema(cls)
+            for _ in range(_nesting(v)):
+                schema = {"type": "array", "items": schema}
+            return schema, "obj:" + _qual(cls)
         if v and all(isinstance(x, (list, tuple)) for x in v):
             return {"type": "array", "items": {"type": "array"}}, "tuple" if all(isinstance(x, tuple) for x in v) and conv else conv
         return {"type": "array"}, conv
     if isinstance(v, dict) and all(isinstance(k, str) for k in v):
         return {"type": "object"}, None
+    cls = _leaf_class(v)
+    if cls is not None:   # a library object, or lists of them (any nesting): built from JSON
+        schema = _object_schema(cls)
+        for _ in range(_nesting(v)):
+            schema = {"type": "array", "items": schema}
+        return schema, "obj:" + _qual(cls)
     return None, None
+
+
+def _leaf_class(v: Any, depth: int = 0):
+    """The one buildable class every leaf of v (an object, or nested lists/tuples of them) belongs to."""
+    if depth > 4:
+        return None
+    if isinstance(v, (list, tuple)):
+        found = {_leaf_class(x, depth + 1) for x in v}
+        return found.pop() if len(found) == 1 else None
+    return type(v) if _buildable(type(v)) and not isinstance(v, (str, bytes, int, float, dict)) else None
+
+
+def _nesting(v: Any) -> int:
+    n = 0
+    while isinstance(v, (list, tuple)) and v:
+        n, v = n + 1, v[0]
+    return n
 
 
 def convert_in(value: Any, conv: Optional[str]) -> Any:
@@ -235,6 +338,15 @@ def convert_in(value: Any, conv: Optional[str]) -> Any:
     if conv == "ndarray":
         import numpy
         return numpy.asarray(value)
+    if conv.startswith("obj:"):
+        mod, _, qual = conv[4:].partition(":")
+        cls = importlib.import_module(mod)
+        for part in qual.split("."):
+            cls = getattr(cls, part)
+        try:
+            return _build(cls, value)
+        except TypeError as exc:
+            raise InputError(f"couldn't build a {cls.__name__} from {json.dumps(value)[:80]}: {exc}") from None
     if conv.startswith(("enum:", "enumname:")):
         kind, _, path = conv.partition(":")
         mod, _, qual = path.partition(":")
@@ -925,7 +1037,7 @@ def _extra_params(unit: dict, ns: dict, taken: set) -> List[dict]:
         schema, conv = schema_for_type(hints[p.name]) if p.name in hints else (None, None)
         if schema is None:
             schema, conv = schema_for_value(p.default)
-        if schema is None:
+        if schema is None or (conv or "").startswith("obj:"):   # settings only, not library objects
             continue
         try:
             schema = {**schema, "default": to_json(p.default)}

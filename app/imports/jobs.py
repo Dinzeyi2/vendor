@@ -49,7 +49,7 @@ FAILURE_CODES = {"invalid_url", "repo_not_found", "ref_not_found", "repo_empty",
                  "build_failed", "insufficient_resources", "service_failed", "choose_operation", "invalid_input",
                  "unsupported_requirement"}
 CONVERT_RE = re.compile(r"^(tuple|set|ndarray|file|pil|fileobj:rb?|image:(rgb|bgr)|"
-                        r"(enum|enumname):[A-Za-z_][\w.]*:[A-Za-z_][\w.]*)$")
+                        r"(enum|enumname|obj):[A-Za-z_][\w.]*:[A-Za-z_][\w.]*)$")
 IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,99}$")
 
 
@@ -398,7 +398,7 @@ def _validate_discovery(res: Dict[str, Any], module: str) -> None:
             raise ImportFailure("internal_error", "The analysis returned an invalid parameter.")
         conv = p.get("convert")
         if conv is not None and (not isinstance(conv, str) or not CONVERT_RE.match(conv) or
-                                 (conv.startswith("enum") and not conv.split(":", 1)[1].startswith(module))):
+                                 (conv.startswith(("enum", "obj:")) and not conv.split(":", 1)[1].startswith(module))):
             raise ImportFailure("internal_error", "The analysis returned an invalid input converter.")
     schema = res.get("input_schema")
     try:
@@ -490,7 +490,7 @@ def _validate_workflow(spec: Dict[str, Any], module: str) -> None:
     for p in params:
         conv = p.get("convert") if isinstance(p, dict) else None
         if not isinstance(p, dict) or not IDENT_RE.match(str(p.get("name", ""))) or not isinstance(p.get("schema"), dict)                 or (conv is not None and (not isinstance(conv, str) or not CONVERT_RE.match(conv) or
-                                          (conv.startswith("enum") and not conv.split(":", 1)[1].startswith(module)))):
+                                          (conv.startswith(("enum", "obj:")) and not conv.split(":", 1)[1].startswith(module)))):
             raise ImportFailure("internal_error", "The analysis returned an invalid parameter.")
     if len(json.dumps(params)) > 4_000_000:
         raise ImportFailure("unsupported_output", "The use case's default inputs are too large to store.")

@@ -66,3 +66,9 @@ class MovingAverage:
             part = values[max(0, i - self.window + 1):i + 1]
             out.append(sum(part) / len(part))
         return out
+
+
+def win_probability(a: Rating, b: Rating) -> float:
+    """Chance that player a beats player b."""
+    import math
+    return round(1 / (1 + math.exp(-(a.mu - b.mu) / math.sqrt(a.sigma ** 2 + b.sigma ** 2))), 4)

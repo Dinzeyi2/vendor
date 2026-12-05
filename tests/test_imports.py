@@ -1209,3 +1209,18 @@ def test_class_with_required_constructor_arguments_is_callable_and_overridable()
     out = call(key, imp["operation"], {"values": [2.0, 4.0, 6.0, 8.0], "window": 2})
     assert out["status"] == "ok", out
     assert out["output"]["result"] == [2.0, 3.0, 5.0, 7.0], out
+
+
+def test_library_object_inputs_are_built_from_json():
+    """A parameter typed as a package class (a Rating) takes JSON: an object of constructor arguments
+    or a single value."""
+    c = new_customer()
+    imp = ready(c, "kalmanish", entry_point="win_probability")
+    assert imp["status"] == "ready", imp.get("failure")
+    key = key_for(c)
+    out = call(key, imp["operation"], {"a": {"mu": 30, "sigma": 5}, "b": 20})
+    assert out["status"] == "ok", out
+    import math
+    assert out["output"]["result"] == round(1 / (1 + math.exp(-(30 - 20) / math.sqrt(25 + 8.333 ** 2))), 4), out
+    bad = call(key, imp["operation"], {"a": {"mu": 30, "sigma": 5}, "b": {"skill": 3}})
+    assert bad["status"] != "ok" and "Rating" in json.dumps(bad), bad
