@@ -78,9 +78,9 @@ class Operator:
         self.h = {"X-API-Key": ENV["API_KEY"]}
         self.key = ENV["API_KEY"]
 
-    def submit(self, url, entry=None):
-        return http("POST", "/v1/admin/imports", {"url": url, "retry": True, **({"entry_point": entry} if entry else {})},
-                    self.h)
+    def submit(self, url, entry=None, goal=None):
+        return http("POST", "/v1/admin/imports", {"url": url, "retry": True, **({"entry_point": entry} if entry else {}),
+                                                  **({"goal": goal} if goal else {})}, self.h)
 
     def get(self, import_id):
         return http("GET", f"/v1/admin/imports/{import_id}", headers=self.h)[1]
@@ -103,8 +103,9 @@ class TestCustomer:
                      {"Authorization": f"Bearer {ENV['CREDITS_GRANT_SECRET']}"})
         assert st == 201, (st, g)
 
-    def submit(self, url, entry=None):
-        return http("POST", "/v1/account/imports", {"url": url, **({"entry_point": entry} if entry else {})}, self.site)
+    def submit(self, url, entry=None, goal=None):
+        return http("POST", "/v1/account/imports", {"url": url, **({"entry_point": entry} if entry else {}),
+                                                    **({"goal": goal} if goal else {})}, self.site)
 
     def get(self, import_id):
         return http("GET", f"/v1/account/imports/{import_id}", headers=self.site)[1]
@@ -155,7 +156,8 @@ def describe(repo: str, imp: dict) -> list:
     if group == "READY":
         task = imp["example_request"]["body"]["tasks"][0]
         out = (((imp.get("example_response") or {}).get("results") or [{}])[0]).get("output")
-        lines.append(f"  operation {imp['operation']}  ({imp.get('function')})")
+        lines.append(f"  operation {imp['operation']}  ({imp.get('function')})   path: {imp.get('path') or '-'}"
+                     + ("  [auto-wrapped]" if imp.get("auto_wrapped") else ""))
         lines.append(f"  inputs    {short(task['inputs'])}")
         lines.append(f"  returns   {short(out)}   [verified through /v1/execute"
                      + (f", credits {imp['_verified']['credits']}" if imp["_verified"].get("credits") else "") + "]")
@@ -191,6 +193,8 @@ def main() -> int:
     ap.add_argument("--file", help="a file with one GitHub URL per line")
     ap.add_argument("--choose", action="append", default=[], metavar="OWNER/REPO=NAME",
                     help="the operation to use for a repo that asked you to choose")
+    ap.add_argument("--goal", action="append", default=[], metavar="OWNER/REPO=TEXT",
+                    help="plain English: what the operation should do (steers discovery; no entry point needed)")
     ap.add_argument("--expect", help="regression expectations (JSON); runs under a fresh test customer")
     ap.add_argument("--test-customer", action="store_true", help="import under a fresh test customer, not the operator")
     ap.add_argument("--report", help="write the full results as JSON here")
@@ -207,9 +211,12 @@ def main() -> int:
     if not urls:
         ap.error("give at least one GitHub URL (or --file / --expect)")
     choices = dict(c.split("=", 1) for c in args.choose)
+    goals = dict(g.split("=", 1) for g in args.goal)
     for r in (expect or {}).get("repos", []):   # regression entries can submit an entry point, as a website would
         if r.get("entry_point"):
             choices.setdefault(r["repo"], r["entry_point"])
+        if r.get("goal"):
+            goals.setdefault(r["repo"], r["goal"])
 
     health = http("GET", "/health")[1]
     owner = TestCustomer(credits=len(urls) + 5) if (expect or args.test_customer) else Operator()
@@ -221,7 +228,7 @@ def main() -> int:
     while len(results) < len(urls) and time.time() - t0 < args.wait:
         while queue and len([u for u in ids if u not in results]) < MAX_ACTIVE:   # Cognex runs 3 per owner
             url = queue[0]
-            st, imp = owner.submit(url, choices.get(repo_of(url)))
+            st, imp = owner.submit(url, choices.get(repo_of(url)), goals.get(repo_of(url)))
             if st == 429 or imp.get("error") == "too_many_active_imports":
                 break                                                     # wait for one to finish
             queue.pop(0)

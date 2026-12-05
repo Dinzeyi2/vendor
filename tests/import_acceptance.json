@@ -1,0 +1,11 @@
+{
+ "about": "Acceptance: each must import and return a correct result with NO entry_point (a plain-English goal is allowed). Run: python scripts/import_repos.py --expect tests/import_acceptance.json, then scripts/acceptance_check.py on the report.",
+ "repos": [
+  {"repo": "sublee/trueskill", "expect": "READY", "goal": "rate a 1v1 match between two players"},
+  {"repo": "rlabbe/filterpy", "expect": "READY", "goal": "smooth a list of noisy GPS points with a Kalman filter"},
+  {"repo": "spotify/voyager", "expect": "READY", "goal": "nearest-neighbor search over a list of vectors"},
+  {"repo": "daffidwilde/matching", "expect": "READY", "goal": "stable marriage pairing from two preference lists"},
+  {"repo": "networkx/networkx", "expect": "READY", "goal": "PageRank on an edge list"},
+  {"repo": "fidelity/mabwiser", "expect": "READY"}
+ ]
+}
