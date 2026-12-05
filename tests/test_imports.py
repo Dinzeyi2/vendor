@@ -1195,3 +1195,17 @@ def test_ranking_excludes_plot_helpers_and_explains_itself():
     assert ranking and all(r["why"] for r in ranking), ranking
     plot = [r for r in ranking if r["name"].startswith("plot")]
     assert all(any("excluded" in w for w in r["why"]) for r in plot), plot
+
+
+def test_class_with_required_constructor_arguments_is_callable_and_overridable():
+    """A method whose class needs constructor arguments: the constructor's typed arguments get values
+    and become inputs the caller can override."""
+    c = new_customer()
+    imp = ready(c, "kalmanish", entry_point="MovingAverage.smooth")
+    assert imp["status"] == "ready", imp.get("failure")
+    props = imp["input_schema"]["properties"]
+    assert "values" in props and "window" in props, props
+    key = key_for(c)
+    out = call(key, imp["operation"], {"values": [2.0, 4.0, 6.0, 8.0], "window": 2})
+    assert out["status"] == "ok", out
+    assert out["output"]["result"] == [2.0, 3.0, 5.0, 7.0], out

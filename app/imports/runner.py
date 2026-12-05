@@ -1626,6 +1626,8 @@ def _bind_observed(fn, call: dict, skip_first: bool = False) -> Optional[dict]:
 def call_with_plan(fn, params: list, inputs: dict) -> Any:
     args, kwargs = [], {}
     for p in params:
+        if p.get("init_arg"):   # a constructor argument: used to build the instance (_init_kwargs)
+            continue
         if p["name"] not in inputs:
             if p["required"]:
                 raise InputError(f"missing required input '{p['name']}'")
@@ -1745,29 +1747,87 @@ def _score(name: str, c: dict, rec: "Recorder", keys: set, readme: str) -> dict:
     init, init_why = None, None
     if c["kind"] == "method":
         recorded = ok_calls[0].get("init") if ok_calls else None
-        if recorded is not None:
-            try:
-                init = {"args": to_json(list(recorded[0])), "kwargs": to_json(dict(recorded[1]))}
-            except OutputError as exc:
-                init_why = f"its constructor arguments in the README can't be expressed as JSON ({exc})"
-        elif _ctor_required(c["owner"]):
-            init_why = f"{c['owner'].__name__}() needs constructor arguments and the README shows none that work"
-        else:
-            init = {"args": [], "kwargs": {}}
+        init, init_why = _constructor(c["owner"], recorded)
         if init_why:
             params, why = None, init_why
+        elif params is not None:   # the constructor's arguments are inputs too (defaults: the values used here)
+            taken = {p["name"] for p in params}
+            for q in init.pop("params", []):
+                params.append({**q, "name": q["name"] if q["name"] not in taken else f"init_{q['name']}",
+                               "init_arg": q["name"], "required": False,
+                               "schema": {**q["schema"], "default": init["kwargs"].get(q["name"])}
+                               if q["name"] in init["kwargs"] else q["schema"]})
+        else:
+            init.pop("params", None)
     return {"name": name, "fn": c["fn"], "kind": c["kind"], "owner": c["owner"], "attr": attr, "module": c["module"],
             "score": score, "reasons": reasons, "excluded": excluded, "calls": ok_calls, "params": params,
             "why": why, "observed": observed, "init": init}
 
 
-def _bound(chosen: dict):
+def _constructor(cls, recorded) -> Tuple[Optional[dict], Optional[str]]:
+    """How to build the instance a method runs on: {"args", "kwargs", "params"} or (None, why not).
+    The README's constructor call when there is one, else values from the constructor's own types and
+    defaults. `params` plans every constructor argument so a caller can override it."""
+    try:
+        sig = inspect.signature(cls)
+    except (TypeError, ValueError):
+        sig = None
+    observed = None
+    if recorded is not None:
+        try:
+            bound = sig.bind(*recorded[0], **recorded[1]) if sig is not None else None
+        except TypeError:
+            bound = None
+        if bound is None:   # can't name the arguments: replay them as written, nothing to override
+            try:
+                return {"args": to_json(list(recorded[0])), "kwargs": to_json(dict(recorded[1])), "params": []}, None
+            except OutputError as exc:
+                return None, f"its constructor arguments in the README can't be expressed as JSON ({exc})"
+        observed = dict(bound.arguments)
+    plan, why = (_plan_params(cls.__init__, observed, skip_first=True) if sig is not None
+                 and inspect.isfunction(getattr(cls, "__init__", None)) else ([], None))
+    if plan is None:
+        if observed is not None:
+            try:
+                return {"args": [], "kwargs": to_json(observed), "params": []}, None
+            except OutputError as exc:
+                return None, f"its constructor arguments in the README can't be expressed as JSON ({exc})"
+        if _ctor_required(cls):
+            return None, f"{cls.__name__}() needs constructor arguments: {why}"
+        return {"args": [], "kwargs": {}, "params": []}, None
+    kwargs = {}
+    for q in plan:
+        if observed is not None and q["name"] in observed:
+            try:
+                kwargs[q["name"]] = to_json(observed[q["name"]])
+            except OutputError as exc:
+                return None, f"its constructor argument '{q['name']}' can't be expressed as JSON ({exc})"
+        elif q["required"]:
+            kwargs[q["name"]] = _synth(q["schema"])   # from its type: a caller can override it
+    return {"args": [], "kwargs": kwargs, "params": [q for q in plan if not q.get("positional_only")]}, None
+
+
+def _init_kwargs(init: dict, params: list, inputs: dict) -> dict:
+    """The constructor's keyword arguments: the saved values, with any the caller passed instead."""
+    kwargs = dict(init.get("kwargs") or {})
+    for p in params:
+        if p.get("init_arg") and p["name"] in inputs:
+            try:
+                kwargs[p["init_arg"]] = convert_in(inputs[p["name"]], p.get("convert"))
+            except (InputError, TypeError, ValueError) as exc:
+                raise InputError(f"input '{p['name']}': {exc}") from None
+        elif p.get("init_arg") and p["init_arg"] in kwargs:
+            kwargs[p["init_arg"]] = convert_in(kwargs[p["init_arg"]], p.get("convert"))
+    return kwargs
+
+
+def _bound(chosen: dict, inputs: Optional[dict] = None):
     """The callable a request runs: the function, or the method of an instance built like the README's."""
     if chosen["kind"] == "function":
         return chosen["fn"]
     if chosen["kind"] == "static":
         return getattr(chosen["owner"], chosen["attr"])
-    inst = chosen["owner"](*chosen["init"]["args"], **chosen["init"]["kwargs"])
+    inst = chosen["owner"](*chosen["init"]["args"], **_init_kwargs(chosen["init"], chosen["params"] or [], inputs or {}))
     return getattr(inst, chosen["attr"])
 
 
@@ -1803,7 +1863,7 @@ def _attempt(chosen: dict) -> dict:
         return {"ok": False, "code": "test_failed",
                 "reason": f"{label}(): the sample inputs don't match the inferred schema: {str(exc)[:300]}"}
     try:  # through the production path: JSON inputs -> converters -> (instance ->) call -> JSON output
-        result = call_with_plan(_bound(chosen), params, sample)
+        result = call_with_plan(_bound(chosen, sample), params, sample)
     except InputError as exc:
         return {"ok": False, "code": "test_failed", "reason": f"Test call of {label}() rejected the sample "
                                                               f"inputs: {exc}"[:600]}
@@ -1993,9 +2053,12 @@ def call(payload: dict) -> dict:
         if spec.get("init") is not None:   # a method: build the instance as the README does, then call it
             cls_name, _, method = spec["function"].partition(".")
             cls = _resolve(spec["module"], cls_name)
-            fn = getattr(cls(*spec["init"].get("args", []), **spec["init"].get("kwargs", {})), method)
+            fn = getattr(cls(*spec["init"].get("args", []), **_init_kwargs(spec["init"], spec["params"],
+                                                                             payload["inputs"])), method)
         else:
             fn = _resolve(spec["module"], spec["function"])
+    except InputError as exc:
+        return {"ok": False, "error_type": "invalid_input", "error": str(exc)[:500]}
     except BaseException as exc:  # noqa: BLE001
         return {"ok": False, "error_type": "operation_failed",
                 "error": f"the imported code couldn't be loaded: {type(exc).__name__}: {exc}"[:500]}

@@ -51,3 +51,18 @@ def rate_1vs1(winner: Rating, loser: Rating, k: float = 4.0):
     """New ratings after `winner` beats `loser`."""
     return (Rating(winner.mu + k * loser.sigma / 8.333, winner.sigma * 0.95),
             Rating(loser.mu - k * winner.sigma / 8.333, loser.sigma * 0.95))
+
+
+class MovingAverage:
+    """Trailing moving average over a fixed window."""
+
+    def __init__(self, window: int):
+        self.window = window
+
+    def smooth(self, values: list[float]) -> list[float]:
+        """The average of each value and the window-1 values before it."""
+        out = []
+        for i in range(len(values)):
+            part = values[max(0, i - self.window + 1):i + 1]
+            out.append(sum(part) / len(part))
+        return out
