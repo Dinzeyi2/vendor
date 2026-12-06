@@ -82,6 +82,9 @@ is Ready, private to that customer.
   declared name) uses that wheel instead. If the build fails: the released wheel, else the source
   tree. A dependency with no wheel: its sdist is built in the sandbox, else an old pin from the repo
   is relaxed to the newest version that has a wheel. `package_source` says which was used.
+- No packaging at the repository's root (C++/Java/Python repos such as spotify/voyager): the repo's own
+  PyPI release first (`runtimes.own_pypi_project`: only a project whose PyPI links point at this exact
+  GitHub repo), else its package folder (`plan.PYTHON_SUBDIRS`: python/, py/, bindings/python/...).
 - Explicit choices can name functions (top level or submodules) or class methods (`Class.method`;
   the instance is built with the README's constructor arguments). Modules the code (or a service)
   imports but the repo never declared are installed and recorded in the pins.

@@ -1463,3 +1463,49 @@ def test_a_run_over_its_memory_limit_is_stopped_with_a_clear_reason(monkeypatch)
     with db.pool().connection() as conn:
         plan = conn.execute("SELECT plan FROM github_imports WHERE id = %s", (imp["id"],)).fetchone()[0]
     assert plan["profile"] == "large", plan
+
+
+def test_a_python_package_in_a_python_subfolder_is_found():
+    """A repository with several languages keeps its Python package in python/ (spotify/voyager)."""
+    imp = ready(new_customer(), "subpkg")
+    assert imp["status"] == "ready", imp.get("failure")
+    assert imp["function"].startswith("add("), imp
+
+
+def test_the_repos_own_pypi_project_is_recognised_only_by_its_links(monkeypatch):
+    import io
+    import urllib.request
+    pages = {"voyager": {"info": {"name": "voyager", "project_urls": {"Homepage": "https://github.com/spotify/voyager"}}},
+             "lookalike": {"info": {"name": "lookalike", "home_page": "https://github.com/someone-else/voyager"}}}
+
+    def fake(req, timeout=None):
+        name = req.full_url.split("/pypi/")[1].split("/")[0]
+        if name not in pages:
+            raise OSError("404")
+        return io.BytesIO(json.dumps(pages[name]).encode())
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    assert runtimes.own_pypi_project("spotify/voyager", ["voyager"]) == "voyager"
+    assert runtimes.own_pypi_project("spotify/voyager", ["lookalike", "missing"]) is None
+    assert runtimes.own_pypi_project("Spotify/Voyager", ["nope", "voyager"]) == "voyager"
+
+
+def test_the_repos_own_release_is_used_before_building_its_subfolder(monkeypatch, tmp_path):
+    """No packaging at the root: the project's own PyPI release first (here: a wheel of the fixture)."""
+    import subprocess
+    import sys
+    src = Path(__file__).resolve().parent / "fixtures" / "import_repos" / "subpkg" / "python"
+    subprocess.run([sys.executable, "-m", "pip", "wheel", "--no-deps", "-q", "-w", str(tmp_path), str(src)], check=True)
+    wheel = next(tmp_path.glob("subpkg-*.whl"))
+    asked = []
+    monkeypatch.setattr(runtimes, "own_pypi_project", lambda full, names: asked.append((full, names)) or "subpkg")
+
+    def published(name, version, dest, timeout=600):
+        dest.mkdir(parents=True, exist_ok=True)
+        return Path(shutil.copy(wheel, dest / wheel.name))
+    monkeypatch.setattr(runtimes.installer, "published_wheel", published)
+    monkeypatch.setattr(jobs, "_pinned", lambda row: None)
+    monkeypatch.setenv("COGNEX_BUILDS_DIR", str(tmp_path / "builds"))   # not the earlier test's cached build
+    imp = ready(new_customer(), "subpkg", entry_point="add")
+    assert imp["status"] == "ready", imp.get("failure")
+    assert imp["package_source"] == "released wheel (PyPI)", imp
+    assert asked and asked[0][0] == "cognex-fixtures/subpkg", asked

@@ -269,12 +269,51 @@ def _python_source_tree(proj: Path, plan: Dict[str, Any], site: Path, pins: Opti
             "package_source": "the repository's source tree (its build failed: " + failure.reason[:200] + ")"}
 
 
+def own_pypi_project(full_name: str, names: List[str]) -> Optional[str]:
+    """The repository's own project on PyPI: a name tried in order whose PyPI links (homepage, source,
+    repository...) point at this very GitHub repository, so a look-alike package is never used."""
+    import urllib.error
+    import urllib.request
+    want = f"github.com/{full_name}".lower()
+    for name in dict.fromkeys(n for n in names if n and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", n)):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(f"https://pypi.org/pypi/{name}/json",
+                                                               headers={"User-Agent": "Cognex-Importer/1.0"}),
+                                        timeout=20) as resp:   # noqa: S310 (fixed https host)
+                info = json.loads(resp.read(20 * 1024 * 1024)).get("info") or {}
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+            continue
+        links = [info.get("home_page"), info.get("download_url"), *(info.get("project_urls") or {}).values()]
+        for link in links:
+            url = re.sub(r"^https?://(www\.)?", "", str(link or "").strip().lower()).rstrip("/")
+            url = url.removesuffix(".git")
+            if url == want or url.startswith(want + "/") or url.startswith(want + "#"):
+                return str(info.get("name") or name)
+    return None
+
+
+def _repo_names(plan: Dict[str, Any], dist: Optional[str]) -> List[str]:
+    repo = plan.get("repo_name") or ""
+    bare = re.sub(r"(?i)^(python|py)[-_]|[-_](python|py)$", "", repo)
+    return [n for n in (dist, repo, bare) if n]
+
+
 def python_build(src: Path, plan: Dict[str, Any], out: Path, commit: str, pins: Optional[List[str]]) -> Dict[str, Any]:
     py = plan["python"]
     proj = _copy_src(src, plan, out / "src")
     site = out / "site"
     site.mkdir()
     extra = list(plan.get("extra_requirements") or [])
+    version = plan.get("version") or plan.get("version_hint") or "0.0.0"
+    if (plan.get("root_detected") or not py.get("build")) and plan.get("repo_full_name"):
+        # No packaging at the repository's root: its own release on PyPI first (spotify/voyager, a C++
+        # library with Python bindings in python/), then the python/ folder, then the plain source tree.
+        own = own_pypi_project(plan["repo_full_name"], _repo_names(plan, _dist_name(proj, py)))
+        pinned = next((p.split("==", 1)[1] for p in pins or [] if "==" in p and own and
+                       _norm_dist(p.split("==")[0]) == _norm_dist(own)), None)
+        released = installer.published_wheel(own, pinned or version, out / "released") if own else None
+        if released:
+            return _python_wheel(proj, plan, site, pins, extra, released, "released wheel (PyPI)")
     if not py.get("build"):  # plain source tree: import from the folder, wheels for dependencies
         info = packaging.analyze(proj, plan.get("repo_name", ""))
         module = plan.get("package") or info.module
@@ -286,7 +325,6 @@ def python_build(src: Path, plan: Dict[str, Any], out: Path, commit: str, pins: 
     buildenv, wheels = out / "buildenv", out / "wheels"
     buildenv.mkdir()
     wheels.mkdir()
-    version = plan.get("version") or plan.get("version_hint") or "0.0.0"
     # The project's own released wheel: compiled projects (C/C++/Cython/Rust extensions, system libraries
     # such as PROJ or libspatialindex) ship working binaries on PyPI that a build worker can't reproduce.
     dist = _dist_name(proj, py)
@@ -323,6 +361,16 @@ def python_build(src: Path, plan: Dict[str, Any], out: Path, commit: str, pins: 
     built = sorted(wheels.glob("*.whl"))
     if not built:
         raise ImportFailure("build_failed", "The build finished but produced no wheel.")
+    return _python_wheel(proj, plan, site, pins, extra, built[0],
+                         "released wheel (PyPI)" if source == "pypi" else "built from the repository")
+
+
+def _python_wheel(proj: Path, plan: Dict[str, Any], site: Path, pins: Optional[List[str]], extra: List[str],
+                  wheel: Path, package_source: str) -> Dict[str, Any]:
+    """Install one wheel (built here or the project's release) with its dependencies."""
+    py = plan["python"]
+    source = "pypi" if package_source.startswith("released") else "source"
+    built = [wheel]
     meta = _wheel_meta(built[0])
     if pins:
         installer.reinstall(pins, site)
@@ -338,7 +386,7 @@ def python_build(src: Path, plan: Dict[str, Any], out: Path, commit: str, pins: 
     keys = {norm(meta.get("name")), norm(plan.get("repo_name")), norm(py.get("name"))}
     module = wanted or next((m for m in mods if norm(m) in keys), None) or (mods[0] if len(mods) == 1 else None)
     return {"runtime": "python", "module": module, "modules": mods, "paths": [str(site)], "wheel": built[0].name,
-            "package_source": "released wheel (PyPI)" if source == "pypi" else "built from the repository",
+            "package_source": package_source,
             "readme": _readme(proj), "summary": meta.get("summary") or "", "pins": new_pins,
             "scripts": meta["scripts"] or py.get("scripts") or {}}
 

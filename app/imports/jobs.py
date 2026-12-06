@@ -650,7 +650,7 @@ def process(row: Dict[str, Any]) -> None:
         config = configs.get(ref.full_name)
         _update(import_id, config_hash=plans.config_hash(config))
         plan = plans.detect(src, ref.repo, config)
-        plan["repo_name"] = ref.repo
+        plan["repo_name"], plan["repo_full_name"] = ref.repo, ref.full_name
         if plan["runtime"] == "python" and not plan.get("version"):
             plan["version_hint"] = github.version_hint(ref, row["commit_sha"])
         _update(import_id, runtime=plan["runtime"], plan=plan)

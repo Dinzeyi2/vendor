@@ -195,6 +195,10 @@ def _script_entry(spec: str):
     return name.strip(), target.strip().split("[")[0].strip()
 
 
+# Where repositories with several languages keep their Python package (spotify/voyager: python/).
+PYTHON_SUBDIRS = ("python", "py", "python-package", "python_package", "bindings/python", "src/python", "pypi")
+
+
 def _python(base: Path) -> Optional[Dict[str, Any]]:
     pyproject, setup_py, setup_cfg = _read(base / "pyproject.toml"), _read(base / "setup.py"), _read(base / "setup.cfg")
     if not (pyproject or setup_py or setup_cfg):
@@ -324,6 +328,13 @@ def detect(src: Path, repo_name: str, config: Optional[Dict[str, Any]] = None) -
         raise NeedsConfig(f"The configured root '{root}' isn't a folder in this repository.",
                           [{"field": "root", "why": "must be a folder of the repository"}], {"root": ""})
     found = {"python": _python(base), "node": _node(base), "native": _native(base)}
+    root_detected = False
+    if not root and not any(found.values()):   # the Python package lives in a folder of its own (python/)
+        for sub in PYTHON_SUBDIRS:
+            if (src / sub).is_dir() and _python(src / sub):
+                root, base, root_detected = sub, src / sub, True
+                found = {"python": _python(base), "node": _node(base), "native": _native(base)}
+                break
     signals = sorted(n for n in ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "package.json",
                                  "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "CMakeLists.txt", "Makefile",
                                  "configure", "Dockerfile", "docker-compose.yml", "compose.yaml", "Containerfile",
@@ -361,7 +372,8 @@ def detect(src: Path, repo_name: str, config: Optional[Dict[str, Any]] = None) -
                                   else ": no Python, JavaScript, C/C++ or container project files were found."),
                                [{"field": "runtime", "why": "no supported project files ("
                                  + ", ".join(signals or ["none found"]) + ")"}], signals=signals)
-    plan: Dict[str, Any] = {"runtime": runtime, "root": root, "signals": signals, "docker": docker, "conda": conda}
+    plan: Dict[str, Any] = {"runtime": runtime, "root": root, "signals": signals, "docker": docker, "conda": conda,
+                            **({"root_detected": True} if root_detected else {})}
     if runtime == "container" and found["node"]:
         plan["node"] = found["node"]
     if runtime == "service":
