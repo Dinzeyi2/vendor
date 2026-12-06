@@ -5,6 +5,13 @@ customer API keys and prepaid credits. Deployed on Railway from `main` of github
 (https://vendor-production-41cd558f.up.railway.app); a push to `main` redeploys (8-13 min; watch
 `/health` for the commit).
 
+## Staging first
+
+Changes go to a branch, then to the `staging` branch (a Railway environment deploys it; its URL is
+`STAGING_BASE` in `.env`). `scripts/staging_check.py` runs the acceptance and regression imports one at
+a time plus the built-ins against staging and compares them with `tests/baselines/`. Merge into `main`
+only when it says CLEAN; `--save-baseline` then records the run as the new baseline.
+
 ## Adding a GitHub repo
 
 When the user says **"Add this GitHub repo to Cognex: <URL>"**, follow
