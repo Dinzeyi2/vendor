@@ -680,7 +680,14 @@ def process(row: Dict[str, Any]) -> None:
             _update(import_id, plan=plan)
         log.info("import %s: %s build %s (%s)", import_id, plan["runtime"], key[:12], "reused" if reused else "built")
         _update(import_id, stage="discovering", build_key=key, pins=build.get("pins") or [])
-        res = _discover_pinned(row, plan, build, key)
+        try:
+            res = _discover_pinned(row, plan, build, key)
+        except ImportFailure as exc:   # over the standard profile's memory: the large profile, once
+            if plan["profile"] != "standard" or exc.code not in ("insufficient_resources", "sandbox_crashed")                     or "memory" not in exc.reason:
+                raise
+            plan["profile"] = "large"
+            _update(import_id, plan=plan)
+            res = _discover_pinned(row, plan, build, key)
         if build.get("undeclared"):   # dependencies installed during discovery: record their pins
             _update(import_id, pins=build.get("pins") or [])
         _check_result(res, build)

@@ -96,6 +96,10 @@ is Ready, private to that customer.
   `"async": true`) return `status: "queued"` + `job_id`; results come from `GET /v1/jobs/{id}`
   (`app/async_jobs.py`).
 - The endpoints live in `app/imports_api.py`.
+- **Memory cap:** every sandbox run is watched from outside (`sandbox._wait`): when its processes hold more
+  resident memory than the run's limit, it is stopped with "used N MB, more than the M MB it is allowed".
+  Discovery over the standard profile's limit is retried once on the large profile. Imports run one at
+  a time (one `ImportWorker` per server process); `MPLBACKEND=Agg` is set for every run.
 - **Untrusted code runs only in the sandbox:** a random unprivileged uid, an empty environment,
   seccomp blocking network sockets, and resource limits. Strict mode needs Linux and root, which
   Railway provides. Check it with `GET /v1/admin/imports/sandbox-selftest` (operator key).

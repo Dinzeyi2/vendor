@@ -1448,3 +1448,18 @@ def test_repo_stating_an_unsupported_requirement_gets_no_generated_code(fake_llm
     imp = ready(new_customer(), "foldercli")
     assert imp["status"] == "failed" and imp["failure"]["code"] == "unsupported_requirement", imp
     assert not calls["examples"] and not calls["wrapper"], calls
+
+
+def test_a_run_over_its_memory_limit_is_stopped_with_a_clear_reason(monkeypatch):
+    """Resident memory over the run's limit: stopped (not left to starve the server), and the import
+    says how much it used and what it was allowed, after one try on the large profile."""
+    from app.imports import sandbox
+    monkeypatch.setattr(sandbox, "_session_rss_mb", lambda sid: 99_999)
+    monkeypatch.setattr(jobs, "_pinned", lambda row: None)
+    imp = ready(new_customer(), "greeter")
+    f = imp["failure"]
+    assert imp["status"] == "failed" and f["code"] == "insufficient_resources", imp
+    assert "99999 MB of memory, more than the" in f["reason"], f
+    with db.pool().connection() as conn:
+        plan = conn.execute("SELECT plan FROM github_imports WHERE id = %s", (imp["id"],)).fetchone()[0]
+    assert plan["profile"] == "large", plan
