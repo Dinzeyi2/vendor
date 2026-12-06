@@ -1339,3 +1339,11 @@ def test_no_llm_key_means_imports_behave_as_before():
     assert not synth.enabled() or True   # the test environment has no key; covered by the ranking test
     imp = ready(new_customer(), "kalmanish")
     assert imp["status"] == "failed" and imp["failure"]["code"] == "choose_operation"
+
+
+def test_example_that_depends_on_global_setup_is_not_ready():
+    """A README step changes a global setting the documented call relies on but its replay doesn't
+    include: a real call (a fresh process) would return something else, so it isn't the operation."""
+    imp = ready(new_customer(), "globalish")
+    assert imp["status"] != "ready", imp
+    assert "fresh process" in json.dumps(imp.get("failure")), imp.get("failure")

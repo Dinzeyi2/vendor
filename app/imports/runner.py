@@ -1515,10 +1515,17 @@ def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = Non
             if got is _MISSING:
                 tried.append(f"{u['label']}(): replaying the example raised {type(exc).__name__}: {str(exc)[:120]}")
                 continue
-        if not _close(got, want):
-            fresh = _replay_fresh(spec, sample)   # a fresh process, like a real call (no state from later examples)
-            if fresh is not _MISSING and _close(fresh, want):
-                got = fresh
+            fresh = got
+        else:
+            # A real call runs in a new process: an example that only gives its result after other README
+            # steps changed the library's global settings (setup(mu=...), a global backend) isn't repeatable.
+            fresh = _replay_fresh(spec, sample)
+        if fresh is not _MISSING:
+            if not _close(fresh, want):
+                tried.append(f"{u['label']}(): in a fresh process the example returns {json.dumps(fresh)[:80]}, "
+                             f"not the documented {json.dumps(want)[:80]} (it depends on state set by other steps)")
+                continue
+            got = fresh
         if not _close(got, want):
             tried.append(f"{u['label']}(): replaying the example returned {json.dumps(got)[:80]}, not "
                          f"{json.dumps(want)[:80]} (not repeatable)")
