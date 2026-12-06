@@ -1,7 +1,0 @@
-README.md
-setup.py
-subpkg/__init__.py
-subpkg.egg-info/PKG-INFO
-subpkg.egg-info/SOURCES.txt
-subpkg.egg-info/dependency_links.txt
-subpkg.egg-info/top_level.txt

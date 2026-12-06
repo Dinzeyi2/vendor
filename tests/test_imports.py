@@ -1493,7 +1493,8 @@ def test_the_repos_own_release_is_used_before_building_its_subfolder(monkeypatch
     """No packaging at the root: the project's own PyPI release first (here: a wheel of the fixture)."""
     import subprocess
     import sys
-    src = Path(__file__).resolve().parent / "fixtures" / "import_repos" / "subpkg" / "python"
+    src = shutil.copytree(Path(__file__).resolve().parent / "fixtures" / "import_repos" / "subpkg" / "python",
+                          tmp_path / "src")   # pip writes build files next to the sources
     subprocess.run([sys.executable, "-m", "pip", "wheel", "--no-deps", "-q", "-w", str(tmp_path), str(src)], check=True)
     wheel = next(tmp_path.glob("subpkg-*.whl"))
     asked = []
