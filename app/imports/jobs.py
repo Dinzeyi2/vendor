@@ -110,6 +110,7 @@ def public_view(row: Dict[str, Any], base_url: str) -> Dict[str, Any]:
             **{k: row["spec"][k] for k in ("alternatives", "package_source", "entry_point_ignored", "path",
                                            "pinned_from", "suggested_operation", "operation_changed")
                if (row.get("spec") or {}).get(k)},
+            **({"generated_attempts": row["spec"]["generated"]} if (row.get("spec") or {}).get("generated") else {}),
             # how the operation was found; an auto-wrapped one shows the generated code it runs
             **({"auto_wrapped": True, "wrapper_code": row["spec"]["wrapper"]}
                if (row.get("spec") or {}).get("wrapper") else {}),

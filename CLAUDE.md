@@ -59,6 +59,9 @@ is Ready, private to that customer.
   with reasons; plot/print/test/setup helpers are never offered. Class methods whose constructor needs
   arguments work (constructor arguments are overridable inputs); package-class parameters are built from
   JSON (`obj:` converter); library objects in results become their public fields.
+- Generated examples get two rounds (the second sees what failed), then up to two wrappers. Every one is
+  in the import report with its code and exact outcome (`failure.details.generated`, or
+  `generated_attempts` when Ready). Checks can use `math`, `statistics` and `np` without importing them.
 - A README example counts only if a fresh process (as a real call runs) gives its documented result, and
   examples returning data win over ones returning a library object (shown as its fields).
 - **Useful operations only:** a value passed to a parameter with a default (alpha=0.85) is an optional

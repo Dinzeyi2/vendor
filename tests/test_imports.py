@@ -1510,3 +1510,33 @@ def test_the_repos_own_release_is_used_before_building_its_subfolder(monkeypatch
     assert imp["status"] == "ready", imp.get("failure")
     assert imp["package_source"] == "released wheel (PyPI)", imp
     assert asked and asked[0][0] == "cognex-fixtures/subpkg", asked
+
+
+def test_every_generated_example_and_wrapper_is_in_the_report_with_its_code_and_error(fake_llm):
+    """FilterPy-style failure: each generated example and wrapper is listed with its code and the
+    exact error, so the import says why generation failed."""
+    answers, calls = fake_llm
+    answers["examples"] = [
+        {"operation": "smooth", "code": "import kalmanish\nresult = kalmanish.KalmanFilter(dim_x=2, dim_z=1).nope([1.0, 2.0])\n",
+         "check": "assert result"},
+        {"operation": "smooth2", "code": KALMAN_EXAMPLE["code"], "check": "assert np.mean(result) > 1e9"}]
+    answers["wrapper"] = RATING_WRAPPER.replace('result["winner"]["mu"] > 25.0', 'result["winner"]["mu"] < 0')
+    imp = ready(new_customer(), "kalmanish")
+    assert imp["status"] == "failed", imp
+    gen = imp["failure"]["details"]["generated"]
+    examples = [g for g in gen if g["kind"] == "example"]
+    wrappers = [g for g in gen if g["kind"] == "wrapper"]
+    assert len(examples) == 4 and {g["round"] for g in examples} == {1, 2}, gen   # asked twice
+    assert "nope" in examples[0]["code"] and "AttributeError" in examples[0]["outcome"], examples[0]
+    assert "check failed" in examples[1]["outcome"], examples[1]           # np is there without importing it
+    assert len(wrappers) == 2 and "def rate_match" in wrappers[0]["code"], wrappers
+    assert "AssertionError" in wrappers[0]["outcome"], wrappers[0]
+    assert len(calls["examples"]) == 2 and calls["wrapper"][0]["tried"], calls
+
+
+def test_a_ready_generated_operation_shows_what_was_generated(fake_llm):
+    answers, _ = fake_llm
+    answers["examples"] = [KALMAN_EXAMPLE]
+    imp = ready(new_customer(), "kalmanish")
+    assert imp["status"] == "ready", imp.get("failure")
+    assert imp["generated_attempts"][0]["outcome"] == "became the operation", imp["generated_attempts"]

@@ -172,6 +172,8 @@ def _discovered(res: Dict[str, Any]) -> Dict[str, Any]:
     details = {"candidates": res["candidates"][:10]} if isinstance(res.get("candidates"), list) else {}
     if isinstance(res.get("stderr_tail"), str) and res["stderr_tail"].strip():
         details["log_tail"] = res["stderr_tail"][-1500:]
+    if _report_of(res):   # the generated examples and wrappers that were tried: their code and errors
+        details["generated"] = res["generated"]
     if code == "needs_configuration":
         raise NeedsConfig(reason, [{"field": "operation", "why": "which function or command to call, its inputs and "
                                                                   "a sample input"}],
@@ -647,31 +649,52 @@ def _synthesize(plan: Dict[str, Any], build: Dict[str, Any], res: Dict[str, Any]
                                                  "time_budget": _discover_timeout(plan) - 30, **_py_ctx(build)},
                                     paths=build["paths"], timeout=_discover_timeout(plan), scratch_root=_scratch(),
                                     memory_mb=_mem(plan))
-    examples = synth.examples(build["module"], goal, readme, context, tried)
-    if examples:
+    report: List[Dict[str, Any]] = []   # every generated example and wrapper: its code and what happened
+    for round_ in (1, 2):   # examples; once more with what went wrong
+        examples = synth.examples(build["module"], goal, readme, context, tried)
+        if not examples:
+            tried.append("no examples could be generated")
+            break
         got = run({"synth": examples})
+        outcomes = {g.get("example"): str(g.get("outcome") or "") for g in got.get("generated") or []
+                    if isinstance(g, dict)}
+        for k, ex in enumerate(examples):
+            report.append({"kind": "example", "round": round_, "operation": ex["operation"],
+                           "code": ex["code"][:4000], "check": ex["check"][:1000],
+                           "outcome": (outcomes.get(k + 1) or str(got.get("reason") or "not reached"))[:800]})
         if got.get("ok"):
+            got["generated"] = report
             return got
         tried += list(got.get("tried") or [got.get("reason") or "the generated examples didn't work"])[:6]
-    else:
-        tried.append("no examples could be generated")
-    for _ in range(2):   # a wrapper; once more with what went wrong
+    for attempt in (1, 2):   # a wrapper; once more with what went wrong
         code = synth.wrapper(build["module"], goal, readme, context, tried)
         if not code:
             tried.append("no wrapper could be generated")
             break
         got = run({"wrapper": code})
+        failures = [str(f) for f in got.get("failures") or []]
+        report.append({"kind": "wrapper", "attempt": attempt, "code": code[:6000],
+                       "outcome": ("became the operation" if got.get("ok") else
+                                   "; ".join(failures) or str(got.get("reason") or "it didn't work"))[:1200]})
         if got.get("ok"):
             got["wrapper"] = code
+            got["generated"] = report
             return got
-        tried += list(got.get("failures") or [got.get("reason") or "the generated wrapper didn't work"])[:4]
+        tried += (failures or [got.get("reason") or "the generated wrapper didn't work"])[:4]
     if res.get("ok"):   # the goal couldn't be met: keep the documented use case
-        return res
+        return {**res, "generated": report}
     out = dict(res)
+    out["generated"] = report
     out["tried"] = tried[-10:]
     out["reason"] = (str(res.get("reason") or "") + " Generated examples and a generated wrapper were also "
                      "tried: " + "; ".join(t[:160] for t in tried[-4:]))[:1500]
     return out
+
+
+def _report_of(res: Dict[str, Any]) -> bool:
+    """The trusted side's report of generated code (code + outcome), not the sandbox's own summary."""
+    g = res.get("generated")
+    return isinstance(g, list) and bool(g) and all(isinstance(x, dict) and "code" in x for x in g)
 
 
 def _meets_goal(res: Dict[str, Any], goal: str) -> bool:
@@ -755,6 +778,9 @@ def discover(plan: Dict[str, Any], build: Dict[str, Any], entry_point: Optional[
                                                         "(Class.method) or documented example to expose"}],
                               {"entry_point": (res.get("candidates") or ["name"])[0]}, code="choose_operation",
                               candidates=(res.get("candidates") or [])[:12], tried=(res.get("tried") or [])[:10],
+                              **({"generated": res["generated"]} if isinstance(res.get("generated"), list)
+                                 and res["generated"] and isinstance(res["generated"][0], dict)
+                                 and "code" in res["generated"][0] else {}),
                               operations=[{k: str(o.get(k) or "")[:200] for k in ("name", "signature", "summary")}
                                           for o in (res.get("operations") or []) if isinstance(o, dict)][:12],
                               ranking=[{"name": str(r.get("name"))[:120], "score": r.get("score"),
@@ -780,6 +806,7 @@ def discover(plan: Dict[str, Any], build: Dict[str, Any], entry_point: Optional[
                              "program": res["program"], "params": res["params"],
                              **({"path": str(res["path"])[:40]} if res.get("path") else {}),
                              **({"wrapper": res["wrapper"]} if isinstance(res.get("wrapper"), str) else {}),
+                             **({"generated": res["generated"]} if _report_of(res) else {}),
                              **({"entry_point_ignored": str(res["entry_point_ignored"])[:200]}
                                 if res.get("entry_point_ignored") else {}),
                              **({"package_source": build["package_source"]} if build.get("package_source") else {})},

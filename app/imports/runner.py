@@ -1388,9 +1388,20 @@ def _run_check(check: str, ns: dict) -> Optional[str]:
     """A generated example's own check (asserts about `result`): None if it passes, else why not."""
     if not (check or "").strip():
         return "it has no check"
+    env = dict(ns)
+    import math as _math
+    import statistics as _statistics
+    env.setdefault("math", _math)
+    env.setdefault("statistics", _statistics)
+    if "np" not in env:
+        try:
+            import numpy
+            env["np"] = numpy
+        except ImportError:
+            pass
     try:
         with _Budget(EXAMPLE_SECONDS):
-            exec(compile(check, "<check>", "exec"), dict(ns))  # noqa: S102 - generated code, in the sandbox
+            exec(compile(check, "<check>", "exec"), env)  # noqa: S102 - generated code, in the sandbox
     except AssertionError as exc:
         return f"its check failed ({str(exc)[:120] or check.strip().splitlines()[0][:120]})"
     except BaseException as exc:  # noqa: BLE001
@@ -2393,7 +2404,8 @@ def discover(payload: dict) -> dict:
         groups = ([] if payload.get("skip_docs") else groups) + [(gen, "synthesized_example")]
     units: List[dict] = []
     found, tried_docs, path = None, [], None
-    spans: List[Tuple[int, str]] = []   # (first unit, path) of each block that ran (and passed its check)
+    spans: List[Tuple[int, str, int]] = []   # (first unit, path, block) of each block that ran (and passed its check)
+    outcomes: Dict[int, str] = {}   # generated example (block id) -> what happened to it
     try:
         for group, path in groups:
             blocks: Dict[int, list] = {}
@@ -2405,26 +2417,34 @@ def discover(payload: dict) -> dict:
                     break
                 first = len(units)
                 units += _run_units(b, ns, rec, pkg, start=first)
-                if b[0][2] in checks:   # a generated example: it must do what it claims
-                    broken = next((u["error"] for u in units[first:] if u.get("error")), None)
-                    why = f"it raised {broken}" if broken else _run_check(checks[b[0][2]], ns)
+                bid = b[0][2]
+                if bid in checks:   # a generated example: it must do what it claims
+                    broken = next((u for u in units[first:] if u.get("error")), None)
+                    why = (f"`{ast.unparse(broken['tree']).splitlines()[0][:120] if broken.get('tree') else '?'}` "
+                           f"raised {broken['error'][:300]}") if broken else _run_check(checks[bid], ns)
                     if why:
-                        tried_docs.append(f"generated example {b[0][2] - 2999}: {why}")
+                        tried_docs.append(f"generated example {bid - 2999}: {why}")
+                        outcomes[bid] = why
                         continue
-                spans.append((first, path))
+                spans.append((first, path, bid))
                 # Results that are data first; a library object (returned as its public fields) only when
                 # no example returns data: add_depot()'s Depot is setup next to penalised_cost()'s number.
                 found, tried = _documented(units, ns, pkg, only=only, start=first, objects=False)
                 tried_docs += tried
+                if bid in checks:
+                    outcomes[bid] = "became the operation" if found is not None else (
+                        "; ".join(tried) or "it ran and passed its check, but no step returned a result to publish")
                 if found is not None:
                     break
             if found is not None:
                 break
-        for k, (first, path) in enumerate(spans if found is None else []):
+        for k, (first, path, bid) in enumerate(spans if found is None else []):
             end = spans[k + 1][0] if k + 1 < len(spans) else None
             found, tried = _documented(units, ns, pkg, only=only, start=first, end=end, objects=True)
             tried_docs += tried
             if found is not None:
+                if bid in checks:
+                    outcomes[bid] = "became the operation"
                 break
     finally:
         _restore(undo)
@@ -2449,8 +2469,11 @@ def discover(payload: dict) -> dict:
                 first = ast.unparse(u["tree"]).splitlines()[0][:100]
                 tried_docs.append(f"documented example {u['i'] + 1} `{first}` raised {u['error'][:200]}")
     context = _context(scored)
+    generated = [{"example": bid - 2999, "outcome": why[:800]} for bid, why in sorted(outcomes.items())]
     if found is not None:
         found["candidates"], found["context"] = ranked, context
+        if generated:
+            found["generated"] = generated
         return found
     if not entry:
         pool = [c for c in scored if c["params"] is not None and not c["excluded"]] or \
@@ -2470,6 +2493,7 @@ def discover(payload: dict) -> dict:
                   if tried_docs else
                   " (no runnable example that calls the package was found in the README or docstrings)"))
         return {"ok": False, "code": "choose_operation", "candidates": names, "operations": operations,
+                "generated": generated,
                 "tried": tried_docs[:10], "ranking": ranked, "context": context,
                 "reason": (why + ", so Cognex can't tell which operation is intended. Choose one with entry_point: "
                            + ", ".join(names[:10]) + ".")[:1500]}
