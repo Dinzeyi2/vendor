@@ -1140,8 +1140,7 @@ def test_a_documented_fit_then_predict_chain_is_one_operation_on_the_callers_dat
     key = key_for(c, credits=1)
     imp = ready(c, "changepts")             # signal = pw_constant(...) (random); Pelt().fit(signal).predict(pen=3)
     assert imp["status"] == "ready" and imp["operation"] == "changepts.predict", imp.get("failure")
-    assert set(imp["input_schema"]["required"]) == {"signal"}            # pen has a default: a setting
-    assert imp["input_schema"]["properties"]["pen"]["default"] == 3
+    assert set(imp["input_schema"]["required"]) == {"signal", "pen"}     # predict's only parameter: an input
     signal = [[0.0]] * 50 + [[8.0]] * 50                     # one known change point at index 50
     assert call(key, imp["operation"], {"signal": signal, "pen": 3})["output"] == {"result": [50, 100]}
 
@@ -1540,3 +1539,15 @@ def test_a_ready_generated_operation_shows_what_was_generated(fake_llm):
     imp = ready(new_customer(), "kalmanish")
     assert imp["status"] == "ready", imp.get("failure")
     assert imp["generated_attempts"][0]["outcome"] == "became the operation", imp["generated_attempts"]
+
+
+def test_a_number_that_is_the_calls_only_parameter_stays_a_required_input(monkeypatch):
+    """env.run(until=2): the only thing a caller can set is how long it runs, so it's the input
+    (not an optional setting that would leave the operation with no inputs)."""
+    monkeypatch.setattr(jobs, "_pinned", lambda row: None)
+    c = new_customer()
+    imp = ready(c, "simish")
+    assert imp["status"] == "ready", imp.get("failure")
+    assert imp["input_schema"]["required"] == ["until"], imp["input_schema"]
+    out = call(key_for(c), imp["operation"], {"until": 5})
+    assert out["output"]["result"][-1] == "tick 4", out

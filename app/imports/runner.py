@@ -979,6 +979,7 @@ class _Params(ast.NodeTransformer):
         self.in_target = False   # literals of the documented call itself are its required inputs
         self.setup_data = False  # a setup step that builds the object the call uses (G.add_edges_from([...]))
         self.defaulted = defaulted   # the call's parameters that have a default: values for them are settings
+        self.sole = False            # the call takes exactly one parameter
 
     def _name(self, base: str) -> str:
         base = re.sub(r"\W", "_", base).strip("_") or "value"
@@ -1000,6 +1001,8 @@ class _Params(ast.NodeTransformer):
             return node   # setup constants stay as documented
         name = self._name(base)
         setting = not file and not setup and base in self.defaulted   # alpha=0.85: optional, documented default
+        if setting and self.defaulted == {base} and self.sole and isinstance(value, (int, float))                 and not isinstance(value, bool):
+            setting = False   # env.run(until=2): the call's only parameter, a number that controls the run
         self.params[name] = {"value": value, "file": file, "image": imagey, "setting": setting,
                              "required": (self.in_target or file or named) and not setting}
         return self._sub(name, node)
@@ -1084,6 +1087,20 @@ def _dataset(value: Any) -> bool:
     if isinstance(value, list):
         return len(value) >= 2
     return isinstance(value, tuple) and len(value) >= 2 and all(isinstance(v, (list, tuple, dict)) for v in value)
+
+
+def _sole_parameter(unit: dict, ns: dict) -> bool:
+    """The documented call's function takes exactly one parameter (self, *args and **kwargs aside)."""
+    call = unit.get("callee")
+    if call is None or not _pure_chain(call.func):
+        return False
+    try:
+        target = eval(compile(ast.Expression(call.func), "<chain>", "eval"), ns)  # noqa: S307 - names only
+        params = [p for p in inspect.signature(target).parameters.values()
+                  if p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)]
+    except BaseException:  # noqa: BLE001
+        return False
+    return len(params) == 1
 
 
 def _defaulted(unit: dict, ns: dict) -> frozenset:
@@ -1259,6 +1276,7 @@ def _use_case(units: List[dict], t: int, ns: dict, pkg: str) -> dict:
     keep = _slice(units, t, ns, frozenset(data))
     rename = _arg_names(units[t], ns)
     tr = _Params(ns, pkg, rename, _defaulted(units[t], ns))
+    tr.sole = _sole_parameter(units[t], ns)
     extras: List[dict] = []
     trees = {j: copy.deepcopy(units[j]["tree"]) for j in keep}
     done: Dict[int, str] = {}
