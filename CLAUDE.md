@@ -61,6 +61,11 @@ is Ready, private to that customer.
   JSON (`obj:` converter); library objects in results become their public fields.
 - A README example counts only if a fresh process (as a real call runs) gives its documented result, and
   examples returning data win over ones returning a library object (shown as its fields).
+- **Useful operations only:** a value passed to a parameter with a default (alpha=0.85) is an optional
+  setting; data loaded by a setup call (`G.add_edges_from([...])`) is an optional data input. An operation
+  needs at least one data input, and run with changed data it must not return the very same result
+  (`_insensitive`, at least two variations that ran). A repo stating an unsupported requirement gets
+  no generated code unless the import has a goal.
 - **Pinned operations:** a repo that was Ready keeps its operation on re-import (`jobs._discover_pinned`,
   the first Ready import with no entry point and the same goal, made under `READY_RULES` or before
   generated examples). A different pick is shown as `suggested_operation`; if the pinned one no longer

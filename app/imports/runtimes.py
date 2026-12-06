@@ -591,6 +591,8 @@ def _synthesize(plan: Dict[str, Any], build: Dict[str, Any], res: Dict[str, Any]
     if goal and res.get("ok") and _meets_goal(res, goal):
         return res
     readme, context = build.get("readme") or "", res.get("context") or []
+    if not goal and repodocs.requirements(Path(build["run_cwd"]) if build.get("run_cwd") else None, readme):
+        return res   # the repo says it needs something workers don't have (a GPU, folders): report that instead
     tried = list(res.get("tried") or [])
     run = lambda extra: sandbox.run("discover", {"module": build["module"], "repo_name": plan.get("repo_name", ""),  # noqa: E731
                                                  "readme": "", "docs": [], "skip_docs": True, **extra,

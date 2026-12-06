@@ -973,9 +973,12 @@ def _literal(node) -> Tuple[bool, Any]:
 class _Params(ast.NodeTransformer):
     """Turn the use case's literal values into named inputs (with the README's values as defaults)."""
 
-    def __init__(self, ns: dict, pkg: str, rename: Optional[Dict[str, str]] = None):
+    def __init__(self, ns: dict, pkg: str, rename: Optional[Dict[str, str]] = None,
+                 defaulted: frozenset = frozenset()):
         self.ns, self.pkg, self.params, self.rename = ns, pkg, {}, rename or {}
         self.in_target = False   # literals of the documented call itself are its required inputs
+        self.setup_data = False  # a setup step that builds the object the call uses (G.add_edges_from([...]))
+        self.defaulted = defaulted   # the call's parameters that have a default: values for them are settings
 
     def _name(self, base: str) -> str:
         base = re.sub(r"\W", "_", base).strip("_") or "value"
@@ -991,11 +994,14 @@ class _Params(ast.NodeTransformer):
                                                ctx=ast.Load()), node)
 
     def _add(self, base: str, value: Any, node, file: bool = False, imagey: bool = False):
-        if len(self.params) >= MAX_PARAMS or not (self.in_target or file or base in self.rename.values()):
+        named = base in self.rename.values()
+        setup = not (self.in_target or file or named) and self.setup_data and _dataset(value)
+        if len(self.params) >= MAX_PARAMS or not (self.in_target or file or named or setup):
             return node   # setup constants stay as documented
         name = self._name(base)
-        self.params[name] = {"value": value, "file": file, "image": imagey,
-                             "required": self.in_target or file or base in self.rename.values()}
+        setting = not file and not setup and base in self.defaulted   # alpha=0.85: optional, documented default
+        self.params[name] = {"value": value, "file": file, "image": imagey, "setting": setting,
+                             "required": (self.in_target or file or named) and not setting}
         return self._sub(name, node)
 
     def visit_Assign(self, node):
@@ -1051,6 +1057,45 @@ class _Params(ast.NodeTransformer):
                 if ok:
                     kw.value = self._add(kw.arg, v, kw.value)
         return node
+
+
+def _data_like(value: Any) -> bool:
+    """A collection (an edge list, a table, a series): data a caller would replace, not a constant."""
+    np = sys.modules.get("numpy")
+    if np is not None and isinstance(value, np.ndarray):
+        return value.size >= 2
+    return isinstance(value, (list, tuple, dict)) and len(value) >= 2
+
+
+def _fills_object(tree) -> bool:
+    """obj.method(...) as a statement of its own: it fills in an object (G.add_edges_from([...]))."""
+    st = tree.body[0] if len(tree.body) == 1 else None
+    return isinstance(st, ast.Expr) and isinstance(st.value, ast.Call) and isinstance(st.value.func, ast.Attribute)         and isinstance(st.value.func.value, ast.Name)
+
+
+def _dataset(value: Any) -> bool:
+    """Data a setup step loads into an object: a list of values or a collection of records, not a single
+    record such as a bounding box tuple (idx.insert(0, (0, 0, 1, 1)) stays as documented)."""
+    np = sys.modules.get("numpy")
+    if np is not None and isinstance(value, np.ndarray):
+        return value.size >= 2
+    if isinstance(value, dict):
+        return len(value) >= 2
+    if isinstance(value, list):
+        return len(value) >= 2
+    return isinstance(value, tuple) and len(value) >= 2 and all(isinstance(v, (list, tuple, dict)) for v in value)
+
+
+def _defaulted(unit: dict, ns: dict) -> frozenset:
+    """Parameters of the documented call that have a default value (alpha, max_iter): its settings."""
+    call = unit.get("callee")
+    if call is None or not _pure_chain(call.func):
+        return frozenset()
+    try:
+        target = eval(compile(ast.Expression(call.func), "<chain>", "eval"), ns)  # noqa: S307 - names only
+        return frozenset(p.name for p in inspect.signature(target).parameters.values() if p.default is not p.empty)
+    except BaseException:  # noqa: BLE001
+        return frozenset()
 
 
 def _arg_names(unit: dict, ns: dict) -> Dict[str, str]:
@@ -1213,7 +1258,7 @@ def _use_case(units: List[dict], t: int, ns: dict, pkg: str) -> dict:
     data = _data_inputs(units, t, ns)
     keep = _slice(units, t, ns, frozenset(data))
     rename = _arg_names(units[t], ns)
-    tr = _Params(ns, pkg, rename)
+    tr = _Params(ns, pkg, rename, _defaulted(units[t], ns))
     extras: List[dict] = []
     trees = {j: copy.deepcopy(units[j]["tree"]) for j in keep}
     done: Dict[int, str] = {}
@@ -1221,6 +1266,7 @@ def _use_case(units: List[dict], t: int, ns: dict, pkg: str) -> dict:
     for j in [t] + [k for k in keep if k != t]:   # the documented call names its inputs first
         tree = trees[j]
         tr.in_target = j == t or j in feeds
+        tr.setup_data = j != t and j not in feeds and _fills_object(tree)
         if j == t and units[t].get("printed"):
             import textwrap
             body = ast.unparse(ast.fix_missing_locations(tr.visit(tree)))
@@ -1282,7 +1328,8 @@ def _use_case(units: List[dict], t: int, ns: dict, pkg: str) -> dict:
             schema = {}
         dv = v if not isinstance(v, tuple) else list(v)
         params.append({"name": name, "schema": schema if p["required"] else {**schema, "default": dv},
-                       "convert": conv, "required": p["required"], "default": dv})
+                       "convert": conv, "required": p["required"], "default": dv,
+                       **({"setting": True} if p.get("setting") else {})})
     return {"kind": "workflow", "module": pkg, "program": "\n".join(lines), "params": params,
             **({"wrapper": _WRAPPER[0]} if _WRAPPER else {})}
 
@@ -1399,6 +1446,75 @@ def _only_shows(tree) -> bool:
     if tree.body and all(isinstance(st, ast.Assert) for st in tree.body):
         return True
     return len(tree.body) == 1 and isinstance(tree.body[0], ast.Expr) and isinstance(tree.body[0].value, ast.Call)         and isinstance(tree.body[0].value.func, ast.Name) and tree.body[0].value.func.id in ("print", "display", "pprint")
+
+
+def _is_data_param(p: dict) -> bool:
+    """An input a caller sends to have work done on it, not a tuning setting or an optional extra."""
+    return not p.get("extra") and not p.get("setting")
+
+
+def _bumped(value: Any) -> Any:
+    """The same data with every number changed (None when it holds no numbers)."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value * 2 + 1
+    if isinstance(value, float):
+        return value * 1.5 + 1.0
+    if isinstance(value, (list, tuple)):
+        items = [_bumped(v) for v in value]
+        return None if all(i is None for i in items) else [v if i is None else i for v, i in zip(value, items)]
+    if isinstance(value, dict):
+        items = {k: _bumped(v) for k, v in value.items()}
+        return None if all(i is None for i in items.values()) else {k: value[k] if i is None else i
+                                                                     for k, i in items.items()}
+    return None
+
+
+def _data_variants(value: Any) -> List[Any]:
+    """Different data of the same shape, to see whether the operation's result depends on it."""
+    out: List[Any] = []
+    if isinstance(value, bool) or value is None:
+        return out
+    if isinstance(value, str):
+        return [value + " x"] if value.strip() else []
+    bumped = _bumped(value)
+    if bumped is not None:
+        out.append(bumped)
+    if isinstance(value, list) and len(value) >= 2:
+        out += [value[:-1], list(reversed(value))]
+    if isinstance(value, dict):
+        rev = {k: list(reversed(v)) if isinstance(v, list) else v for k, v in value.items()}
+        if rev != value:
+            out.append(rev)
+    return [v for v in out if v != value]
+
+
+def _insensitive(spec: dict, sample: dict, got: Any) -> Optional[str]:
+    """Why the operation isn't useful: run with different data, it returns the very same result. Only
+    when at least two variations ran (a variation the library rejects says nothing either way)."""
+    per_param = []
+    for p in spec["params"]:
+        if _is_data_param(p) and not p.get("file") and p.get("convert") != "file" and p["name"] in sample:
+            per_param.append([(p["name"], v) for v in _data_variants(sample[p["name"]])[:3]])
+    tries = [x for round_ in zip(*[q + [None] * (3 - len(q)) for q in per_param]) for x in round_ if x][:4]
+    ran = 0
+    for name, v in tries:
+        if _out_of_time():
+            return None
+        try:
+            with _Budget(EXAMPLE_SECONDS):
+                out = to_json(run_workflow(spec, {**sample, name: v}))
+        except BaseException:  # noqa: BLE001 - not valid data for this library
+            continue
+        ran += 1
+        if not _close(out, got):
+            return None
+    if ran >= 2:
+        names = sorted({n for n, _ in tries})
+        return (f"it returns the same result for different {', '.join(names)[:80]}, so its inputs don't "
+                f"change anything")
+    return None
 
 
 def _replay_fresh(spec: dict, sample: dict) -> Any:
@@ -1522,6 +1638,11 @@ def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = Non
             tried.append(f"{u.get('label')}(): the documented example takes no inputs, so it would always "
                          f"return the same thing")
             continue
+        if not any(_is_data_param(p) for p in spec["params"]):
+            tried.append(f"{u.get('label')}(): its only inputs are settings ("
+                         + ", ".join(p["name"] for p in spec["params"] if not p.get("extra"))[:80]
+                         + "), not data to work on")
+            continue
         _progress(f"replaying documented example {t + 1} ({u.get('label')}) to check its result")
         sample = {p["name"]: p["default"] for p in spec["params"]
                   if not p.get("extra") and (p["required"] or not p.get("file"))}
@@ -1550,6 +1671,10 @@ def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = Non
         if not _close(got, want):
             tried.append(f"{u['label']}(): replaying the example returned {json.dumps(got)[:80]}, not "
                          f"{json.dumps(want)[:80]} (not repeatable)")
+            continue
+        same = _insensitive(spec, sample, got)
+        if same:
+            tried.append(f"{u['label']}(): {same}")
             continue
         schema = {"type": "object", "properties": {p["name"]: p["schema"] for p in spec["params"]},
                   "required": [p["name"] for p in spec["params"] if p["required"]]}

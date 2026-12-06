@@ -1140,7 +1140,8 @@ def test_a_documented_fit_then_predict_chain_is_one_operation_on_the_callers_dat
     key = key_for(c, credits=1)
     imp = ready(c, "changepts")             # signal = pw_constant(...) (random); Pelt().fit(signal).predict(pen=3)
     assert imp["status"] == "ready" and imp["operation"] == "changepts.predict", imp.get("failure")
-    assert set(imp["input_schema"]["required"]) == {"signal", "pen"}
+    assert set(imp["input_schema"]["required"]) == {"signal"}            # pen has a default: a setting
+    assert imp["input_schema"]["properties"]["pen"]["default"] == 3
     signal = [[0.0]] * 50 + [[8.0]] * 50                     # one known change point at index 50
     assert call(key, imp["operation"], {"signal": signal, "pen": 3})["output"] == {"result": [50, 100]}
 
@@ -1263,8 +1264,7 @@ RATING_WRAPPER = '''
 from kalmanish import Rating, rate_1vs1
 
 
-def rate_match(winner_mu: float = 25.0, winner_sigma: float = 8.333, loser_mu: float = 25.0,
-               loser_sigma: float = 8.333) -> dict:
+def rate_match(winner_mu: float, winner_sigma: float, loser_mu: float, loser_sigma: float) -> dict:
     """New ratings after a 1v1 match.
 
     >>> result = rate_match(25.0, 8.333, 25.0, 8.333)
@@ -1391,3 +1391,60 @@ def test_pinned_operation_that_stopped_working_is_replaced_visibly(monkeypatch):
     assert again["function"].startswith("add_depot("), again
     assert "no longer works" in again["operation_changed"]["why"] and again["operation_changed"]["was"].startswith(
         "penalised_cost("), again
+
+
+PAGERANK_EXAMPLE = {"operation": "pagerank on an edge list", "code": (
+    "import graphish\n"
+    "G = graphish.DiGraph()\n"
+    "G.add_edges_from([(1, 2), (2, 3), (3, 1), (4, 1)])\n"
+    "result = graphish.pagerank(G, alpha=0.85)\n"),
+    "check": "assert abs(sum(result.values()) - 1.0) < 1e-6 and result[1] > result[4]"}
+
+
+def test_data_built_in_a_setup_step_is_an_input_and_tuning_values_are_optional(fake_llm):
+    answers, _ = fake_llm
+    answers["examples"] = [PAGERANK_EXAMPLE]
+    c = new_customer()
+    imp = ready(c, "graphish", goal="pagerank on an edge list")
+    assert imp["status"] == "ready", imp.get("failure")
+    props, required = imp["input_schema"]["properties"], imp["input_schema"].get("required", [])
+    edges = next(n for n, s in props.items() if s.get("type") == "array")
+    assert "alpha" in props and "alpha" not in required, imp["input_schema"]
+    star = [[1, 0], [2, 0], [3, 0], [0, 1]]   # node 0 is the hub
+    out = call(key_for(c), imp["operation"], {edges: star})
+    assert out["status"] == "ok", out
+    ranks = out["output"]["result"]
+    assert abs(sum(ranks.values()) - 1.0) < 1e-6 and max(ranks, key=ranks.get) == "0", ranks
+
+
+def test_operation_whose_only_inputs_are_settings_is_not_ready(fake_llm):
+    answers, _ = fake_llm
+    answers["examples"] = [{**PAGERANK_EXAMPLE, "code": (
+        "import graphish\n"
+        "G = graphish.DiGraph()\n"
+        "for a, b in [(1, 2), (2, 3), (3, 1), (4, 1)]:\n"
+        "    G.add_edge(a, b)\n"
+        "result = graphish.pagerank(G, alpha=0.85)\n")}]
+    answers["wrapper"] = None
+    imp = ready(new_customer(), "graphish", goal="pagerank on an edge list")
+    assert imp["status"] == "failed", imp
+    assert "only inputs are settings" in json.dumps(imp["failure"]), imp["failure"]
+
+
+def test_operation_that_ignores_its_input_is_not_ready(fake_llm):
+    answers, _ = fake_llm
+    answers["examples"] = [{"operation": "describe", "code": "import graphish\nresult = graphish.describe([1.0, 2.0, 3.0])\n",
+                            "check": "assert result == 'a list'"}]
+    answers["wrapper"] = None
+    imp = ready(new_customer(), "graphish", goal="describe values")
+    assert imp["status"] == "failed", imp
+    assert "same result for different" in json.dumps(imp["failure"]), imp["failure"]
+
+
+def test_repo_stating_an_unsupported_requirement_gets_no_generated_code(fake_llm):
+    """The README says it only works on folders: report that, don't wrap some internal helper instead."""
+    answers, calls = fake_llm
+    answers["wrapper"] = RATING_WRAPPER
+    imp = ready(new_customer(), "foldercli")
+    assert imp["status"] == "failed" and imp["failure"]["code"] == "unsupported_requirement", imp
+    assert not calls["examples"] and not calls["wrapper"], calls
