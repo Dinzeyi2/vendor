@@ -59,6 +59,12 @@ is Ready, private to that customer.
   with reasons; plot/print/test/setup helpers are never offered. Class methods whose constructor needs
   arguments work (constructor arguments are overridable inputs); package-class parameters are built from
   JSON (`obj:` converter); library objects in results become their public fields.
+- A README example counts only if a fresh process (as a real call runs) gives its documented result, and
+  examples returning data win over ones returning a library object (shown as its fields).
+- **Pinned operations:** a repo that was Ready keeps its operation on re-import (`jobs._discover_pinned`,
+  the first Ready import with no entry point and the same goal, made under `READY_RULES` or before
+  generated examples). A different pick is shown as `suggested_operation`; if the pinned one no longer
+  returns its saved result, the new one is used and `operation_changed` says why.
 - Unsupported requirements are reported, not guessed around: when an import fails and the repo
   states a GPU requirement, folder-in/folder-out commands, or API keys (`repodocs.requirements`),
   the failure is `unsupported_requirement` quoting the repo's own words.

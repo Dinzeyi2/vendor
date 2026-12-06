@@ -121,10 +121,25 @@ def _to_json(value: Any, depth: int = 0) -> Any:
         return value.isoformat()
     if mod.startswith("pathlib"):
         return str(value)
-    fields = _public_fields(value)
+    fields = _public_fields(value) if not _NO_FIELDS[0] else {}
     if fields:   # a plain library object (a Rating, a Match): its public data, never its repr
         return to_json(fields, depth + 1)
     raise OutputError(f"the result is a {type(value).__name__}, which can't be converted to JSON")
+
+
+_NO_FIELDS: List[bool] = [False]   # set while asking whether a value is JSON without reading object fields
+
+
+def _plain_json(value: Any) -> bool:
+    """JSON as it is (numbers, text, arrays, tables...), without falling back to a library object's fields."""
+    _NO_FIELDS[0] = True
+    try:
+        to_json(value)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+    finally:
+        _NO_FIELDS[0] = False
 
 
 def _public_fields(value: Any) -> Dict[str, Any]:
@@ -1432,13 +1447,17 @@ def _returns_itself(u: dict, ns: dict) -> bool:
 
 
 def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = None,
-                check: bool = True, start: int = 0) -> Tuple[Optional[dict], List[str]]:
-    """The first documented use case (README order, from `start`) that replays through the production
-    path with the documented result. Returns (result, what failed)."""
+                check: bool = True, start: int = 0, end: Optional[int] = None,
+                objects: Optional[bool] = None) -> Tuple[Optional[dict], List[str]]:
+    """The first documented use case (README order, from `start` up to `end`) that replays through the
+    production path with the documented result. Returns (result, what failed). objects=False: only
+    results that are JSON as they are; objects=True: only library objects (returned as their fields)."""
     tried = []
     for t, u in enumerate(units):
         if t < start:
             continue
+        if end is not None and t >= end:
+            break
         if not (u["ok"] and u["related"] and u["value"] is not None) or UTILITY.match(u.get("label") or ""):
             continue
         made = _value_node(u["tree"])[1]
@@ -1456,6 +1475,8 @@ def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = Non
         try:
             want = to_json(u["value"])
         except OutputError:
+            continue
+        if objects is not None and objects == _plain_json(u["value"]):
             continue
         cut = len(json.dumps(want)) > 200_000
         if cut and not _data_inputs(units, t, ns):
@@ -2247,6 +2268,7 @@ def discover(payload: dict) -> dict:
         groups = ([] if payload.get("skip_docs") else groups) + [(gen, "synthesized_example")]
     units: List[dict] = []
     found, tried_docs, path = None, [], None
+    spans: List[Tuple[int, str]] = []   # (first unit, path) of each block that ran (and passed its check)
     try:
         for group, path in groups:
             blocks: Dict[int, list] = {}
@@ -2264,10 +2286,19 @@ def discover(payload: dict) -> dict:
                     if why:
                         tried_docs.append(f"generated example {b[0][2] - 2999}: {why}")
                         continue
-                found, tried = _documented(units, ns, pkg, only=only, start=first)
+                spans.append((first, path))
+                # Results that are data first; a library object (returned as its public fields) only when
+                # no example returns data: add_depot()'s Depot is setup next to penalised_cost()'s number.
+                found, tried = _documented(units, ns, pkg, only=only, start=first, objects=False)
                 tried_docs += tried
                 if found is not None:
                     break
+            if found is not None:
+                break
+        for k, (first, path) in enumerate(spans if found is None else []):
+            end = spans[k + 1][0] if k + 1 < len(spans) else None
+            found, tried = _documented(units, ns, pkg, only=only, start=first, end=end, objects=True)
+            tried_docs += tried
             if found is not None:
                 break
     finally:

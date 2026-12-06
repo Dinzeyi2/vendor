@@ -107,7 +107,8 @@ def public_view(row: Dict[str, Any], base_url: str) -> Dict[str, Any]:
             "worker_profile": (row.get("spec") or {}).get("profile", "standard"),
             **({"assets_source": row["spec"]["assets_source"]} if (row.get("spec") or {}).get("assets_source") else {}),
             **({"verified_asset": row["spec"]["verified_asset"]} if (row.get("spec") or {}).get("verified_asset") else {}),
-            **{k: row["spec"][k] for k in ("alternatives", "package_source", "entry_point_ignored", "path")
+            **{k: row["spec"][k] for k in ("alternatives", "package_source", "entry_point_ignored", "path",
+                                           "pinned_from", "suggested_operation", "operation_changed")
                if (row.get("spec") or {}).get(k)},
             # how the operation was found; an auto-wrapped one shows the generated code it runs
             **({"auto_wrapped": True, "wrapper_code": row["spec"]["wrapper"]}
@@ -545,6 +546,93 @@ def _http_verify(customer_id: str, import_id: str, operation: str, inputs: dict)
 VERIFY: Callable[[str, str, str, dict], Tuple[int, dict]] = _http_verify  # tests swap in an in-process client
 
 
+# -- pinned operations: a repo that was Ready keeps its operation on re-import ------------------------
+# Imports made under the current Ready rules carry this stamp. Imports from before generated examples
+# (no "path") are pinned too; the ones made in between, under rules later found too weak (e.g. an operation
+# whose only input was a tuning setting), never are.
+READY_RULES = 2
+PORTABLE_SPEC = ("kind", "module", "function", "program", "params", "init", "wrapper", "path", "package_source")
+
+
+def _pinned(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """This repo's first Ready import whose operation discovery chose (no entry point, same goal)."""
+    if row.get("entry_point"):
+        return None
+    with db.pool().connection() as conn:
+        r = conn.execute(
+            "SELECT id, spec, manifest, example_response FROM github_imports WHERE repo_full_name = %s "
+            "AND status = 'ready' AND entry_point IS NULL AND COALESCE(goal, '') = %s AND id <> %s "
+            "AND spec->>'kind' IN ('workflow', 'function') "
+            "AND ((spec->>'ready_rules')::int >= %s OR spec->>'path' IS NULL) ORDER BY ready_at ASC NULLS LAST LIMIT 1",
+            (row["repo_full_name"], row.get("goal") or "", row["id"], READY_RULES)).fetchone()
+    if r is None or not r[1] or not r[2]:
+        return None
+    results = (r[3] or {}).get("results") or [{}]
+    if not isinstance(results[0].get("output"), dict):
+        return None
+    return {"id": str(r[0]), "spec": r[1], "manifest": r[2], "output": results[0]["output"]}
+
+
+def _pinned_result(pin: Dict[str, Any], plan: Dict[str, Any], build: Dict[str, Any], key: str
+                   ) -> Tuple[Optional[Dict[str, Any]], str]:
+    """The pinned operation on this build, if it still returns its saved result: (result, why not)."""
+    from app.imports.runner import _close
+    old, m = pin["spec"], pin["manifest"]
+    spec = {k: old[k] for k in PORTABLE_SPEC if k in old}
+    if spec.get("module") != build.get("module") and not str(spec.get("module", "")).startswith(
+            str(build.get("module")) + "."):
+        return None, f"the package is now '{build.get('module')}', not '{spec.get('module')}'"
+    sample = m["example"]["inputs"]
+    res = {"spec": spec, "function": old.get("function") or "run", "summary": m.get("summary") or "",
+           "input_schema": m["input_schema"], "sample_inputs": sample, "sample_output": pin["output"],
+           "signature": old.get("signature"),
+           "_raw": {**spec, "input_schema": m["input_schema"], "sample_inputs": sample,
+                    "sample_output": pin["output"], "expected_checked": True}}
+    try:
+        _check_result(res, build)
+    except ImportFailure as exc:
+        return None, exc.reason
+    prof = profiles.get(plan.get("profile", "standard"))
+    full = {**spec, "build_key": key, "runtime": plan["runtime"], "profile": plan["profile"],
+            "build_dir": str(runtimes.builds_dir() / key)}
+    out = runtimes.call(full, build, sample, timeout=prof["call_timeout"])
+    if not out.get("ok"):
+        return None, f"calling it failed: {str(out.get('error'))[:200]}"
+    if not _close(out.get("output"), pin["output"]):
+        return None, f"it now returns {json.dumps(out.get('output'))[:120]}, not {json.dumps(pin['output'])[:120]}"
+    return res, ""
+
+
+def _discover_pinned(row: Dict[str, Any], plan: Dict[str, Any], build: Dict[str, Any], key: str = ""
+                     ) -> Dict[str, Any]:
+    """Discovery, but a repo that was Ready before keeps the operation it had (never silently swapped):
+    when discovery now picks something else, that becomes a suggestion; when the pinned operation no
+    longer works on this commit, the new one is used and the change is recorded with the reason."""
+    pin = _pinned(row) if plan.get("runtime") == "python" else None
+    failure = None
+    try:
+        res = runtimes.discover(plan, build, row["entry_point"], goal=row.get("goal"))
+    except ImportFailure as exc:
+        if pin is None:
+            raise
+        res, failure = None, exc
+    if pin is None or (res is not None and res.get("signature") == pin["spec"].get("signature")):
+        return res
+    pinned, why = _pinned_result(pin, plan, build, key or row.get("build_key") or "")
+    if pinned is not None:
+        pinned["spec"]["pinned_from"] = pin["id"]
+        if res is not None:
+            pinned["spec"]["suggested_operation"] = {"function": str(res.get("signature") or "")[:300],
+                                                     "path": str((res.get("spec") or {}).get("path") or "")[:40]}
+        log.info("import %s: kept the pinned operation %s", row["id"], pin["spec"].get("signature"))
+        return pinned
+    if failure is not None:
+        raise failure
+    res["spec"]["operation_changed"] = {"was": str(pin["spec"].get("signature") or "")[:300],
+                                        "why": f"the earlier operation no longer works on this commit: {why}"[:500]}
+    return res
+
+
 def process(row: Dict[str, Any]) -> None:
     import_id = row["id"]
     work = imports_dir() / str(import_id)
@@ -592,7 +680,7 @@ def process(row: Dict[str, Any]) -> None:
             _update(import_id, plan=plan)
         log.info("import %s: %s build %s (%s)", import_id, plan["runtime"], key[:12], "reused" if reused else "built")
         _update(import_id, stage="discovering", build_key=key, pins=build.get("pins") or [])
-        res = runtimes.discover(plan, build, row["entry_point"], goal=row.get("goal"))
+        res = _discover_pinned(row, plan, build, key)
         if build.get("undeclared"):   # dependencies installed during discovery: record their pins
             _update(import_id, pins=build.get("pins") or [])
         _check_result(res, build)
@@ -602,7 +690,8 @@ def process(row: Dict[str, Any]) -> None:
         manifest = _manifest(name, row, plan, res, spdx, holders, has_license_file=lic is not None)
         manifests.parse(manifest)  # same format checks as built-in operations
         spec = {**res["spec"], "build_key": key, "runtime": plan["runtime"], "profile": plan["profile"],
-                "build_dir": str(runtimes.builds_dir() / key), "signature": res.get("signature")}
+                "build_dir": str(runtimes.builds_dir() / key), "signature": res.get("signature"),
+                "ready_rules": READY_RULES}
         _update(import_id, stage="verifying", operation=name, manifest=manifest, spec=spec)
         status, body = VERIFY(row["customer_id"], str(import_id), name, res["sample_inputs"])
         result = (body.get("results") or [{}])[0] if isinstance(body, dict) else {}

@@ -1292,6 +1292,7 @@ def fake_llm(monkeypatch):
         return answers["wrapper"]
     monkeypatch.setattr(synth, "examples", examples)
     monkeypatch.setattr(synth, "wrapper", wrapper)
+    monkeypatch.setattr(jobs, "_pinned", lambda row: None)   # each test starts from discovery, not an earlier import
     return answers, calls
 
 
@@ -1334,7 +1335,8 @@ def test_wrapper_whose_examples_fail_is_never_saved(fake_llm):
     assert "wrapper" in imp["failure"]["reason"], imp["failure"]["reason"]
 
 
-def test_no_llm_key_means_imports_behave_as_before():
+def test_no_llm_key_means_imports_behave_as_before(monkeypatch):
+    monkeypatch.setattr(jobs, "_pinned", lambda row: None)
     from app.imports import synth
     assert not synth.enabled() or True   # the test environment has no key; covered by the ranking test
     imp = ready(new_customer(), "kalmanish")
@@ -1347,3 +1349,45 @@ def test_example_that_depends_on_global_setup_is_not_ready():
     imp = ready(new_customer(), "globalish")
     assert imp["status"] != "ready", imp
     assert "fresh process" in json.dumps(imp.get("failure")), imp.get("failure")
+
+
+def test_example_returning_data_wins_over_an_earlier_library_object():
+    """An earlier README step returns a library object (add_depot -> Depot); a later one returns a
+    number: the number is the operation (library objects only when no example returns data)."""
+    imp = ready(new_customer(), "depotish")
+    assert imp["status"] == "ready", imp.get("failure")
+    assert imp["function"].startswith("penalised_cost("), imp
+
+
+def _discovery_picks(monkeypatch, entry):
+    """Make discovery prefer another operation, as a later version of the importer might."""
+    from app.imports import runtimes as rt
+    real = rt.discover
+    monkeypatch.setattr(rt, "discover", lambda plan, build, e, goal=None: real(plan, build, e or entry, goal=goal))
+
+
+def test_ready_repo_keeps_its_operation_on_reimport(monkeypatch):
+    first = ready(new_customer(), "depotish")
+    assert first["status"] == "ready" and first["function"].startswith("penalised_cost("), first
+    _discovery_picks(monkeypatch, "Model.add_depot")
+    again = ready(new_customer(), "depotish")
+    assert again["status"] == "ready", again.get("failure")
+    assert again["function"].startswith("penalised_cost("), again
+    assert again["suggested_operation"]["function"].startswith("add_depot("), again
+    assert again.get("pinned_from"), again
+
+
+def test_pinned_operation_that_stopped_working_is_replaced_visibly(monkeypatch):
+    from app import db
+    first = ready(new_customer(), "depotish")
+    with db.pool().connection() as conn:   # every pin of this repo now "returned" something else
+        conn.execute("UPDATE github_imports SET example_response = jsonb_set(example_response, "
+                     "'{results,0,output}', '{\"result\": -1}') WHERE repo_full_name = "
+                     "(SELECT repo_full_name FROM github_imports WHERE id = %s) AND status = 'ready'",
+                     (first["id"],))
+    _discovery_picks(monkeypatch, "Model.add_depot")
+    again = ready(new_customer(), "depotish")
+    assert again["status"] == "ready", again.get("failure")
+    assert again["function"].startswith("add_depot("), again
+    assert "no longer works" in again["operation_changed"]["why"] and again["operation_changed"]["was"].startswith(
+        "penalised_cost("), again
