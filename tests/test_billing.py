@@ -549,3 +549,22 @@ def test_clarification_alone_needs_no_credits(database_url):
     assert r.status_code == 200 and r.json()["results"][0]["status"] == "needs_clarification"
     r = execute(k, [{"id": "run", "request": "Compare these two names", "data": ["a", "b"]}])
     assert r.status_code == 402 and r.json()["required"] == 1                          # running needs a credit
+
+
+def test_each_api_key_is_rate_limited_and_refused_requests_cost_nothing(monkeypatch, database_url):
+    from app import ratelimit
+    monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "3")
+    ratelimit.reset()
+    c = new_customer()
+    k1, k2 = new_key(c)["secret"], new_key(c)["secret"]
+    pay(c, 10)
+    for _ in range(3):
+        r = execute(k1, fuzz(1))
+        assert r.status_code == 200 and r.headers["X-RateLimit-Limit"] == "3", r.text
+    r = execute(k1, fuzz(1))
+    body = r.json()
+    assert r.status_code == 429 and body["error"] == "rate_limited" and int(r.headers["Retry-After"]) >= 1, body
+    assert "3 per minute" in body["message"]
+    assert balance(c) == 7                                    # the refused request was never charged
+    assert execute(k2, fuzz(1)).status_code == 200            # the limit is per key
+    ratelimit.reset()

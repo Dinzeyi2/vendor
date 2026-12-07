@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import secrets
 import time
@@ -17,7 +18,7 @@ from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app import accounts, async_jobs, billing, catalog, db, discovery, router
+from app import accounts, async_jobs, billing, catalog, db, discovery, ratelimit, router
 from app.imports import jobs as import_jobs, private as private_imports
 from app.account_api import router as account_router
 from app.billing_api import error_response, router as billing_router
@@ -363,7 +364,7 @@ async def _run(plan: _Plan, diagnostics: bool, on_start: Optional[Callable[[], N
 
 @app.post("/v1/execute", response_model=ExecuteResponse, response_model_exclude_none=True,
           responses={402: {"description": "insufficient_credits: nothing was run"}})
-async def execute(request: ExecuteRequest, caller: Caller = Depends(require_api_key)):
+async def execute(request: ExecuteRequest, response: Response, caller: Caller = Depends(require_api_key)):
     """Run all tasks concurrently; tasks for the same library are queued on that library's worker.
 
     A task names an operation, or gives a plain-English `request` plus `data`; Cognex then picks
@@ -380,6 +381,15 @@ async def execute(request: ExecuteRequest, caller: Caller = Depends(require_api_
     loop = asyncio.get_running_loop()
     reservation: Optional[billing.Reservation] = None
     owner = caller.owner
+    if owner is not None and owner.kind == "customer":   # per-key rate limit: nothing runs or is charged
+        allowed, cap, left, retry = ratelimit.check(str(owner.key_id))
+        if allowed and cap:
+            response.headers.update(ratelimit.headers(cap, left, 0.0))
+        if not allowed:
+            return JSONResponse(status_code=429, headers=ratelimit.headers(cap, 0, retry), content={
+                "error": "rate_limited", "limit_per_minute": cap, "retry_after_s": max(1, math.ceil(retry)),
+                "message": f"Too many requests for this API key: the limit is {cap} per minute. "
+                           f"Try again in {max(1, math.ceil(retry))} s, or send several tasks in one request."})
     private: Dict[str, Any] = {}   # imported operations this caller may use (published + its own)
     checking = owner is not None and owner.kind == "import_check"
     if checking or any(t.request is not None or lookup(t.operation) is None for t in request.tasks):

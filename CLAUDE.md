@@ -159,6 +159,10 @@ manifest needs `when_to_use` and the real `example.output`; `verify_capabilities
 - `app/main.py`: endpoints. A task is either `operation` + `inputs` or `request` + `data`.
   Tasks are routed and validated before credits are reserved.
 - `app/ops/*_ops.py`: adapters (`OPERATIONS = {internal_name: fn}`).
+- `app/ratelimit.py`: per-customer-key limit on `/v1/execute` (`RATE_LIMIT_PER_MINUTE`, default 120;
+  in memory, one API process). Over it: 429 `rate_limited` + `Retry-After`, nothing runs or is charged.
+- `.github/workflows/uptime.yml`: every 5 min checks https://api.cognex.dev/health (and one real call if
+  the `COGNEX_MONITOR_KEY` repo secret is set); a failed run emails the owner.
 - `app/worker_main.py`, `app/workers.py`: the worker subprocess protocol (JSON lines on a private fd).
 - `app/billing.py`, `app/billing_api.py`, `app/accounts.py`, `app/account_api.py`, `app/migrations.py`:
   credits, keys, usage and versioned Postgres migrations.

@@ -1,0 +1,46 @@
+# Uptime alert for the public API. Every 5 minutes (GitHub may delay scheduled runs by a few minutes):
+#   1. GET https://api.cognex.dev/health must answer {"status":"ok"} (3 tries, 20 s apart)
+#   2. if the repository secret COGNEX_MONITOR_KEY is set (a customer key with credits, or the operator
+#      key), one real /v1/execute call must succeed.
+# A failed run is the alert: GitHub emails the person who last changed this file's schedule.
+name: uptime
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      BASE: https://api.cognex.dev
+    steps:
+      - name: health
+        run: |
+          for i in 1 2 3; do
+            body=$(curl -sS -m 20 "$BASE/health" || true)
+            echo "try $i: $body"
+            case "$body" in *'"status":"ok"'*) exit 0;; esac
+            sleep 20
+          done
+          echo "::error::$BASE/health did not answer ok three times in a row"
+          exit 1
+      - name: one real call
+        env:
+          KEY: ${{ secrets.COGNEX_MONITOR_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then echo "COGNEX_MONITOR_KEY not set: health check only"; exit 0; fi
+          for i in 1 2 3; do
+            body=$(curl -sS -m 60 "$BASE/v1/execute" -H "Content-Type: application/json" -H "X-API-Key: $KEY" \
+              -d '{"tasks":[{"id":"1","operation":"text.similarity","inputs":{"a":"uptime check","b":"uptime check"}}]}' || true)
+            echo "try $i: $(echo "$body" | head -c 300)"
+            case "$body" in *'"status":"ok"'*) exit 0;; esac
+            sleep 20
+          done
+          echo "::error::$BASE/v1/execute did not succeed three times in a row"
+          exit 1
