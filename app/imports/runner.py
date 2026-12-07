@@ -121,25 +121,10 @@ def _to_json(value: Any, depth: int = 0) -> Any:
         return value.isoformat()
     if mod.startswith("pathlib"):
         return str(value)
-    fields = _public_fields(value) if not _NO_FIELDS[0] else {}
+    fields = _public_fields(value)
     if fields:   # a plain library object (a Rating, a Match): its public data, never its repr
         return to_json(fields, depth + 1)
     raise OutputError(f"the result is a {type(value).__name__}, which can't be converted to JSON")
-
-
-_NO_FIELDS: List[bool] = [False]   # set while asking whether a value is JSON without reading object fields
-
-
-def _plain_json(value: Any) -> bool:
-    """JSON as it is (numbers, text, arrays, tables...), without falling back to a library object's fields."""
-    _NO_FIELDS[0] = True
-    try:
-        to_json(value)
-        return True
-    except Exception:  # noqa: BLE001
-        return False
-    finally:
-        _NO_FIELDS[0] = False
 
 
 def _public_fields(value: Any) -> Dict[str, Any]:
@@ -973,12 +958,9 @@ def _literal(node) -> Tuple[bool, Any]:
 class _Params(ast.NodeTransformer):
     """Turn the use case's literal values into named inputs (with the README's values as defaults)."""
 
-    def __init__(self, ns: dict, pkg: str, rename: Optional[Dict[str, str]] = None,
-                 defaulted: frozenset = frozenset()):
+    def __init__(self, ns: dict, pkg: str, rename: Optional[Dict[str, str]] = None):
         self.ns, self.pkg, self.params, self.rename = ns, pkg, {}, rename or {}
         self.in_target = False   # literals of the documented call itself are its required inputs
-        self.setup_data = False  # a setup step that builds the object the call uses (G.add_edges_from([...]))
-        self.defaulted = defaulted   # the call's parameters that have a default: values for them are settings
 
     def _name(self, base: str) -> str:
         base = re.sub(r"\W", "_", base).strip("_") or "value"
@@ -994,14 +976,11 @@ class _Params(ast.NodeTransformer):
                                                ctx=ast.Load()), node)
 
     def _add(self, base: str, value: Any, node, file: bool = False, imagey: bool = False):
-        named = base in self.rename.values()
-        setup = not (self.in_target or file or named) and self.setup_data and _dataset(value)
-        if len(self.params) >= MAX_PARAMS or not (self.in_target or file or named or setup):
+        if len(self.params) >= MAX_PARAMS or not (self.in_target or file or base in self.rename.values()):
             return node   # setup constants stay as documented
         name = self._name(base)
-        setting = not file and not setup and base in self.defaulted   # alpha=0.85: optional, documented default
-        self.params[name] = {"value": value, "file": file, "image": imagey, "setting": setting,
-                             "required": (self.in_target or file or named) and not setting}
+        self.params[name] = {"value": value, "file": file, "image": imagey,
+                             "required": self.in_target or file or base in self.rename.values()}
         return self._sub(name, node)
 
     def visit_Assign(self, node):
@@ -1057,45 +1036,6 @@ class _Params(ast.NodeTransformer):
                 if ok:
                     kw.value = self._add(kw.arg, v, kw.value)
         return node
-
-
-def _data_like(value: Any) -> bool:
-    """A collection (an edge list, a table, a series): data a caller would replace, not a constant."""
-    np = sys.modules.get("numpy")
-    if np is not None and isinstance(value, np.ndarray):
-        return value.size >= 2
-    return isinstance(value, (list, tuple, dict)) and len(value) >= 2
-
-
-def _fills_object(tree) -> bool:
-    """obj.method(...) as a statement of its own: it fills in an object (G.add_edges_from([...]))."""
-    st = tree.body[0] if len(tree.body) == 1 else None
-    return isinstance(st, ast.Expr) and isinstance(st.value, ast.Call) and isinstance(st.value.func, ast.Attribute)         and isinstance(st.value.func.value, ast.Name)
-
-
-def _dataset(value: Any) -> bool:
-    """Data a setup step loads into an object: a list of values or a collection of records, not a single
-    record such as a bounding box tuple (idx.insert(0, (0, 0, 1, 1)) stays as documented)."""
-    np = sys.modules.get("numpy")
-    if np is not None and isinstance(value, np.ndarray):
-        return value.size >= 2
-    if isinstance(value, dict):
-        return len(value) >= 2
-    if isinstance(value, list):
-        return len(value) >= 2
-    return isinstance(value, tuple) and len(value) >= 2 and all(isinstance(v, (list, tuple, dict)) for v in value)
-
-
-def _defaulted(unit: dict, ns: dict) -> frozenset:
-    """Parameters of the documented call that have a default value (alpha, max_iter): its settings."""
-    call = unit.get("callee")
-    if call is None or not _pure_chain(call.func):
-        return frozenset()
-    try:
-        target = eval(compile(ast.Expression(call.func), "<chain>", "eval"), ns)  # noqa: S307 - names only
-        return frozenset(p.name for p in inspect.signature(target).parameters.values() if p.default is not p.empty)
-    except BaseException:  # noqa: BLE001
-        return frozenset()
 
 
 def _arg_names(unit: dict, ns: dict) -> Dict[str, str]:
@@ -1258,7 +1198,7 @@ def _use_case(units: List[dict], t: int, ns: dict, pkg: str) -> dict:
     data = _data_inputs(units, t, ns)
     keep = _slice(units, t, ns, frozenset(data))
     rename = _arg_names(units[t], ns)
-    tr = _Params(ns, pkg, rename, _defaulted(units[t], ns))
+    tr = _Params(ns, pkg, rename)
     extras: List[dict] = []
     trees = {j: copy.deepcopy(units[j]["tree"]) for j in keep}
     done: Dict[int, str] = {}
@@ -1266,7 +1206,6 @@ def _use_case(units: List[dict], t: int, ns: dict, pkg: str) -> dict:
     for j in [t] + [k for k in keep if k != t]:   # the documented call names its inputs first
         tree = trees[j]
         tr.in_target = j == t or j in feeds
-        tr.setup_data = j != t and j not in feeds and _fills_object(tree)
         if j == t and units[t].get("printed"):
             import textwrap
             body = ast.unparse(ast.fix_missing_locations(tr.visit(tree)))
@@ -1328,8 +1267,7 @@ def _use_case(units: List[dict], t: int, ns: dict, pkg: str) -> dict:
             schema = {}
         dv = v if not isinstance(v, tuple) else list(v)
         params.append({"name": name, "schema": schema if p["required"] else {**schema, "default": dv},
-                       "convert": conv, "required": p["required"], "default": dv,
-                       **({"setting": True} if p.get("setting") else {})})
+                       "convert": conv, "required": p["required"], "default": dv})
     return {"kind": "workflow", "module": pkg, "program": "\n".join(lines), "params": params,
             **({"wrapper": _WRAPPER[0]} if _WRAPPER else {})}
 
@@ -1388,20 +1326,9 @@ def _run_check(check: str, ns: dict) -> Optional[str]:
     """A generated example's own check (asserts about `result`): None if it passes, else why not."""
     if not (check or "").strip():
         return "it has no check"
-    env = dict(ns)
-    import math as _math
-    import statistics as _statistics
-    env.setdefault("math", _math)
-    env.setdefault("statistics", _statistics)
-    if "np" not in env:
-        try:
-            import numpy
-            env["np"] = numpy
-        except ImportError:
-            pass
     try:
         with _Budget(EXAMPLE_SECONDS):
-            exec(compile(check, "<check>", "exec"), env)  # noqa: S102 - generated code, in the sandbox
+            exec(compile(check, "<check>", "exec"), dict(ns))  # noqa: S102 - generated code, in the sandbox
     except AssertionError as exc:
         return f"its check failed ({str(exc)[:120] or check.strip().splitlines()[0][:120]})"
     except BaseException as exc:  # noqa: BLE001
@@ -1459,75 +1386,6 @@ def _only_shows(tree) -> bool:
     return len(tree.body) == 1 and isinstance(tree.body[0], ast.Expr) and isinstance(tree.body[0].value, ast.Call)         and isinstance(tree.body[0].value.func, ast.Name) and tree.body[0].value.func.id in ("print", "display", "pprint")
 
 
-def _is_data_param(p: dict) -> bool:
-    """An input a caller sends to have work done on it, not a tuning setting or an optional extra."""
-    return not p.get("extra") and not p.get("setting")
-
-
-def _bumped(value: Any) -> Any:
-    """The same data with every number changed (None when it holds no numbers)."""
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value * 2 + 1
-    if isinstance(value, float):
-        return value * 1.5 + 1.0
-    if isinstance(value, (list, tuple)):
-        items = [_bumped(v) for v in value]
-        return None if all(i is None for i in items) else [v if i is None else i for v, i in zip(value, items)]
-    if isinstance(value, dict):
-        items = {k: _bumped(v) for k, v in value.items()}
-        return None if all(i is None for i in items.values()) else {k: value[k] if i is None else i
-                                                                     for k, i in items.items()}
-    return None
-
-
-def _data_variants(value: Any) -> List[Any]:
-    """Different data of the same shape, to see whether the operation's result depends on it."""
-    out: List[Any] = []
-    if isinstance(value, bool) or value is None:
-        return out
-    if isinstance(value, str):
-        return [value + " x"] if value.strip() else []
-    bumped = _bumped(value)
-    if bumped is not None:
-        out.append(bumped)
-    if isinstance(value, list) and len(value) >= 2:
-        out += [value[:-1], list(reversed(value))]
-    if isinstance(value, dict):
-        rev = {k: list(reversed(v)) if isinstance(v, list) else v for k, v in value.items()}
-        if rev != value:
-            out.append(rev)
-    return [v for v in out if v != value]
-
-
-def _insensitive(spec: dict, sample: dict, got: Any) -> Optional[str]:
-    """Why the operation isn't useful: run with different data, it returns the very same result. Only
-    when at least two variations ran (a variation the library rejects says nothing either way)."""
-    per_param = []
-    for p in spec["params"]:
-        if _is_data_param(p) and not p.get("file") and p.get("convert") != "file" and p["name"] in sample:
-            per_param.append([(p["name"], v) for v in _data_variants(sample[p["name"]])[:3]])
-    tries = [x for round_ in zip(*[q + [None] * (3 - len(q)) for q in per_param]) for x in round_ if x][:4]
-    ran = 0
-    for name, v in tries:
-        if _out_of_time():
-            return None
-        try:
-            with _Budget(EXAMPLE_SECONDS):
-                out = to_json(run_workflow(spec, {**sample, name: v}))
-        except BaseException:  # noqa: BLE001 - not valid data for this library
-            continue
-        ran += 1
-        if not _close(out, got):
-            return None
-    if ran >= 2:
-        names = sorted({n for n, _ in tries})
-        return (f"it returns the same result for different {', '.join(names)[:80]}, so its inputs don't "
-                f"change anything")
-    return None
-
-
 def _replay_fresh(spec: dict, sample: dict) -> Any:
     """Replay a use case in a new interpreter, as a real call would run it: the README's later examples
     (add_filter(...), caches, global settings) can't affect it. _MISSING if it fails."""
@@ -1574,17 +1432,13 @@ def _returns_itself(u: dict, ns: dict) -> bool:
 
 
 def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = None,
-                check: bool = True, start: int = 0, end: Optional[int] = None,
-                objects: Optional[bool] = None) -> Tuple[Optional[dict], List[str]]:
-    """The first documented use case (README order, from `start` up to `end`) that replays through the
-    production path with the documented result. Returns (result, what failed). objects=False: only
-    results that are JSON as they are; objects=True: only library objects (returned as their fields)."""
+                check: bool = True, start: int = 0) -> Tuple[Optional[dict], List[str]]:
+    """The first documented use case (README order, from `start`) that replays through the production
+    path with the documented result. Returns (result, what failed)."""
     tried = []
     for t, u in enumerate(units):
         if t < start:
             continue
-        if end is not None and t >= end:
-            break
         if not (u["ok"] and u["related"] and u["value"] is not None) or UTILITY.match(u.get("label") or ""):
             continue
         made = _value_node(u["tree"])[1]
@@ -1602,8 +1456,6 @@ def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = Non
         try:
             want = to_json(u["value"])
         except OutputError:
-            continue
-        if objects is not None and objects == _plain_json(u["value"]):
             continue
         cut = len(json.dumps(want)) > 200_000
         if cut and not _data_inputs(units, t, ns):
@@ -1649,11 +1501,6 @@ def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = Non
             tried.append(f"{u.get('label')}(): the documented example takes no inputs, so it would always "
                          f"return the same thing")
             continue
-        if not any(_is_data_param(p) for p in spec["params"]):
-            tried.append(f"{u.get('label')}(): its only inputs are settings ("
-                         + ", ".join(p["name"] for p in spec["params"] if not p.get("extra"))[:80]
-                         + "), not data to work on")
-            continue
         _progress(f"replaying documented example {t + 1} ({u.get('label')}) to check its result")
         sample = {p["name"]: p["default"] for p in spec["params"]
                   if not p.get("extra") and (p["required"] or not p.get("file"))}
@@ -1668,24 +1515,13 @@ def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = Non
             if got is _MISSING:
                 tried.append(f"{u['label']}(): replaying the example raised {type(exc).__name__}: {str(exc)[:120]}")
                 continue
-            fresh = got
-        else:
-            # A real call runs in a new process: an example that only gives its result after other README
-            # steps changed the library's global settings (setup(mu=...), a global backend) isn't repeatable.
-            fresh = _replay_fresh(spec, sample)
-        if fresh is not _MISSING:
-            if not _close(fresh, want):
-                tried.append(f"{u['label']}(): in a fresh process the example returns {json.dumps(fresh)[:80]}, "
-                             f"not the documented {json.dumps(want)[:80]} (it depends on state set by other steps)")
-                continue
-            got = fresh
+        if not _close(got, want):
+            fresh = _replay_fresh(spec, sample)   # a fresh process, like a real call (no state from later examples)
+            if fresh is not _MISSING and _close(fresh, want):
+                got = fresh
         if not _close(got, want):
             tried.append(f"{u['label']}(): replaying the example returned {json.dumps(got)[:80]}, not "
                          f"{json.dumps(want)[:80]} (not repeatable)")
-            continue
-        same = _insensitive(spec, sample, got)
-        if same:
-            tried.append(f"{u['label']}(): {same}")
             continue
         schema = {"type": "object", "properties": {p["name"]: p["schema"] for p in spec["params"]},
                   "required": [p["name"] for p in spec["params"] if p["required"]]}
@@ -2404,8 +2240,6 @@ def discover(payload: dict) -> dict:
         groups = ([] if payload.get("skip_docs") else groups) + [(gen, "synthesized_example")]
     units: List[dict] = []
     found, tried_docs, path = None, [], None
-    spans: List[Tuple[int, str, int]] = []   # (first unit, path, block) of each block that ran (and passed its check)
-    outcomes: Dict[int, str] = {}   # generated example (block id) -> what happened to it
     try:
         for group, path in groups:
             blocks: Dict[int, list] = {}
@@ -2417,34 +2251,17 @@ def discover(payload: dict) -> dict:
                     break
                 first = len(units)
                 units += _run_units(b, ns, rec, pkg, start=first)
-                bid = b[0][2]
-                if bid in checks:   # a generated example: it must do what it claims
-                    broken = next((u for u in units[first:] if u.get("error")), None)
-                    why = (f"`{ast.unparse(broken['tree']).splitlines()[0][:120] if broken.get('tree') else '?'}` "
-                           f"raised {broken['error'][:300]}") if broken else _run_check(checks[bid], ns)
+                if b[0][2] in checks:   # a generated example: it must do what it claims
+                    broken = next((u["error"] for u in units[first:] if u.get("error")), None)
+                    why = f"it raised {broken}" if broken else _run_check(checks[b[0][2]], ns)
                     if why:
-                        tried_docs.append(f"generated example {bid - 2999}: {why}")
-                        outcomes[bid] = why
+                        tried_docs.append(f"generated example {b[0][2] - 2999}: {why}")
                         continue
-                spans.append((first, path, bid))
-                # Results that are data first; a library object (returned as its public fields) only when
-                # no example returns data: add_depot()'s Depot is setup next to penalised_cost()'s number.
-                found, tried = _documented(units, ns, pkg, only=only, start=first, objects=False)
+                found, tried = _documented(units, ns, pkg, only=only, start=first)
                 tried_docs += tried
-                if bid in checks:
-                    outcomes[bid] = "became the operation" if found is not None else (
-                        "; ".join(tried) or "it ran and passed its check, but no step returned a result to publish")
                 if found is not None:
                     break
             if found is not None:
-                break
-        for k, (first, path, bid) in enumerate(spans if found is None else []):
-            end = spans[k + 1][0] if k + 1 < len(spans) else None
-            found, tried = _documented(units, ns, pkg, only=only, start=first, end=end, objects=True)
-            tried_docs += tried
-            if found is not None:
-                if bid in checks:
-                    outcomes[bid] = "became the operation"
                 break
     finally:
         _restore(undo)
@@ -2469,11 +2286,8 @@ def discover(payload: dict) -> dict:
                 first = ast.unparse(u["tree"]).splitlines()[0][:100]
                 tried_docs.append(f"documented example {u['i'] + 1} `{first}` raised {u['error'][:200]}")
     context = _context(scored)
-    generated = [{"example": bid - 2999, "outcome": why[:800]} for bid, why in sorted(outcomes.items())]
     if found is not None:
         found["candidates"], found["context"] = ranked, context
-        if generated:
-            found["generated"] = generated
         return found
     if not entry:
         pool = [c for c in scored if c["params"] is not None and not c["excluded"]] or \
@@ -2493,7 +2307,6 @@ def discover(payload: dict) -> dict:
                   if tried_docs else
                   " (no runnable example that calls the package was found in the README or docstrings)"))
         return {"ok": False, "code": "choose_operation", "candidates": names, "operations": operations,
-                "generated": generated,
                 "tried": tried_docs[:10], "ranking": ranked, "context": context,
                 "reason": (why + ", so Cognex can't tell which operation is intended. Choose one with entry_point: "
                            + ", ".join(names[:10]) + ".")[:1500]}

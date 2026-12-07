@@ -59,20 +59,6 @@ is Ready, private to that customer.
   with reasons; plot/print/test/setup helpers are never offered. Class methods whose constructor needs
   arguments work (constructor arguments are overridable inputs); package-class parameters are built from
   JSON (`obj:` converter); library objects in results become their public fields.
-- Generated examples get two rounds (the second sees what failed), then up to two wrappers. Every one is
-  in the import report with its code and exact outcome (`failure.details.generated`, or
-  `generated_attempts` when Ready). Checks can use `math`, `statistics` and `np` without importing them.
-- A README example counts only if a fresh process (as a real call runs) gives its documented result, and
-  examples returning data win over ones returning a library object (shown as its fields).
-- **Useful operations only:** a value passed to a parameter with a default (alpha=0.85) is an optional
-  setting; data loaded by a setup call (`G.add_edges_from([...])`) is an optional data input. An operation
-  needs at least one data input, and run with changed data it must not return the very same result
-  (`_insensitive`, at least two variations that ran). A repo stating an unsupported requirement gets
-  no generated code unless the import has a goal.
-- **Pinned operations:** a repo that was Ready keeps its operation on re-import (`jobs._discover_pinned`,
-  the first Ready import with no entry point and the same goal, made under `READY_RULES` or before
-  generated examples). A different pick is shown as `suggested_operation`; if the pinned one no longer
-  returns its saved result, the new one is used and `operation_changed` says why.
 - Unsupported requirements are reported, not guessed around: when an import fails and the repo
   states a GPU requirement, folder-in/folder-out commands, or API keys (`repodocs.requirements`),
   the failure is `unsupported_requirement` quoting the repo's own words.
@@ -85,9 +71,6 @@ is Ready, private to that customer.
   declared name) uses that wheel instead. If the build fails: the released wheel, else the source
   tree. A dependency with no wheel: its sdist is built in the sandbox, else an old pin from the repo
   is relaxed to the newest version that has a wheel. `package_source` says which was used.
-- No packaging at the repository's root (C++/Java/Python repos such as spotify/voyager): the repo's own
-  PyPI release first (`runtimes.own_pypi_project`: only a project whose PyPI links point at this exact
-  GitHub repo), else its package folder (`plan.PYTHON_SUBDIRS`: python/, py/, bindings/python/...).
 - Explicit choices can name functions (top level or submodules) or class methods (`Class.method`;
   the instance is built with the README's constructor arguments). Modules the code (or a service)
   imports but the repo never declared are installed and recorded in the pins.
@@ -102,10 +85,6 @@ is Ready, private to that customer.
   `"async": true`) return `status: "queued"` + `job_id`; results come from `GET /v1/jobs/{id}`
   (`app/async_jobs.py`).
 - The endpoints live in `app/imports_api.py`.
-- **Memory cap:** every sandbox run is watched from outside (`sandbox._wait`): when its processes hold more
-  resident memory than the run's limit, it is stopped with "used N MB, more than the M MB it is allowed".
-  Discovery over the standard profile's limit is retried once on the large profile. Imports run one at
-  a time (one `ImportWorker` per server process); `MPLBACKEND=Agg` is set for every run.
 - **Untrusted code runs only in the sandbox:** a random unprivileged uid, an empty environment,
   seccomp blocking network sockets, and resource limits. Strict mode needs Linux and root, which
   Railway provides. Check it with `GET /v1/admin/imports/sandbox-selftest` (operator key).

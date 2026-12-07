@@ -1140,8 +1140,7 @@ def test_a_documented_fit_then_predict_chain_is_one_operation_on_the_callers_dat
     key = key_for(c, credits=1)
     imp = ready(c, "changepts")             # signal = pw_constant(...) (random); Pelt().fit(signal).predict(pen=3)
     assert imp["status"] == "ready" and imp["operation"] == "changepts.predict", imp.get("failure")
-    assert set(imp["input_schema"]["required"]) == {"signal"}            # pen has a default: a setting
-    assert imp["input_schema"]["properties"]["pen"]["default"] == 3
+    assert set(imp["input_schema"]["required"]) == {"signal", "pen"}
     signal = [[0.0]] * 50 + [[8.0]] * 50                     # one known change point at index 50
     assert call(key, imp["operation"], {"signal": signal, "pen": 3})["output"] == {"result": [50, 100]}
 
@@ -1264,7 +1263,8 @@ RATING_WRAPPER = '''
 from kalmanish import Rating, rate_1vs1
 
 
-def rate_match(winner_mu: float, winner_sigma: float, loser_mu: float, loser_sigma: float) -> dict:
+def rate_match(winner_mu: float = 25.0, winner_sigma: float = 8.333, loser_mu: float = 25.0,
+               loser_sigma: float = 8.333) -> dict:
     """New ratings after a 1v1 match.
 
     >>> result = rate_match(25.0, 8.333, 25.0, 8.333)
@@ -1292,7 +1292,6 @@ def fake_llm(monkeypatch):
         return answers["wrapper"]
     monkeypatch.setattr(synth, "examples", examples)
     monkeypatch.setattr(synth, "wrapper", wrapper)
-    monkeypatch.setattr(jobs, "_pinned", lambda row: None)   # each test starts from discovery, not an earlier import
     return answers, calls
 
 
@@ -1335,208 +1334,8 @@ def test_wrapper_whose_examples_fail_is_never_saved(fake_llm):
     assert "wrapper" in imp["failure"]["reason"], imp["failure"]["reason"]
 
 
-def test_no_llm_key_means_imports_behave_as_before(monkeypatch):
-    monkeypatch.setattr(jobs, "_pinned", lambda row: None)
+def test_no_llm_key_means_imports_behave_as_before():
     from app.imports import synth
     assert not synth.enabled() or True   # the test environment has no key; covered by the ranking test
     imp = ready(new_customer(), "kalmanish")
     assert imp["status"] == "failed" and imp["failure"]["code"] == "choose_operation"
-
-
-def test_example_that_depends_on_global_setup_is_not_ready():
-    """A README step changes a global setting the documented call relies on but its replay doesn't
-    include: a real call (a fresh process) would return something else, so it isn't the operation."""
-    imp = ready(new_customer(), "globalish")
-    assert imp["status"] != "ready", imp
-    assert "fresh process" in json.dumps(imp.get("failure")), imp.get("failure")
-
-
-def test_example_returning_data_wins_over_an_earlier_library_object():
-    """An earlier README step returns a library object (add_depot -> Depot); a later one returns a
-    number: the number is the operation (library objects only when no example returns data)."""
-    imp = ready(new_customer(), "depotish")
-    assert imp["status"] == "ready", imp.get("failure")
-    assert imp["function"].startswith("penalised_cost("), imp
-
-
-def _discovery_picks(monkeypatch, entry):
-    """Make discovery prefer another operation, as a later version of the importer might."""
-    from app.imports import runtimes as rt
-    real = rt.discover
-    monkeypatch.setattr(rt, "discover", lambda plan, build, e, goal=None: real(plan, build, e or entry, goal=goal))
-
-
-def test_ready_repo_keeps_its_operation_on_reimport(monkeypatch):
-    first = ready(new_customer(), "depotish")
-    assert first["status"] == "ready" and first["function"].startswith("penalised_cost("), first
-    _discovery_picks(monkeypatch, "Model.add_depot")
-    again = ready(new_customer(), "depotish")
-    assert again["status"] == "ready", again.get("failure")
-    assert again["function"].startswith("penalised_cost("), again
-    assert again["suggested_operation"]["function"].startswith("add_depot("), again
-    assert again.get("pinned_from"), again
-
-
-def test_pinned_operation_that_stopped_working_is_replaced_visibly(monkeypatch):
-    from app import db
-    first = ready(new_customer(), "depotish")
-    with db.pool().connection() as conn:   # every pin of this repo now "returned" something else
-        conn.execute("UPDATE github_imports SET example_response = jsonb_set(example_response, "
-                     "'{results,0,output}', '{\"result\": -1}') WHERE repo_full_name = "
-                     "(SELECT repo_full_name FROM github_imports WHERE id = %s) AND status = 'ready'",
-                     (first["id"],))
-    _discovery_picks(monkeypatch, "Model.add_depot")
-    again = ready(new_customer(), "depotish")
-    assert again["status"] == "ready", again.get("failure")
-    assert again["function"].startswith("add_depot("), again
-    assert "no longer works" in again["operation_changed"]["why"] and again["operation_changed"]["was"].startswith(
-        "penalised_cost("), again
-
-
-PAGERANK_EXAMPLE = {"operation": "pagerank on an edge list", "code": (
-    "import graphish\n"
-    "G = graphish.DiGraph()\n"
-    "G.add_edges_from([(1, 2), (2, 3), (3, 1), (4, 1)])\n"
-    "result = graphish.pagerank(G, alpha=0.85)\n"),
-    "check": "assert abs(sum(result.values()) - 1.0) < 1e-6 and result[1] > result[4]"}
-
-
-def test_data_built_in_a_setup_step_is_an_input_and_tuning_values_are_optional(fake_llm):
-    answers, _ = fake_llm
-    answers["examples"] = [PAGERANK_EXAMPLE]
-    c = new_customer()
-    imp = ready(c, "graphish", goal="pagerank on an edge list")
-    assert imp["status"] == "ready", imp.get("failure")
-    props, required = imp["input_schema"]["properties"], imp["input_schema"].get("required", [])
-    edges = next(n for n, s in props.items() if s.get("type") == "array")
-    assert "alpha" in props and "alpha" not in required, imp["input_schema"]
-    star = [[1, 0], [2, 0], [3, 0], [0, 1]]   # node 0 is the hub
-    out = call(key_for(c), imp["operation"], {edges: star})
-    assert out["status"] == "ok", out
-    ranks = out["output"]["result"]
-    assert abs(sum(ranks.values()) - 1.0) < 1e-6 and max(ranks, key=ranks.get) == "0", ranks
-
-
-def test_operation_whose_only_inputs_are_settings_is_not_ready(fake_llm):
-    answers, _ = fake_llm
-    answers["examples"] = [{**PAGERANK_EXAMPLE, "code": (
-        "import graphish\n"
-        "G = graphish.DiGraph()\n"
-        "for a, b in [(1, 2), (2, 3), (3, 1), (4, 1)]:\n"
-        "    G.add_edge(a, b)\n"
-        "result = graphish.pagerank(G, alpha=0.85)\n")}]
-    answers["wrapper"] = None
-    imp = ready(new_customer(), "graphish", goal="pagerank on an edge list")
-    assert imp["status"] == "failed", imp
-    assert "only inputs are settings" in json.dumps(imp["failure"]), imp["failure"]
-
-
-def test_operation_that_ignores_its_input_is_not_ready(fake_llm):
-    answers, _ = fake_llm
-    answers["examples"] = [{"operation": "describe", "code": "import graphish\nresult = graphish.describe([1.0, 2.0, 3.0])\n",
-                            "check": "assert result == 'a list'"}]
-    answers["wrapper"] = None
-    imp = ready(new_customer(), "graphish", goal="describe values")
-    assert imp["status"] == "failed", imp
-    assert "same result for different" in json.dumps(imp["failure"]), imp["failure"]
-
-
-def test_repo_stating_an_unsupported_requirement_gets_no_generated_code(fake_llm):
-    """The README says it only works on folders: report that, don't wrap some internal helper instead."""
-    answers, calls = fake_llm
-    answers["wrapper"] = RATING_WRAPPER
-    imp = ready(new_customer(), "foldercli")
-    assert imp["status"] == "failed" and imp["failure"]["code"] == "unsupported_requirement", imp
-    assert not calls["examples"] and not calls["wrapper"], calls
-
-
-def test_a_run_over_its_memory_limit_is_stopped_with_a_clear_reason(monkeypatch):
-    """Resident memory over the run's limit: stopped (not left to starve the server), and the import
-    says how much it used and what it was allowed, after one try on the large profile."""
-    from app.imports import sandbox
-    monkeypatch.setattr(sandbox, "_session_rss_mb", lambda sid: 99_999)
-    monkeypatch.setattr(jobs, "_pinned", lambda row: None)
-    imp = ready(new_customer(), "greeter")
-    f = imp["failure"]
-    assert imp["status"] == "failed" and f["code"] == "insufficient_resources", imp
-    assert "99999 MB of memory, more than the" in f["reason"], f
-    with db.pool().connection() as conn:
-        plan = conn.execute("SELECT plan FROM github_imports WHERE id = %s", (imp["id"],)).fetchone()[0]
-    assert plan["profile"] == "large", plan
-
-
-def test_a_python_package_in_a_python_subfolder_is_found():
-    """A repository with several languages keeps its Python package in python/ (spotify/voyager)."""
-    imp = ready(new_customer(), "subpkg")
-    assert imp["status"] == "ready", imp.get("failure")
-    assert imp["function"].startswith("add("), imp
-
-
-def test_the_repos_own_pypi_project_is_recognised_only_by_its_links(monkeypatch):
-    import io
-    import urllib.request
-    pages = {"voyager": {"info": {"name": "voyager", "project_urls": {"Homepage": "https://github.com/spotify/voyager"}}},
-             "lookalike": {"info": {"name": "lookalike", "home_page": "https://github.com/someone-else/voyager"}}}
-
-    def fake(req, timeout=None):
-        name = req.full_url.split("/pypi/")[1].split("/")[0]
-        if name not in pages:
-            raise OSError("404")
-        return io.BytesIO(json.dumps(pages[name]).encode())
-    monkeypatch.setattr(urllib.request, "urlopen", fake)
-    assert runtimes.own_pypi_project("spotify/voyager", ["voyager"]) == "voyager"
-    assert runtimes.own_pypi_project("spotify/voyager", ["lookalike", "missing"]) is None
-    assert runtimes.own_pypi_project("Spotify/Voyager", ["nope", "voyager"]) == "voyager"
-
-
-def test_the_repos_own_release_is_used_before_building_its_subfolder(monkeypatch, tmp_path):
-    """No packaging at the root: the project's own PyPI release first (here: a wheel of the fixture)."""
-    import subprocess
-    import sys
-    src = shutil.copytree(Path(__file__).resolve().parent / "fixtures" / "import_repos" / "subpkg" / "python",
-                          tmp_path / "src")   # pip writes build files next to the sources
-    subprocess.run([sys.executable, "-m", "pip", "wheel", "--no-deps", "-q", "-w", str(tmp_path), str(src)], check=True)
-    wheel = next(tmp_path.glob("subpkg-*.whl"))
-    asked = []
-    monkeypatch.setattr(runtimes, "own_pypi_project", lambda full, names: asked.append((full, names)) or "subpkg")
-
-    def published(name, version, dest, timeout=600):
-        dest.mkdir(parents=True, exist_ok=True)
-        return Path(shutil.copy(wheel, dest / wheel.name))
-    monkeypatch.setattr(runtimes.installer, "published_wheel", published)
-    monkeypatch.setattr(jobs, "_pinned", lambda row: None)
-    monkeypatch.setenv("COGNEX_BUILDS_DIR", str(tmp_path / "builds"))   # not the earlier test's cached build
-    imp = ready(new_customer(), "subpkg", entry_point="add")
-    assert imp["status"] == "ready", imp.get("failure")
-    assert imp["package_source"] == "released wheel (PyPI)", imp
-    assert asked and asked[0][0] == "cognex-fixtures/subpkg", asked
-
-
-def test_every_generated_example_and_wrapper_is_in_the_report_with_its_code_and_error(fake_llm):
-    """FilterPy-style failure: each generated example and wrapper is listed with its code and the
-    exact error, so the import says why generation failed."""
-    answers, calls = fake_llm
-    answers["examples"] = [
-        {"operation": "smooth", "code": "import kalmanish\nresult = kalmanish.KalmanFilter(dim_x=2, dim_z=1).nope([1.0, 2.0])\n",
-         "check": "assert result"},
-        {"operation": "smooth2", "code": KALMAN_EXAMPLE["code"], "check": "assert np.mean(result) > 1e9"}]
-    answers["wrapper"] = RATING_WRAPPER.replace('result["winner"]["mu"] > 25.0', 'result["winner"]["mu"] < 0')
-    imp = ready(new_customer(), "kalmanish")
-    assert imp["status"] == "failed", imp
-    gen = imp["failure"]["details"]["generated"]
-    examples = [g for g in gen if g["kind"] == "example"]
-    wrappers = [g for g in gen if g["kind"] == "wrapper"]
-    assert len(examples) == 4 and {g["round"] for g in examples} == {1, 2}, gen   # asked twice
-    assert "nope" in examples[0]["code"] and "AttributeError" in examples[0]["outcome"], examples[0]
-    assert "check failed" in examples[1]["outcome"], examples[1]           # np is there without importing it
-    assert len(wrappers) == 2 and "def rate_match" in wrappers[0]["code"], wrappers
-    assert "AssertionError" in wrappers[0]["outcome"], wrappers[0]
-    assert len(calls["examples"]) == 2 and calls["wrapper"][0]["tried"], calls
-
-
-def test_a_ready_generated_operation_shows_what_was_generated(fake_llm):
-    answers, _ = fake_llm
-    answers["examples"] = [KALMAN_EXAMPLE]
-    imp = ready(new_customer(), "kalmanish")
-    assert imp["status"] == "ready", imp.get("failure")
-    assert imp["generated_attempts"][0]["outcome"] == "became the operation", imp["generated_attempts"]
