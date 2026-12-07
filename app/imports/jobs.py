@@ -549,22 +549,24 @@ VERIFY: Callable[[str, str, str, dict], Tuple[int, dict]] = _http_verify  # test
 
 # -- pinned operations: a repo that was Ready keeps its operation on re-import ------------------------
 # Imports made under the current Ready rules carry this stamp. Imports from before generated examples
-# (no "path") are pinned too; the ones made in between, under rules later found too weak (e.g. an operation
-# whose only input was a tuning setting), never are.
-READY_RULES = 2
+# (no "path") are pinned too; the ones made in between, under rules later found too weak (an operation
+# whose only input was a tuning setting; pins taken from the oldest imports), never are.
+READY_RULES = 3
 PORTABLE_SPEC = ("kind", "module", "function", "program", "params", "init", "wrapper", "path", "package_source")
 
 
 def _pinned(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """This repo's first Ready import whose operation discovery chose (no entry point, same goal)."""
+    """This repo's latest Ready import whose operation is a documented (or generated, tested) use case
+    that discovery chose: no entry point, same goal. Never an old import from before use cases were
+    required (those exposed whatever function came first)."""
     if row.get("entry_point"):
         return None
     with db.pool().connection() as conn:
         r = conn.execute(
             "SELECT id, spec, manifest, example_response FROM github_imports WHERE repo_full_name = %s "
             "AND status = 'ready' AND entry_point IS NULL AND COALESCE(goal, '') = %s AND id <> %s "
-            "AND spec->>'kind' IN ('workflow', 'function') "
-            "AND ((spec->>'ready_rules')::int >= %s OR spec->>'path' IS NULL) ORDER BY ready_at ASC NULLS LAST LIMIT 1",
+            "AND spec->>'kind' = 'workflow' "
+            "AND ((spec->>'ready_rules')::int >= %s OR spec->>'path' IS NULL) ORDER BY ready_at DESC NULLS LAST LIMIT 1",
             (row["repo_full_name"], row.get("goal") or "", row["id"], READY_RULES)).fetchone()
     if r is None or not r[1] or not r[2]:
         return None
