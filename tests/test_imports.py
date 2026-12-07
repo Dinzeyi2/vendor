@@ -1054,8 +1054,7 @@ def test_a_stated_gpu_requirement_is_reported_as_unsupported():
     f = imp["failure"]
     assert f["code"] == "unsupported_requirement", f
     assert "NVIDIA GPU with at least 16GB of memory is necessary" in f["reason"]
-    assert f["details"]["requirements"][0]["requirement"] == "gpu"
-    assert f["details"]["discovery"]["code"] == "import_failed"
+    assert f["details"]["precheck"]["requirement"] == "gpu"          # found by the pre-check, before any build
 
 
 def test_a_tool_that_only_works_on_folders_is_reported_as_unsupported():
@@ -1581,3 +1580,72 @@ def test_a_compiled_style_package_with_no_python_functions_still_uses_its_readme
     imp = ready(new_customer(), "compiledish")
     assert imp["status"] == "ready", imp.get("failure")
     assert imp["function"].startswith("index("), imp
+
+
+def _precheck_tree(tmp_path, files):
+    for name, text in files.items():
+        p = tmp_path / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+    from app.imports import plan as plans
+    try:
+        plan = plans.detect(tmp_path, "repo")
+    except github.ImportFailure:
+        plan = {"runtime": "unknown", "root": ""}
+    return plan
+
+
+@pytest.mark.parametrize("files,requirement", [
+    ({"setup.py": "from setuptools import setup\nsetup(name='x')\n", "x/__init__.py": "",
+      "requirements.txt": "torch==2.1.0+cu121\nnumpy\n"}, "gpu"),
+    ({"setup.py": "from setuptools import setup\nsetup(name='x')\n", "x/__init__.py": "",
+      "requirements.txt": "--extra-index-url https://download.pytorch.org/whl/cu118\ntorch\n"}, "gpu"),
+    ({"pyproject.toml": "[project]\nname='x'\ndependencies=['cupy-cuda12x']\n", "x/__init__.py": ""}, "gpu"),
+    ({"README.md": "# x\n\n- **Hardware**: An NVIDIA GPU with at least 16GB of memory is necessary.\n",
+      "setup.py": "from setuptools import setup\nsetup(name='x')\n", "x/__init__.py": ""}, "gpu"),
+    ({"environment.yml": "name: x\ndependencies:\n  - python=3.11\n", "run.py": "print(1)\n"}, "conda"),
+    ({"Dockerfile": "FROM python:3.12\n", "README.md": "# x\n"}, "docker"),
+])
+def test_precheck_rejects_what_workers_cant_run(tmp_path, files, requirement):
+    import time
+    from app.imports import precheck
+    plan = _precheck_tree(tmp_path, files)
+    t = time.monotonic()
+    got = precheck.check(tmp_path, plan, (tmp_path / "README.md").read_text() if (tmp_path / "README.md").exists() else "")
+    assert time.monotonic() - t < 5
+    assert got and got["requirement"] == requirement, (plan, got)
+    assert "\n" not in got["reason"]
+
+
+def test_precheck_passes_cpu_torch_and_plain_packages(tmp_path):
+    from app.imports import precheck
+    plan = _precheck_tree(tmp_path, {
+        "setup.py": "from setuptools import setup\nsetup(name='x')\n", "x/__init__.py": "",
+        "requirements.txt": "torch\nnvidia-cublas-cu12==12.8.4.1 ; sys_platform == 'linux'\n",
+        "README.md": "# x\n\nPrediction works on CPU, CUDA and MPS. A GPU is optional but faster.\n"})
+    assert precheck.check(tmp_path, plan, (tmp_path / "README.md").read_text()) is None
+
+
+def test_precheck_rejects_only_when_every_model_is_too_large(tmp_path, monkeypatch):
+    from app.imports import precheck
+    code = ("URL_S = 'https://huggingface.co/a/b/resolve/main/model_vits.pth'\n"
+            "URL_L = 'https://huggingface.co/a/b/resolve/main/model_vitl.pth'\n")
+    plan = _precheck_tree(tmp_path, {"setup.py": "from setuptools import setup\nsetup(name='x')\n",
+                                     "x/__init__.py": code})
+    sizes = {"model_vits.pth": 99 * 1024 * 1024, "model_vitl.pth": 1300 * 1024 * 1024}
+    monkeypatch.setattr(precheck, "_url_size", lambda url, timeout: sizes[url.rsplit("/", 1)[1]])
+    assert precheck.check(tmp_path, plan, "") is None                      # the small variant fits
+    sizes["model_vits.pth"] = 400 * 1024 * 1024
+    got = precheck.check(tmp_path, plan, "")
+    assert got["requirement"] == "model" and "400 MB" in got["reason"] and "model_vits.pth" in got["reason"], got
+    monkeypatch.setattr(precheck, "_url_size", lambda url, timeout: None)   # unknown size: never a rejection
+    assert precheck.check(tmp_path, plan, "") is None
+
+
+def test_a_rejected_repo_never_reaches_build_or_discovery(monkeypatch):
+    built = []
+    monkeypatch.setattr(runtimes, "build", lambda *a, **k: built.append(1) or (_ for _ in ()).throw(AssertionError))
+    imp = ready(new_customer(), "gpuonly")
+    f = imp["failure"]
+    assert f["code"] == "unsupported_requirement" and f["details"]["precheck"]["requirement"] == "gpu", f
+    assert f["details"]["precheck"]["seconds"] < 5 and not built, f

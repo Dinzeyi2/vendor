@@ -80,6 +80,10 @@ is Ready, private to that customer.
   the first Ready import with no entry point and the same goal, made under `READY_RULES` or before
   generated examples). A different pick is shown as `suggested_operation`; if the pinned one no longer
   returns its saved result, the new one is used and `operation_changed` says why.
+- **Pre-check** (`precheck.py`, right after detection, before any build; a few seconds): a repo that needs
+  a GPU (README says so, or CUDA builds such as torch+cu121, cupy-cuda, flash-attn), only conda/pixi or
+  only Docker, a model download whose smallest variant is over 100 MB, or has no pip-installable package
+  fails at once with a one-line reason (`details.precheck`). Unknown sizes never reject.
 - Unsupported requirements are reported, not guessed around: when an import fails and the repo
   states a GPU requirement, folder-in/folder-out commands, or API keys (`repodocs.requirements`),
   the failure is `unsupported_requirement` quoting the repo's own words.

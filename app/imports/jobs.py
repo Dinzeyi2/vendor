@@ -29,7 +29,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import jsonschema
 
 from app import accounts, catalog, db, manifests
-from app.imports import configs, github, installer, licensing, packaging, plan as plans, profiles, runtimes, sandbox
+from app.imports import (configs, github, installer, licensing, packaging, plan as plans, precheck, profiles,
+                         runtimes, sandbox)
 from app.imports.github import ImportFailure
 
 log = logging.getLogger("uvicorn.error")
@@ -657,6 +658,16 @@ def process(row: Dict[str, Any]) -> None:
         if plan["runtime"] == "python" and not plan.get("version"):
             plan["version_hint"] = github.version_hint(ref, row["commit_sha"])
         _update(import_id, runtime=plan["runtime"], plan=plan)
+        started = time.monotonic()   # the pre-check: can it run here at all? (seconds, before any build)
+        blocked = precheck.check(src, plan, runtimes._readme(src / plan["root"] if plan.get("root") else src)
+                                 or runtimes._readme(src))
+        if blocked:
+            note = {**blocked, "seconds": round(time.monotonic() - started, 2)}
+            if plan["runtime"] not in plans.AVAILABLE:   # keeps what a repo configuration could fill in
+                details = dict(plans.unavailable(plan).details)
+                raise ImportFailure("runtime_not_available", f"This repository {blocked['reason']}.",
+                                    **details, precheck=note)
+            raise ImportFailure("unsupported_requirement", f"This repository {blocked['reason']}.", precheck=note)
         if plan["runtime"] not in plans.AVAILABLE:
             raise plans.unavailable(plan)
         files_count = sum(len(f) for _, _, f in os.walk(src))
