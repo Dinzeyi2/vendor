@@ -8,6 +8,7 @@ import hashlib
 import json
 import shutil
 import uuid
+from typing import Optional  # noqa: F401 - resolves the string hints of _Node/_Peer
 from pathlib import Path
 
 import pytest
@@ -1657,6 +1658,9 @@ def test_a_goal_is_met_only_by_its_content_words():
     assert not _meets_goal({"function": "create_from_dictionary"}, goal)    # "from" isn't the goal
     assert _meets_goal({"function": "stable_marriage"}, goal)
     assert _meets_goal({"function": "pagerank"}, "PageRank on an edge list")
+    vrp = "solve a small vehicle routing problem from depots and clients; return the routes and the total cost"
+    assert not _meets_goal({"function": "penalised_cost"}, vrp)          # shares only a later word: a helper
+    assert _meets_goal({"function": "solve"}, vrp)
 
 
 def test_readme_setup_lists_stay_constants_only_generated_examples_expose_them(fake_llm):
@@ -1786,3 +1790,88 @@ def test_a_collection_repo_item_is_the_callers_newest_ready_import_of_that_repo(
     other = key_for(new_customer(), credits=0)
     ops = client.get("/v1/operations", headers={"X-API-Key": other}, params={"collection": "geo-test"}).json()["operations"]
     assert [o["operation"] for o in ops] == ["text.similarity"]
+
+
+def test_a_long_running_import_keeps_its_claim_so_it_never_runs_twice(monkeypatch):
+    """A discovery longer than STALE_AFTER_S (or-tools on the large profile) must not be claimed again
+    while its worker is still on it: the worker's heartbeat renews the claim."""
+    import threading
+    import time as _time
+    customer = new_customer()
+    assert submit(customer, "geodist").status_code in (200, 202)
+    me = uuid.uuid4()
+    row = jobs.claim(me)
+    assert row is not None
+    with db.pool().connection() as conn:   # pretend the claim is 31 minutes old
+        conn.execute("UPDATE github_imports SET claimed_at = now() - interval '31 minutes' WHERE id = %s", (row["id"],))
+    monkeypatch.setattr(jobs, "HEARTBEAT_S", 0.05)
+    done = threading.Event()
+    beat = threading.Thread(target=jobs._heartbeat, args=(row["id"], me, done), daemon=True)
+    beat.start()
+    _time.sleep(0.3)
+    assert jobs.claim(uuid.uuid4()) is None          # still ours: nobody else takes it
+    done.set()
+    beat.join(2)
+    with db.pool().connection() as conn:
+        conn.execute("UPDATE github_imports SET status = 'failed', stage = 'failed' WHERE id = %s", (row["id"],))
+
+
+def test_a_ready_import_resubmitted_with_a_different_goal_runs_again(monkeypatch):
+    monkeypatch.setattr(jobs, "_pinned", lambda row: None)
+    customer = new_customer()
+    first = ready(customer, "geodist")
+    assert first["status"] == "ready"
+    same = submit(customer, "geodist")
+    assert same.status_code == 200 and same.json()["id"] == first["id"]   # nothing new asked: the same import
+    again = submit(customer, "geodist", goal="distance between two points")
+    assert again.status_code == 202 and again.json()["status"] == "queued", again.json()
+    run_worker()
+    assert status_of(customer, first["id"])["status"] == "ready"
+
+
+class _Peer:
+    def __init__(self, node: "_Node", label: str = "x"):
+        self.node, self.label = node, label
+
+
+class _Node:
+    def __init__(self, value: int, parent: "Optional[_Node]" = None, peer: "Optional[_Peer]" = None):
+        self.value, self.parent, self.peer = value, parent, peer
+
+
+def test_classes_that_refer_to_each_other_get_a_finite_schema():
+    """vacanza/holidays crashed with RecursionError: a constructor hint naming a class whose constructor
+    names the first one again was described forever."""
+    from app.imports import runner
+    schema, conv = runner.schema_for_type(_Node)
+    assert conv and conv.startswith("obj:"), conv
+    text = json.dumps(schema)
+    assert "parent" in text and "peer" in text and len(text) < 20_000, text[:500]
+    assert '"description": "a _Node"' in text, text[:800]     # the cycle is cut where _Node comes back
+    assert runner._DESCRIBING == []
+
+
+def test_a_repo_whose_classes_refer_to_each_other_imports(monkeypatch):
+    monkeypatch.setattr(jobs, "_pinned", lambda row: None)
+    imp = ready(new_customer(), "cyclical")
+    assert imp["status"] == "ready", imp.get("failure")
+    assert imp["function"].startswith("country_holidays("), imp
+    assert imp["example_response"]["results"][0]["output"]["result"] == {
+        "2026-01-01": "New Year's Day", "2026-12-25": "Christmas Day"}
+
+
+def test_with_a_goal_only_the_example_written_for_it_can_win_before_the_wrapper(fake_llm):
+    """collective/icalendar: the goal's example (create an event) failed and the model's second example
+    (parse an .ics string) worked, so the import exposed a parser nobody asked for. With a goal, the other
+    examples come last: a wrapper for the goal is tried first."""
+    answers, calls = fake_llm
+    answers["examples"] = [{**KALMAN_EXAMPLE, "check": "assert result[-1][0] > 100"},   # the goal's: fails
+                           KALMAN_EXAMPLE]                                           # another: works
+    answers["wrapper"] = RATING_WRAPPER
+    imp = ready(new_customer(), "kalmanish", goal="rate a 1v1 match")
+    assert imp["status"] == "ready", imp.get("failure")
+    assert imp["path"] == "auto_wrapper" and "def rate_match" in imp["wrapper_code"], imp
+    # no wrapper either: the other example is still better than nothing
+    answers["wrapper"] = None
+    imp = ready(new_customer(), "kalmanish", goal="rate a 1v1 match")
+    assert imp["status"] == "ready" and imp["path"] == "synthesized_example", imp.get("failure") or imp

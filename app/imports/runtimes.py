@@ -765,22 +765,33 @@ def _synthesize(plan: Dict[str, Any], build: Dict[str, Any], res: Dict[str, Any]
                                     paths=build["paths"], timeout=_discover_timeout(plan), scratch_root=_scratch(),
                                     memory_mb=_mem(plan))
     report: List[Dict[str, Any]] = []   # every generated example and wrapper: its code and what happened
-    for round_ in (1, 2):   # examples; once more with what went wrong
-        examples = synth.examples(build["module"], goal, readme, context, tried)
-        if not examples:
-            tried.append("no examples could be generated")
-            break
-        got = run({"synth": examples})
+    others: List[Dict[str, str]] = []   # with a goal: the other examples, tried only after everything for the goal
+
+    def try_examples(batch: List[Dict[str, str]], round_) -> Optional[Dict[str, Any]]:
+        got = run({"synth": batch})
         outcomes = {g.get("example"): str(g.get("outcome") or "") for g in got.get("generated") or []
                     if isinstance(g, dict)}
-        for k, ex in enumerate(examples):
+        for k, ex in enumerate(batch):
             report.append({"kind": "example", "round": round_, "operation": ex["operation"],
                            "code": ex["code"][:4000], "check": ex["check"][:1000],
                            "outcome": (outcomes.get(k + 1) or str(got.get("reason") or "not reached"))[:800]})
         if got.get("ok"):
             got["generated"] = report
             return got
-        tried += list(got.get("tried") or [got.get("reason") or "the generated examples didn't work"])[:6]
+        tried.extend(list(got.get("tried") or [got.get("reason") or "the generated examples didn't work"])[:6])
+        return None
+
+    for round_ in (1, 2):   # examples; once more with what went wrong
+        examples = synth.examples(build["module"], goal, readme, context, tried)
+        if not examples:
+            tried.append("no examples could be generated")
+            break
+        if goal:   # only the example written for the goal (the first) may become the operation now
+            others += examples[1:]
+            examples = examples[:1]
+        got = try_examples(examples, round_)
+        if got:
+            return got
     for attempt in (1, 2):   # a wrapper; once more with what went wrong
         code = synth.wrapper(build["module"], goal, readme, context, tried)
         if not code:
@@ -796,6 +807,10 @@ def _synthesize(plan: Dict[str, Any], build: Dict[str, Any], res: Dict[str, Any]
             got["generated"] = report
             return got
         tried += (failures or [got.get("reason") or "the generated wrapper didn't work"])[:4]
+    if others and not res.get("ok"):   # nothing does the goal and nothing documented works: the alternatives
+        got = try_examples(others[:3], "other")
+        if got:
+            return got
     if res.get("ok"):   # the goal couldn't be met: keep the documented use case
         return {**res, "generated": report}
     out = dict(res)
@@ -820,10 +835,14 @@ GOAL_STOPWORDS = {"from", "with", "into", "onto", "over", "under", "between", "u
 
 
 def _meets_goal(res: Dict[str, Any], goal: str) -> bool:
-    """A documented use case already named like the goal (e.g. goal "pagerank on edges", op "pagerank")."""
-    words = {w for w in re.findall(r"[a-z]{4,}", goal.lower())} - GOAL_STOPWORDS
+    """A documented use case already named for what the goal asks: the goal's first content word, its
+    action (goal "pagerank on edges" -> op "pagerank"; goal "solve a vehicle routing problem ... total cost"
+    is not met by "penalised_cost", which only shares a later word)."""
+    words = [w for w in re.findall(r"[a-z]{4,}", goal.lower()) if w not in GOAL_STOPWORDS]
+    if not words:
+        return False
     name = re.sub(r"[^a-z]", " ", str(res.get("function") or "").lower())
-    return any(w in name.split() or w == name.replace(" ", "") for w in words)
+    return words[0] in name.split() or words[0] == name.replace(" ", "")
 
 
 # -- discovery: one entry point per runtime -----------------------------------------------------------

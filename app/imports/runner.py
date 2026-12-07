@@ -271,8 +271,25 @@ def _buildable(tp) -> bool:
     return True
 
 
-def _object_schema(cls, depth: int = 0) -> dict:
-    """A JSON shape for building cls: an object of its constructor's arguments (or one positional value)."""
+_DESCRIBING: List[type] = []   # classes whose constructor is being described right now (outermost first)
+OBJECT_SCHEMA_DEPTH = 3       # library objects inside library objects: described this many levels deep
+
+
+def _object_schema(cls) -> dict:
+    """A JSON shape for building cls: an object of its constructor's arguments (or one positional value).
+    A class that refers back to itself, or to a class already being described (vacanza/holidays: a
+    country class whose constructor hints name holiday classes that name it again), and anything deeper
+    than OBJECT_SCHEMA_DEPTH is left open instead of described forever."""
+    if cls in _DESCRIBING or len(_DESCRIBING) >= OBJECT_SCHEMA_DEPTH:
+        return {"description": f"a {getattr(cls, '__name__', 'library object')}"}
+    _DESCRIBING.append(cls)
+    try:
+        return _object_schema_of(cls)
+    finally:
+        _DESCRIBING.pop()
+
+
+def _object_schema_of(cls) -> dict:
     props = {}
     try:
         params = list(inspect.signature(cls).parameters.values())
@@ -286,7 +303,7 @@ def _object_schema(cls, depth: int = 0) -> dict:
         if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD):
             continue
         s = None
-        if p.name in hints and depth < 2:
+        if p.name in hints:
             s = schema_for_type(hints[p.name])[0]
         if s is None and p.default is not p.empty:
             s = schema_for_value(p.default)[0]

@@ -171,8 +171,11 @@ def submit(customer_id: str, url: str, entry_point: Optional[str] = None,
         if existing:
             row = _row(existing)
             new_config = row.get("config_hash") is not None and row["config_hash"] != configs.current_hash(ref.full_name)
-            if row["status"] == "failed" and (retry or new_config or (entry_point and entry_point != row["entry_point"])
-                                              or (goal and goal != row.get("goal"))):
+            rerun_failed = row["status"] == "failed" and (retry or new_config or (entry_point and entry_point !=
+                                                                                 row["entry_point"])
+                                                          or (goal and goal != row.get("goal")))
+            new_goal = row["status"] == "ready" and goal and goal != row.get("goal")   # a different operation wanted
+            if rerun_failed or new_goal:
                 fresh = conn.execute(
                     f"UPDATE github_imports SET status = 'queued', stage = 'queued', failure_code = NULL, "
                     f"failure_reason = NULL, failure_details = NULL, operation = NULL, manifest = NULL, spec = NULL, "
@@ -797,7 +800,30 @@ class ImportWorker(threading.Thread):
             if row is None:
                 self.stop.wait(self.poll_s)
                 continue
-            process(row)
+            done = threading.Event()
+            beat = threading.Thread(target=_heartbeat, args=(row["id"], self.instance, done),
+                                    name="github-imports-heartbeat", daemon=True)
+            beat.start()
+            try:
+                process(row)
+            finally:
+                done.set()
+                beat.join(timeout=5)
+
+
+HEARTBEAT_S = 60.0   # a running import renews its claim this often, so only a dead worker's job is retried
+
+
+def _heartbeat(import_id, instance, done: threading.Event) -> None:
+    """While this worker is processing an import, keep its claim fresh: STALE_AFTER_S then means 'nobody
+    has been working on it for 30 minutes', never 'a long discovery is still running'."""
+    while not done.wait(HEARTBEAT_S):
+        try:
+            with db.pool().connection() as conn:
+                conn.execute("UPDATE github_imports SET claimed_at = now() WHERE id = %s AND claimed_by = %s "
+                             "AND status = 'running'", (import_id, instance))
+        except Exception as exc:  # noqa: BLE001 - a database hiccup: the next beat tries again
+            log.warning("import heartbeat failed: %s", type(exc).__name__)
 
 
 def enabled() -> bool:

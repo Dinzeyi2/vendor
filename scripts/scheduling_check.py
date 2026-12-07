@@ -29,10 +29,11 @@ REPOS = [
                         "with bounds, linear constraints and an objective; return the status and the values"),
     ("dateutil/dateutil", "list the dates of a recurring event with rrule (frequency, start date, count or until, "
                           "weekdays) as ISO date-times"),
-    ("PyVRP/PyVRP", "solve a small vehicle routing problem from depot and client coordinates and demands with "
-                    "vehicle capacity; return the routes and the total cost"),
+    ("PyVRP/PyVRP", "solve a capacitated vehicle routing problem: from depot and client coordinates, client "
+                    "demands, vehicle count and capacity, return each vehicle's route and the total distance"),
     ("vacanza/holidays", "public holidays for a country and year as a mapping of ISO date to holiday name"),
-    ("collective/icalendar", "create an iCalendar (.ics) file with one event from a title, start and end time"),
+    ("collective/icalendar", "create an iCalendar (.ics) event from a title, a start and an end date-time; "
+                             "return the .ics text"),
 ]
 
 
