@@ -552,7 +552,7 @@ VERIFY: Callable[[str, str, str, dict], Tuple[int, dict]] = _http_verify  # test
 # Imports made under the current Ready rules carry this stamp. Imports from before generated examples
 # (no "path") are pinned too; the ones made in between, under rules later found too weak (an operation
 # whose only input was a tuning setting; pins taken from the oldest imports), never are.
-READY_RULES = 3
+READY_RULES = 4
 PORTABLE_SPEC = ("kind", "module", "function", "program", "params", "init", "wrapper", "path", "package_source")
 
 

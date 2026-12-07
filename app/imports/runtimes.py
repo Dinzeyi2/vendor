@@ -697,9 +697,16 @@ def _report_of(res: Dict[str, Any]) -> bool:
     return isinstance(g, list) and bool(g) and all(isinstance(x, dict) and "code" in x for x in g)
 
 
+GOAL_STOPWORDS = {"from", "with", "into", "onto", "over", "under", "between", "using", "through", "that", "this",
+                  "these", "those", "each", "list", "lists", "some", "many", "data", "given", "their", "your", "make",
+                  "find", "create", "compute", "calculate", "return", "returns", "about", "where", "which", "what",
+                  "when", "then", "than", "them", "they", "have", "will", "would", "should", "also", "only", "just",
+                  "like", "more", "most", "other", "such", "very", "value", "values", "input", "inputs", "output"}
+
+
 def _meets_goal(res: Dict[str, Any], goal: str) -> bool:
     """A documented use case already named like the goal (e.g. goal "pagerank on edges", op "pagerank")."""
-    words = {w for w in re.findall(r"[a-z]{4,}", goal.lower())}
+    words = {w for w in re.findall(r"[a-z]{4,}", goal.lower())} - GOAL_STOPWORDS
     name = re.sub(r"[^a-z]", " ", str(res.get("function") or "").lower())
     return any(w in name.split() or w == name.replace(" ", "") for w in words)
 

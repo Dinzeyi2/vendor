@@ -1291,6 +1291,7 @@ def _use_case(units: List[dict], t: int, ns: dict, pkg: str) -> dict:
     keep = _slice(units, t, ns, frozenset(data))
     rename = _arg_names(units[t], ns)
     tr = _Params(ns, pkg, rename, _defaulted(units[t], ns))
+    generated = units[t].get("block", 0) >= 3000   # a generated example (synthesized for this import)
     tr.sole = _sole_parameter(units[t], ns)
     extras: List[dict] = []
     trees = {j: copy.deepcopy(units[j]["tree"]) for j in keep}
@@ -1299,7 +1300,8 @@ def _use_case(units: List[dict], t: int, ns: dict, pkg: str) -> dict:
     for j in [t] + [k for k in keep if k != t]:   # the documented call names its inputs first
         tree = trees[j]
         tr.in_target = j == t or j in feeds
-        tr.setup_data = j != t and j not in feeds and _fills_object(tree)
+        # generated examples only: README/docs discovery stays as it was (their setup lists stay constants)
+        tr.setup_data = generated and j != t and j not in feeds and _fills_object(tree)
         if j == t and units[t].get("printed"):
             import textwrap
             body = ast.unparse(ast.fix_missing_locations(tr.visit(tree)))
@@ -1531,6 +1533,8 @@ def _data_variants(value: Any) -> List[Any]:
         rev = {k: list(reversed(v)) if isinstance(v, list) else v for k, v in value.items()}
         if rev != value:
             out.append(rev)
+        if len(value) >= 2:
+            out.append(dict(list(value.items())[:-1]))   # one entry fewer
     return [v for v in out if v != value]
 
 

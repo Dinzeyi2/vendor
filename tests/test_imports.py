@@ -1649,3 +1649,29 @@ def test_a_rejected_repo_never_reaches_build_or_discovery(monkeypatch):
     f = imp["failure"]
     assert f["code"] == "unsupported_requirement" and f["details"]["precheck"]["requirement"] == "gpu", f
     assert f["details"]["precheck"]["seconds"] < 5 and not built, f
+
+
+def test_a_goal_is_met_only_by_its_content_words():
+    from app.imports.runtimes import _meets_goal
+    goal = "stable marriage pairing from two preference lists"
+    assert not _meets_goal({"function": "create_from_dictionary"}, goal)    # "from" isn't the goal
+    assert _meets_goal({"function": "stable_marriage"}, goal)
+    assert _meets_goal({"function": "pagerank"}, "PageRank on an edge list")
+
+
+def test_readme_setup_lists_stay_constants_only_generated_examples_expose_them(fake_llm):
+    """A README example keeps its setup data as documented (existing repos keep their operation);
+    the same code as a generated example exposes it as an input."""
+    from app.imports import runner
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "fixtures" / "import_repos" / "graphish"))
+    readme = "```python\n" + PAGERANK_EXAMPLE["code"].replace("result = ", "") + "```\n"
+    res = runner.discover({"module": "graphish", "repo_name": "graphish", "readme": readme, "docs": []})
+    assert not res.get("ok"), res
+    assert any("only inputs are settings" in t for t in res.get("tried") or []), res.get("tried")
+
+
+def test_variations_of_a_mapping_include_one_entry_fewer():
+    from app.imports import runner
+    prefs = {"A": ["B", "C"], "B": ["A", "C"], "C": ["A", "B"]}
+    assert {"A": ["B", "C"], "B": ["A", "C"]} in runner._data_variants(prefs)
