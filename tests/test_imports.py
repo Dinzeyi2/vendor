@@ -1551,3 +1551,33 @@ def test_a_number_that_is_the_calls_only_parameter_stays_a_required_input(monkey
     assert imp["input_schema"]["required"] == ["until"], imp["input_schema"]
     out = call(key_for(c), imp["operation"], {"until": 5})
     assert out["output"]["result"][-1] == "tick 4", out
+
+
+def test_a_figure_in_a_documented_step_converts_quickly_and_is_not_data():
+    """README plotting steps (rpt.display(...) -> (fig, axes)) once took minutes to turn into fields,
+    timing discovery out. Fields are never followed into other objects, and it isn't data."""
+    import threading
+    import time
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from app.imports import runner
+    fig, axes = plt.subplots(3, 1)
+    for a in axes:
+        a.plot(range(1000))
+    done = {}
+    th = threading.Thread(target=lambda: done.update(t=time.monotonic(), out=runner.to_json((fig, axes))), daemon=True)
+    t0 = time.monotonic()
+    th.start()
+    th.join(15)
+    assert not th.is_alive() and done["t"] - t0 < 5, "converting a figure took too long"
+    assert runner._plain_json((fig, axes)) is False
+    plt.close(fig)
+
+
+def test_a_compiled_style_package_with_no_python_functions_still_uses_its_readme():
+    """spotify/voyager: its classes are compiled, so no Python-level functions are found, but its
+    README example works and is the operation."""
+    imp = ready(new_customer(), "compiledish")
+    assert imp["status"] == "ready", imp.get("failure")
+    assert imp["function"].startswith("index("), imp

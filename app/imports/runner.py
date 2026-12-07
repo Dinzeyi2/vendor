@@ -142,35 +142,50 @@ def _plain_json(value: Any) -> bool:
         _NO_FIELDS[0] = False
 
 
+FIELDS_SECONDS = 1.0   # describing one library object; more means it's a big structure (a figure), not data
+
+
 def _public_fields(value: Any) -> Dict[str, Any]:
     """Public read-only properties and public instance attributes of an ordinary object (no methods,
-    modules, classes or functions); {} when it has none that convert."""
+    modules, classes or functions); {} when it has none that convert. A field that is itself a library
+    object is left out (never followed into figures, models, trees of objects), and an object that takes
+    longer than FIELDS_SECONDS to describe gets {}."""
+    import time
     if isinstance(value, (type, types.ModuleType, types.FunctionType, types.BuiltinFunctionType,
                           types.MethodType)) or callable(value) and not hasattr(value, "__dict__"):
         return {}
     out: Dict[str, Any] = {}
     cls = type(value)
-    for name in dir(cls):   # properties first: they are the documented view (Rating.mu, Rating.sigma)
-        if name.startswith("_") or len(out) >= 50:
-            continue
-        if isinstance(inspect.getattr_static(cls, name, None), property):
-            try:
-                v = getattr(value, name)
-                if not callable(v):
-                    out[name] = to_json(v, 18)
-            except Exception:  # noqa: BLE001 - a property that fails or doesn't convert
+    t0, before = time.monotonic(), _NO_FIELDS[0]
+    _NO_FIELDS[0] = True
+    try:
+        for name in dir(cls):   # properties first: they are the documented view (Rating.mu, Rating.sigma)
+            if name.startswith("_") or len(out) >= 50:
                 continue
-    attrs = dict(getattr(value, "__dict__", None) or {})
-    for slot in getattr(cls, "__slots__", ()) or ():
-        if isinstance(slot, str) and hasattr(value, slot):
-            attrs.setdefault(slot, getattr(value, slot))
-    for name, v in attrs.items():
-        if name.startswith("_") or name in out or callable(v) or len(out) >= 50:
-            continue
-        try:
-            out[name] = to_json(v, 18)
-        except Exception:  # noqa: BLE001
-            continue
+            if time.monotonic() - t0 > FIELDS_SECONDS:
+                return {}
+            if isinstance(inspect.getattr_static(cls, name, None), property):
+                try:
+                    v = getattr(value, name)
+                    if not callable(v):
+                        out[name] = to_json(v, 18)
+                except Exception:  # noqa: BLE001 - a property that fails or doesn't convert
+                    continue
+        attrs = dict(getattr(value, "__dict__", None) or {})
+        for slot in getattr(cls, "__slots__", ()) or ():
+            if isinstance(slot, str) and hasattr(value, slot):
+                attrs.setdefault(slot, getattr(value, slot))
+        for name, v in attrs.items():
+            if name.startswith("_") or name in out or callable(v) or len(out) >= 50:
+                continue
+            if time.monotonic() - t0 > FIELDS_SECONDS:
+                return {}
+            try:
+                out[name] = to_json(v, 18)
+            except Exception:  # noqa: BLE001
+                continue
+    finally:
+        _NO_FIELDS[0] = before
     return out
 
 
@@ -2360,9 +2375,8 @@ def discover(payload: dict) -> dict:
                 "reason": f"Importing the package failed: {type(exc).__name__}: {exc}"[:500]}
 
     cands = _candidates(module, pkg)
-    if not cands:
-        return {"ok": False, "code": "no_callable_function",
-                "reason": "The package exposes no public functions or classes with public methods to call."}
+    # A compiled package (C++/Rust classes) can show no Python-level functions: its README and generated
+    # examples still run; only when none of them works is there nothing to call.
     rec = Recorder()
     undo = _instrument(cands, module, pkg, rec)
     readme = payload.get("readme") or ""
@@ -2487,6 +2501,10 @@ def discover(payload: dict) -> dict:
                 first = ast.unparse(u["tree"]).splitlines()[0][:100]
                 tried_docs.append(f"documented example {u['i'] + 1} `{first}` raised {u['error'][:200]}")
     context = _context(scored)
+    if not cands and found is None:
+        return {"ok": False, "code": "no_callable_function", "tried": tried_docs[:10], "context": context,
+                "reason": "The package exposes no public functions or classes with public methods to call"
+                          + (" (" + "; ".join(tried_docs[:3]) + ")" if tried_docs else "") + "."}
     generated = [{"example": bid - 2999, "outcome": why[:800]} for bid, why in sorted(outcomes.items())]
     if found is not None:
         found["candidates"], found["context"] = ranked, context
