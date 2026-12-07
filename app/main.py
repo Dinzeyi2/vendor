@@ -13,15 +13,15 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Literal, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, Security, status
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, Response, Security, status
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app import accounts, async_jobs, billing, catalog, db, discovery, ratelimit, router
+from app import accounts, async_jobs, billing, catalog, catalog_collections, db, discovery, ratelimit, router
 from app.imports import jobs as import_jobs, private as private_imports
 from app.account_api import router as account_router
-from app.billing_api import error_response, router as billing_router
+from app.billing_api import error_response, require_operator, router as billing_router
 from app.errors import OperationError
 from app.registry import CAPABILITIES, OPERATIONS, WORKERS, lookup, warm_list
 from app.workers import WorkerFailure
@@ -197,8 +197,18 @@ def _published_safe() -> Dict[str, Any]:
         return {}
 
 
-def _discoverable(caller: Optional[Caller], base: str) -> List[Dict[str, Any]]:
-    """Every operation this caller can run: built-in, published, then the caller's own imports."""
+def _discoverable(caller: Optional[Caller], base: str, collection: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Every operation this caller can run: built-in, published, then the caller's own imports; with a
+    collection, only that collection's operations, in its order (unknown collection: 404)."""
+    items = None
+    if collection is not None:
+        try:
+            found = catalog_collections.get(collection) if db.configured() else None
+        except db.DatabaseUnavailable:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="catalog store unavailable") from None
+        if found is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"unknown collection '{collection}'")
+        items = found["items"]
     operator = caller is not None and caller.kind == "operator"
     ops = []
     for name, spec in OPERATIONS.items():
@@ -213,15 +223,21 @@ def _discoverable(caller: Optional[Caller], base: str) -> List[Dict[str, Any]]:
         ops.append(item)
     published = _published_safe()
     ops += [discovery.describe(cap, base) for cap, _ in published.values()]
+    own: Dict[str, Any] = {}
     if caller is not None and caller.owner is not None and caller.owner.kind == "customer":
-        ops += [discovery.describe(cap, base, private=True) for name, (cap, _)
-                in private_imports.capabilities_for(caller.owner.customer_id).items() if name not in published]
-    return ops
+        own = {n: v for n, v in private_imports.capabilities_for(caller.owner.customer_id).items() if n not in published}
+        ops += [discovery.describe(cap, base, private=True) for cap, _ in own.values()]
+    if items is None:
+        return ops
+    repo_of = {n: spec.library for n, (_, spec) in {**published, **own}.items()}
+    return catalog_collections.select(ops, items, repo_of, list(published) + list(reversed(list(own))))
 
 
 @app.get("/v1/operations")
 def list_operations(request: Request, response: Response,
-                    caller: Optional[Caller] = Depends(optional_caller)):
+                    caller: Optional[Caller] = Depends(optional_caller),
+                    collection: Optional[str] = Query(default=None, max_length=40,
+                                                      description="List only this product's collection")):
     """Discovery for apps and AI app builders: every operation you can run, with its purpose, when to
     use it, required inputs, optional settings, and a working POST /v1/execute request and response.
 
@@ -229,27 +245,61 @@ def list_operations(request: Request, response: Response,
     own private imports are added. Newly published operations appear within seconds.
     `catalog_version` (also the ETag) changes whenever the list changes; send If-None-Match to get
     304 when nothing changed. Compatibility aliases are accepted by /v1/execute but not listed.
+    `?collection=NAME` lists only a product's collection (e.g. scheduling), in its order.
     """
     base = discovery.base_url(request)
-    ops = _discoverable(caller, base)
+    ops = _discoverable(caller, base, collection)
     ver = discovery.version(ops)
     headers = {"ETag": f'"{ver}"', "Cache-Control": "no-cache"}
     if request.headers.get("if-none-match", "").strip('W/ "') == ver:
         return Response(status_code=304, headers=headers)
     response.headers.update(headers)
-    return {"catalog_version": ver, "count": len(ops), "credits_per_operation": catalog.CREDITS_PER_OPERATION,
+    return {"catalog_version": ver, "count": len(ops), **({"collection": collection} if collection else {}),
+            "credits_per_operation": catalog.CREDITS_PER_OPERATION,
             "how_to_call": discovery.how_to_call(base, MAX_TASKS), "operations": ops,
             "open_source_acknowledgements": "/v1/open-source"}
 
 
 @app.get("/v1/operations/{name}")
-def get_operation(name: str, request: Request, caller: Optional[Caller] = Depends(optional_caller)):
+def get_operation(name: str, request: Request, caller: Optional[Caller] = Depends(optional_caller),
+                  collection: Optional[str] = Query(default=None, max_length=40)):
     """One operation's discovery entry (by its name or a compatibility alias)."""
     base = discovery.base_url(request)
-    found = discovery.find(_discoverable(caller, base), name)
+    found = discovery.find(_discoverable(caller, base, collection), name)
     if found is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"unknown operation '{name}'; see GET /v1/operations")
     return {**found, "how_to_call": discovery.how_to_call(base, MAX_TASKS)}
+
+
+def _collections_call(fn, *args):
+    if not db.configured():
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="catalog store not configured")
+    try:
+        return fn(*args)
+    except catalog_collections.CollectionError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
+    except db.DatabaseUnavailable:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="catalog store unavailable") from None
+
+
+@app.get("/v1/admin/collections", dependencies=[Depends(require_operator)], include_in_schema=False)
+def admin_collections():
+    """Every catalog collection with its items (operator)."""
+    return {"collections": list(_collections_call(catalog_collections.all_collections).values())}
+
+
+@app.put("/v1/admin/collections/{name}", dependencies=[Depends(require_operator)], include_in_schema=False)
+def admin_put_collection(name: str, body: Dict[str, Any] = Body(...)):
+    """Create or replace a collection: {"title": ..., "items": [{"repo": "owner/repo"} | {"operation": NAME}]}.
+    It narrows GET /v1/operations?collection=NAME; nothing is deleted or blocked."""
+    return _collections_call(catalog_collections.put, name, body)
+
+
+@app.delete("/v1/admin/collections/{name}", dependencies=[Depends(require_operator)], include_in_schema=False)
+def admin_delete_collection(name: str):
+    if not _collections_call(catalog_collections.delete, name):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"unknown collection '{name}'")
+    return {"deleted": name}
 
 
 @app.get("/v1/open-source")

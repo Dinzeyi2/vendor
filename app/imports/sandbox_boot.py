@@ -181,6 +181,17 @@ def _watch_memory(scratch) -> None:
     threading.Thread(target=loop, daemon=True).start()
 
 
+def _traceback(exc: BaseException) -> str:
+    """The crash's traceback for the import report: repeated frames collapsed (Python's own formatting),
+    the first and last frames kept when it's long."""
+    import traceback
+    try:
+        text = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    except BaseException:  # noqa: BLE001
+        return ""
+    return text if len(text) <= 6000 else text[:2000] + "\n  ...\n" + text[-4000:]
+
+
 def main() -> None:
     cfg = json.loads(sys.stdin.buffer.read())
     out = os.fdopen(os.dup(1), "w", encoding="utf-8")
@@ -225,7 +236,8 @@ def main() -> None:
         result = runner.MODES[cfg["mode"]](payload)
     except BaseException as exc:  # noqa: BLE001
         result = {"ok": False, "code": "internal_error", "error_type": "operation_failed",
-                  "reason": f"{type(exc).__name__}: {exc}"[:500], "error": f"{type(exc).__name__}: {exc}"[:500]}
+                  "reason": f"{type(exc).__name__}: {exc}"[:500], "error": f"{type(exc).__name__}: {exc}"[:500],
+                  "traceback": _traceback(exc)}
     out.write("\n" + json.dumps(result, default=str) + "\n")
     out.flush()
 

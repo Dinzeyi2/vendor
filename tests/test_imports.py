@@ -1496,7 +1496,7 @@ def test_the_repos_own_release_is_used_before_building_its_subfolder(monkeypatch
     subprocess.run([sys.executable, "-m", "pip", "wheel", "--no-deps", "-q", "-w", str(tmp_path), str(src)], check=True)
     wheel = next(tmp_path.glob("subpkg-*.whl"))
     asked = []
-    monkeypatch.setattr(runtimes, "own_pypi_project", lambda full, names: asked.append((full, names)) or "subpkg")
+    monkeypatch.setattr(runtimes, "own_pypi_project", lambda full, names, **kw: asked.append((full, names)) or "subpkg")
 
     def published(name, version, dest, timeout=600):
         dest.mkdir(parents=True, exist_ok=True)
@@ -1675,3 +1675,114 @@ def test_variations_of_a_mapping_include_one_entry_fewer():
     from app.imports import runner
     prefs = {"A": ["B", "C"], "B": ["A", "C"], "C": ["A", "B"]}
     assert {"A": ["B", "C"], "B": ["A", "C"]} in runner._data_variants(prefs)
+
+
+# -- a repository's own PyPI package before any C/C++ source build ----------------------------------------
+def test_declared_pypi_names_come_from_the_readme_and_packaging(tmp_path):
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "declared-pkg"\nversion = "1"\n')
+    readme = ("[![PyPI](https://img.shields.io/pypi/v/ortools.svg)](https://pypi.org/project/ortools/)\n"
+              "    pip install -U ortools\n    python -m pip install --upgrade pip\n    pip install -r requirements.txt\n")
+    names = runtimes.declared_pypi_names(tmp_path, readme)
+    assert names[0] == "ortools" and "declared-pkg" in names, names
+    assert not {"pip", "requirements.txt", "ortools.svg"} & set(names), names
+
+
+def test_a_declared_name_is_the_repos_own_only_by_its_links_or_its_own_name(monkeypatch):
+    pages = {"ortools": {"info": {"name": "ortools", "home_page": "https://developers.google.com/optimization/"}},
+             "numpy": {"info": {"name": "numpy", "home_page": "https://numpy.org"}}}
+    monkeypatch.setattr(runtimes, "_pypi_info", lambda name: pages.get(name))
+    # declared by the README and the repo's own name (or-tools without the dash): its release
+    assert runtimes.own_pypi_project("google/or-tools", ["ortools"], local=["or-tools"], declared=["ortools"]) == "ortools"
+    # the same name, not declared by the repo: only PyPI links would make it the repo's own
+    assert runtimes.own_pypi_project("google/or-tools", ["ortools"], local=["or-tools"]) is None
+    # declared (`pip install numpy` for a dependency) but not one of the repo's own names: never used
+    assert runtimes.own_pypi_project("someone/solver", ["numpy"], local=["solver"], declared=["numpy"]) is None
+
+
+def test_a_cmake_repo_that_publishes_a_wheel_installs_it_and_never_builds_cpp(monkeypatch, tmp_path):
+    """google/or-tools: CMake + Abseil at the root, the prebuilt `ortools` wheel on PyPI. Cognex installs
+    the wheel the README names; the C++ build (which would fail: absl missing) never runs."""
+    import subprocess
+    import sys
+    src = shutil.copytree(FIXTURES / "subpkg" / "python", tmp_path / "src")
+    subprocess.run([sys.executable, "-m", "pip", "wheel", "--no-deps", "-q", "-w", str(tmp_path), str(src)], check=True)
+    wheel = next(tmp_path.glob("subpkg-*.whl"))
+    pypi = {"subpkg": {"info": {"name": "subpkg", "project_urls": {"Source": "https://github.com/cognex-fixtures/cmakepy"}},
+                       "urls": [{"filename": wheel.name}]}}
+    monkeypatch.setattr(runtimes, "_pypi_info", lambda name: pypi.get(name))
+
+    def published(name, version, dest, timeout=600):
+        assert name == "subpkg"
+        dest.mkdir(parents=True, exist_ok=True)
+        return Path(shutil.copy(wheel, dest / wheel.name))
+    monkeypatch.setattr(runtimes.installer, "published_wheel", published)
+    monkeypatch.setattr(runtimes, "native_build", lambda *a, **k: pytest.fail("the C++ source build ran"))
+    monkeypatch.setattr(jobs, "_pinned", lambda row: None)
+    monkeypatch.setenv("COGNEX_BUILDS_DIR", str(tmp_path / "builds"))
+    imp = ready(new_customer(), "cmakepy")
+    assert imp["status"] == "ready", imp.get("failure")
+    assert imp["runtime"] == "python" and imp["package_source"] == "released wheel (PyPI)", imp
+    assert imp["function"].startswith("add("), imp
+
+
+def test_a_cmake_repo_without_a_published_package_still_builds_from_source(monkeypatch):
+    monkeypatch.setattr(runtimes, "_pypi_info", lambda name: None)
+    imp = ready(new_customer(), "cmakepy")
+    assert imp["runtime"] == "native", imp
+    assert imp["status"] == "failed" and imp["failure"]["code"] in ("build_failed", "runtime_not_available"), imp
+
+
+def test_a_crash_inside_the_sandbox_reports_its_traceback():
+    from app.imports import sandbox_boot
+    def deep(n):
+        return deep(n + 1)
+    try:
+        deep(0)
+    except RecursionError as exc:
+        text = sandbox_boot._traceback(exc)
+    assert "RecursionError" in text and "deep" in text and "Previous line repeated" in text and len(text) <= 6100
+    with pytest.raises(github.ImportFailure) as info:
+        runtimes._discovered({"ok": False, "code": "internal_error", "reason": "RecursionError: too deep",
+                              "traceback": text})
+    assert "RecursionError" in info.value.details["traceback"]
+
+
+# -- catalog collections: one product's subset of the catalog ---------------------------------------------
+def test_a_collection_lists_only_its_operations_in_its_order():
+    names = ["text.similarity", "vectors.nearest_neighbors"]
+    from app import catalog
+    assert all(n in catalog.BY_NAME for n in names)
+    r = admin("PUT", "/v1/admin/collections/scheduling-test",
+              json={"title": "Scheduling", "items": [{"operation": names[1]}, {"operation": names[0]},
+                                                     {"repo": "nobody/missing"}]})
+    assert r.status_code == 200, r.text
+    listed = client.get("/v1/operations", params={"collection": "scheduling-test"}).json()
+    assert [o["operation"] for o in listed["operations"]] == [names[1], names[0]], listed["operations"]
+    assert listed["count"] == 2 and listed["collection"] == "scheduling-test"
+    full = client.get("/v1/operations").json()
+    assert full["count"] > 2                     # the full catalog is unchanged
+    assert client.get("/v1/operations", params={"collection": "nope"}).status_code == 404
+    assert client.get(f"/v1/operations/{names[0]}", params={"collection": "scheduling-test"}).status_code == 200
+    assert client.get("/v1/operations/math.discover_equation", params={"collection": "scheduling-test"}).status_code == 404
+    assert admin("PUT", "/v1/admin/collections/Bad Name", json={"items": [{"operation": "x"}]}).status_code == 400
+    assert admin("PUT", "/v1/admin/collections/ok", json={"items": [{"repo": "not a repo"}]}).status_code == 400
+    assert client.put("/v1/admin/collections/x", json={"items": [{"operation": "x"}]}).status_code == 401
+    assert admin("DELETE", "/v1/admin/collections/scheduling-test").status_code == 200
+
+
+def test_a_collection_repo_item_is_the_callers_newest_ready_import_of_that_repo(monkeypatch):
+    monkeypatch.setattr(jobs, "_pinned", lambda row: None)
+    customer = new_customer()
+    first = ready(customer, "geodist")
+    second = ready(customer, "geodist", retry=True)
+    assert first["status"] == second["status"] == "ready", (first.get("failure"), second.get("failure"))
+    key = key_for(customer, credits=0)
+    r = admin("PUT", "/v1/admin/collections/geo-test", json={"items": [{"repo": "cognex-fixtures/geodist"},
+                                                                       {"operation": "text.similarity"}]})
+    assert r.status_code == 200, r.text
+    ops = client.get("/v1/operations", headers={"X-API-Key": key}, params={"collection": "geo-test"}).json()["operations"]
+    assert [o["operation"] for o in ops] == [second["operation"], "text.similarity"], [o["operation"] for o in ops]
+    # another customer has no import of that repo: only the built-in
+    other = key_for(new_customer(), credits=0)
+    ops = client.get("/v1/operations", headers={"X-API-Key": other}, params={"collection": "geo-test"}).json()["operations"]
+    assert [o["operation"] for o in ops] == ["text.similarity"]

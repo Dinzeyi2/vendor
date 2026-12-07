@@ -58,9 +58,10 @@ def capabilities_for(customer_id: str, scope: Optional[str] = None) -> Dict[str,
                          "AND stage = 'verifying'))", (scope_id, customer_id))
     else:
         where, params = "customer_id = %s AND status = 'ready'", (customer_id,)
-    with db.pool().connection() as conn:
+    with db.pool().connection() as conn:   # oldest Ready first: the newest import of a repo comes last
         rows = conn.execute(f"SELECT id, operation, manifest, spec, pins, repo_url, repo_full_name, commit_sha, plan "
-                            f"FROM github_imports WHERE {where} AND operation IS NOT NULL", params).fetchall()
+                            f"FROM github_imports WHERE {where} AND operation IS NOT NULL "
+                            f"ORDER BY ready_at NULLS FIRST, created_at", params).fetchall()
     out: Dict[str, Tuple[Capability, Any]] = {}
     for iid, op, manifest, spec, pins, url, full_name, commit, plan in rows:
         try:

@@ -125,14 +125,17 @@ def check(src: Path, plan: Dict[str, Any], readme: Optional[str]) -> Optional[Di
     # environments Cognex can't build: conda-only or Docker-only
     pip_files = [n for n in ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt") if (base / n).is_file()]
     py = plan.get("python") or {}
-    if plan.get("runtime") in ("conda",) or (plan.get("conda") and not pip_files and plan.get("runtime") != "node"):
+    if plan.get("pypi_project"):
+        pass                                  # its own Python package on PyPI replaces the conda/Docker/C++ setup
+    elif plan.get("runtime") in ("conda",) or (plan.get("conda") and not pip_files and plan.get("runtime") != "node"):
         return {"requirement": "conda", "reason": f"needs a conda/pixi environment ({', '.join(plan.get('conda') or ['conda'])}); "
                                                   f"Cognex installs pip packages only"}
     if plan.get("runtime") == "container":
         return {"requirement": "docker", "reason": f"only runs in Docker ({', '.join(plan.get('docker') or ['Dockerfile'])}); "
                                                    f"Cognex has no container runtime"}
     # a pip-installable Python package
-    if plan.get("runtime") == "python" and not py.get("build") and not pip_files and not plan.get("root_detected"):
+    if plan.get("runtime") == "python" and not py.get("build") and not pip_files and not plan.get("root_detected") \
+            and not plan.get("pypi_project"):
         importable = any(base.glob("*/__init__.py")) or any(p for p in base.glob("*.py") if p.stem not in ("setup",))
         if not importable:
             return {"requirement": "package", "reason": "has no pip-installable Python package (no pyproject.toml, "

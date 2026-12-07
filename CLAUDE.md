@@ -66,6 +66,7 @@ is Ready, private to that customer.
   with reasons; plot/print/test/setup helpers are never offered. Class methods whose constructor needs
   arguments work (constructor arguments are overridable inputs); package-class parameters are built from
   JSON (`obj:` converter); library objects in results become their public fields.
+- A crash inside the sandbox (`internal_error`) reports its traceback in `failure.details.traceback`.
 - Generated examples get two rounds (the second sees what failed), then up to two wrappers. Every one is
   in the import report with its code and exact outcome (`failure.details.generated`, or
   `generated_attempts` when Ready). Checks can use `math`, `statistics` and `np` without importing them.
@@ -96,6 +97,11 @@ is Ready, private to that customer.
   declared name) uses that wheel instead. If the build fails: the released wheel, else the source
   tree. A dependency with no wheel: its sdist is built in the sandbox, else an old pin from the repo
   is relaxed to the newest version that has a wheel. `package_source` says which was used.
+- A repo Cognex would build from C/C++ (or that needs conda/Docker) and that publishes its own Python
+  package uses that package's wheel instead, never a C++ build (google/or-tools -> `ortools`). The name
+  comes from the repo itself (`runtimes.declared_pypi_names`: README `pip install X` and PyPI links, then
+  pyproject/setup.cfg/setup.py), and counts only if PyPI links back to the repo, or the repo declares it and
+  it is the repo's own name or package folder (`own_pypi_project`).
 - No packaging at the repository's root (C++/Java/Python repos such as spotify/voyager): the repo's own
   PyPI release first (`runtimes.own_pypi_project`: only a project whose PyPI links point at this exact
   GitHub repo), else its package folder (`plan.PYTHON_SUBDIRS`: python/, py/, bindings/python/...).
@@ -159,6 +165,11 @@ manifest needs `when_to_use` and the real `example.output`; `verify_capabilities
 - `app/main.py`: endpoints. A task is either `operation` + `inputs` or `request` + `data`.
   Tasks are routed and validated before credits are reserved.
 - `app/ops/*_ops.py`: adapters (`OPERATIONS = {internal_name: fn}`).
+- `app/catalog_collections.py`: catalog collections, one product's subset of the catalog
+  (`GET /v1/operations?collection=scheduling`). Items are `{"operation": NAME}` or `{"repo": "owner/repo"}`
+  (the caller's newest Ready import of it, or its published import). Set with the operator key:
+  `PUT /v1/admin/collections/{name}`. It only narrows that listing: nothing is deleted or blocked.
+  `scripts/scheduling_check.py` imports the scheduling product's 5 repos on staging and sets its collection.
 - `app/ratelimit.py`: per-customer-key limit on `/v1/execute` (`RATE_LIMIT_PER_MINUTE`, default 120;
   in memory, one API process). Over it: 429 `rate_limited` + `Retry-After`, nothing runs or is charged.
 - `.github/workflows/uptime.yml`: every 5 min checks https://api.cognex.dev/health (and one real call if

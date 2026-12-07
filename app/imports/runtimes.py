@@ -30,6 +30,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from app.config import ROOT, node_bin, node_headers, npm_cli, tool
 from app.imports import installer, packaging, profiles, repodocs, sandbox, sources, weights
 from app.imports.github import ImportFailure
+from app.imports import plan as plans
 from app.imports.plan import NeedsConfig, NeedsRuntime
 
 BUILD_TIMEOUT = int(os.environ.get("COGNEX_BUILD_TIMEOUT", "1500"))
@@ -172,6 +173,8 @@ def _discovered(res: Dict[str, Any]) -> Dict[str, Any]:
     details = {"candidates": res["candidates"][:10]} if isinstance(res.get("candidates"), list) else {}
     if isinstance(res.get("stderr_tail"), str) and res["stderr_tail"].strip():
         details["log_tail"] = res["stderr_tail"][-1500:]
+    if isinstance(res.get("traceback"), str) and res["traceback"].strip():   # an unexpected crash: where it happened
+        details["traceback"] = res["traceback"][-6000:]
     if _report_of(res):   # the generated examples and wrappers that were tried: their code and errors
         details["generated"] = res["generated"]
     if code == "needs_configuration":
@@ -271,27 +274,132 @@ def _python_source_tree(proj: Path, plan: Dict[str, Any], site: Path, pins: Opti
             "package_source": "the repository's source tree (its build failed: " + failure.reason[:200] + ")"}
 
 
-def own_pypi_project(full_name: str, names: List[str]) -> Optional[str]:
-    """The repository's own project on PyPI: a name tried in order whose PyPI links (homepage, source,
-    repository...) point at this very GitHub repository, so a look-alike package is never used."""
+def _norm_name(name: Optional[str]) -> str:
+    return re.sub(r"[^a-z0-9]", "", (name or "").lower())
+
+
+def _pypi_info(name: str) -> Optional[Dict[str, Any]]:
     import urllib.error
     import urllib.request
+    try:
+        with urllib.request.urlopen(urllib.request.Request(f"https://pypi.org/pypi/{name}/json",
+                                                           headers={"User-Agent": "Cognex-Importer/1.0"}),
+                                    timeout=20) as resp:   # noqa: S310 (fixed https host)
+            return json.loads(resp.read(20 * 1024 * 1024))
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        return None
+
+
+def own_pypi_project(full_name: str, names: List[str], local: Optional[List[str]] = None,
+                     declared: Optional[List[str]] = None) -> Optional[str]:
+    """The repository's own project on PyPI: a name tried in order that is this repository's release.
+    It is when its PyPI links (homepage, source, download...) point at this very GitHub repository, or
+    when the repository itself declares the name (`declared`: its README's pip install or PyPI link, its
+    packaging) and the name is also one of its own (`local`: the repo name without separators, as ortools
+    is google/or-tools, or the folder its Python package lives in). A look-alike package is never used."""
     want = f"github.com/{full_name}".lower()
+    local_norm = {_norm_name(n) for n in local or [] if n}
+    declared_norm = {_norm_name(n) for n in declared or [] if n}
     for name in dict.fromkeys(n for n in names if n and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", n)):
-        try:
-            with urllib.request.urlopen(urllib.request.Request(f"https://pypi.org/pypi/{name}/json",
-                                                               headers={"User-Agent": "Cognex-Importer/1.0"}),
-                                        timeout=20) as resp:   # noqa: S310 (fixed https host)
-                info = json.loads(resp.read(20 * 1024 * 1024)).get("info") or {}
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        data = _pypi_info(name)
+        if data is None:
             continue
+        info = data.get("info") or {}
         links = [info.get("home_page"), info.get("download_url"), *(info.get("project_urls") or {}).values()]
         for link in links:
             url = re.sub(r"^https?://(www\.)?", "", str(link or "").strip().lower()).rstrip("/")
             url = url.removesuffix(".git")
             if url == want or url.startswith(want + "/") or url.startswith(want + "#"):
                 return str(info.get("name") or name)
+        if _norm_name(name) in local_norm and _norm_name(name) in declared_norm:
+            return str(info.get("name") or name)
     return None
+
+
+PIP_INSTALL = re.compile(r"(?im)\bpip3?\s+install\s+(?:(?:-[-\w]+|--)\s+)*[\"']?"
+                         r"([A-Za-z0-9][A-Za-z0-9._-]{0,99})(?=[\s\"'\[<>=!~;`]|$)")
+PYPI_LINK = re.compile(r"(?i)(?:pypi\.org/project/|pypi\.python\.org/pypi/|img\.shields\.io/pypi/\w+/|"
+                       r"badge\.fury\.io/py/|pepy\.tech/(?:project|badge)/)([A-Za-z0-9][A-Za-z0-9._-]{0,99})")
+NOT_A_PROJECT = {"pip", "setuptools", "wheel", "upgrade", "user", "git", "requirements", "requirements.txt", "dev",
+                 "editable", "e", "r", "u"}
+
+
+def _read_text(p: Path, limit: int = 300_000) -> str:
+    try:
+        return p.read_text(encoding="utf-8", errors="replace")[:limit] if p.is_file() else ""
+    except OSError:
+        return ""
+
+
+def declared_pypi_names(src: Path, readme: Optional[str]) -> List[str]:
+    """Package names the repository itself gives, read as text: `pip install X` and PyPI links in its
+    README and install docs, then the name in pyproject.toml / setup.cfg / setup.py (root or a Python folder)."""
+    names: List[str] = []
+    docs = [src / "docs" / n for n in ("index.md", "index.rst", "installation.md", "installation.rst", "install.md")]
+    for text in [readme or ""] + [_read_text(d) for d in docs]:
+        names += [m.group(1) for m in PIP_INSTALL.finditer(text)]
+        names += [m.group(1) for m in PYPI_LINK.finditer(text)]
+    for folder in [src] + [src / d for d in plans.PYTHON_SUBDIRS]:
+        m = re.search(r"(?ms)^\[(?:project|tool\.poetry)\][^\[]*?^name\s*=\s*[\"']([^\"']+)[\"']",
+                      _read_text(folder / "pyproject.toml"))
+        if m:
+            names.append(m.group(1))
+        m = re.search(r"(?m)^\s*name\s*=\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*$", _read_text(folder / "setup.cfg"))
+        if m:
+            names.append(m.group(1))
+        m = re.search(r"\bname\s*=\s*[\"']([A-Za-z0-9][A-Za-z0-9._-]*)[\"']", _read_text(folder / "setup.py"))
+        if m:
+            names.append(m.group(1))
+    out: List[str] = []
+    for n in names:
+        n = re.sub(r"\.(svg|png|json)$", "", n.strip().rstrip(".,"))
+        if n.lower() not in NOT_A_PROJECT and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", n) and n not in out:
+            out.append(n)
+    return out[:12]
+
+
+def _local_package_names(src: Path, plan: Dict[str, Any]) -> List[str]:
+    """The repository's own names: its name, and its top-level folders that hold Python code."""
+    out = [plan.get("repo_name") or ""]
+    for folder in [src] + [src / d for d in plans.PYTHON_SUBDIRS]:
+        if not folder.is_dir():
+            continue
+        for d in folder.iterdir():
+            if d.is_dir() and not d.name.startswith((".", "_")) and \
+                    ((d / "__init__.py").is_file() or (d / "python").is_dir() or any(d.glob("*.py"))):
+                out.append(d.name)
+    return out
+
+
+def _has_wheel_here(data: Dict[str, Any]) -> bool:
+    """The newest release has a wheel a worker can install: pure Python, or Linux x86-64 for this
+    Python version (or the stable ABI)."""
+    tag = f"cp{sys.version_info.major}{sys.version_info.minor}"
+    for f in data.get("urls") or []:
+        fn = str(f.get("filename") or "")
+        if not fn.endswith(".whl") or f.get("yanked"):
+            continue
+        if fn.endswith("-none-any.whl"):
+            return True
+        if "x86_64" in fn and "linux" in fn and (f"-{tag}-" in fn or "-abi3-" in fn):
+            return True
+    return False
+
+
+def released_python_project(src: Path, plan: Dict[str, Any], readme: Optional[str]) -> Optional[str]:
+    """A repository Cognex would otherwise build from C/C++ (or can't build: conda, Docker) that publishes
+    its own Python package with a wheel for the workers: that package's name, else None."""
+    full = plan.get("repo_full_name") or ""
+    if not full:
+        return None
+    repo = plan.get("repo_name") or ""
+    declared = declared_pypi_names(src, readme)
+    own = own_pypi_project(full, declared + [repo, _norm_name(repo)], local=_local_package_names(src, plan),
+                           declared=declared)
+    if not own:
+        return None
+    data = _pypi_info(own)
+    return own if data and _has_wheel_here(data) else None
 
 
 def _repo_names(plan: Dict[str, Any], dist: Optional[str]) -> List[str]:
@@ -310,12 +418,19 @@ def python_build(src: Path, plan: Dict[str, Any], out: Path, commit: str, pins: 
     if (plan.get("root_detected") or not py.get("build")) and plan.get("repo_full_name"):
         # No packaging at the repository's root: its own release on PyPI first (spotify/voyager, a C++
         # library with Python bindings in python/), then the python/ folder, then the plain source tree.
-        own = own_pypi_project(plan["repo_full_name"], _repo_names(plan, _dist_name(proj, py)))
+        declared = declared_pypi_names(src, _readme(src))
+        own = plan.get("pypi_project") or own_pypi_project(
+            plan["repo_full_name"], _repo_names(plan, _dist_name(proj, py)) + declared,
+            local=_local_package_names(src, plan), declared=declared)
         pinned = next((p.split("==", 1)[1] for p in pins or [] if "==" in p and own and
                        _norm_dist(p.split("==")[0]) == _norm_dist(own)), None)
         released = installer.published_wheel(own, pinned or version, out / "released") if own else None
         if released:
             return _python_wheel(proj, plan, site, pins, extra, released, "released wheel (PyPI)")
+        if plan.get("pypi_project"):   # chosen instead of a C/C++ source build: never fall back to that build
+            raise ImportFailure("unsupported_dependency", f"The repository's Python package {own} has no wheel "
+                                "Cognex's workers can install (Linux x86-64); Cognex doesn't build C/C++ "
+                                "projects from source when they publish a package.")
     if not py.get("build"):  # plain source tree: import from the folder, wheels for dependencies
         info = packaging.analyze(proj, plan.get("repo_name", ""))
         module = plan.get("package") or info.module

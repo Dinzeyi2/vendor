@@ -552,6 +552,7 @@ VERIFY: Callable[[str, str, str, dict], Tuple[int, dict]] = _http_verify  # test
 # Imports made under the current Ready rules carry this stamp. Imports from before generated examples
 # (no "path") are pinned too; the ones made in between, under rules later found too weak (an operation
 # whose only input was a tuning setting; pins taken from the oldest imports), never are.
+RELEASE_FIRST = ("native", "container", "conda")   # runtimes a published Python wheel replaces
 READY_RULES = 4
 PORTABLE_SPEC = ("kind", "module", "function", "program", "params", "init", "wrapper", "path", "package_source")
 
@@ -655,6 +656,13 @@ def process(row: Dict[str, Any]) -> None:
         _update(import_id, config_hash=plans.config_hash(config))
         plan = plans.detect(src, ref.repo, config)
         plan["repo_name"], plan["repo_full_name"] = ref.repo, ref.full_name
+        if plan["runtime"] in RELEASE_FIRST and not (config or {}).get("runtime"):
+            # a C/C++ (or conda/Docker) repository that publishes its own Python package: install that
+            # wheel; never build C/C++ from source when a wheel exists (google/or-tools -> ortools)
+            own = runtimes.released_python_project(src, plan, runtimes._readme(src))
+            if own:
+                plan.update({"runtime": "python", "pypi_project": own, "built_as": plan["runtime"], "root": "",
+                             "python": {"build": False, "build_requires": [], "scripts": {}, "name": own}})
         if plan["runtime"] == "python" and not plan.get("version"):
             plan["version_hint"] = github.version_hint(ref, row["commit_sha"])
         _update(import_id, runtime=plan["runtime"], plan=plan)
