@@ -70,7 +70,7 @@ assumptions, and 2-3 suggestions each tested to make the problem solvable), `che
 checker every schedule passes before it is returned, `repair.py` repair (fewest changed assignments
 first, then the preferences; a person away becomes an internal `unavailable` rule), `calendar.py` slot
 templates (RRULE, dateutil), closed days (public holidays, closed dates) and .ics export, `free_slots.py` open
-slots for live booking (plain Python, ~25 ms for 10,000 bookings), `samples.py` the dental group). Built-in operations `scheduling.build` and `scheduling.repair` (2 credits each, worker `scheduling`)
+slots for live booking (plain Python, ~25 ms for 10,000 bookings), `samples.py` the dental group, `translate.py` the plain-English translator (milestone 6: Claude writes rule blocks against a per-request schema whose names are enums of the request's ids; every block is re-checked with `problem.check_rule`, retried once, else asked as a question; ambiguous or unknown names are asked deterministically; plain words come from `rules.words`; model `COGNEX_TRANSLATE_MODEL`, default Sonnet 5.5)). Built-in operations `scheduling.build` and `scheduling.repair` (2 credits each, worker `scheduling`)
 and `scheduling.free_slots` (1 credit, inline in the API process) with REST paths `POST /v1/schedule/build`,
 `POST /v1/schedule/repair`, `POST /v1/schedule/free_slots`, `GET /v1/schedule/rules` (in `app/main.py`, onto the same execute path). `scripts/schedule_acceptance.py
 [BASE]` runs the dental month on staging and re-checks it locally. Manifests may set `credits` (0-10) and a

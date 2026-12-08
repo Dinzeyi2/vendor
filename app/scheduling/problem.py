@@ -240,9 +240,7 @@ def with_templates(inputs: Dict[str, Any]) -> List[Dict[str, Any]]:
     return out
 
 
-def parse(inputs: Dict[str, Any], internal: bool = False) -> Problem:
-    if not isinstance(inputs, dict):
-        raise OperationError("inputs must be an object with people, slots and rules")
+def parse_people(inputs: Dict[str, Any]) -> List[Person]:
     people: List[Person] = []
     for i, item in enumerate(_list(inputs, "people", MAX_PEOPLE)):
         pid = _id(item, f"people[{i}]")
@@ -253,6 +251,10 @@ def parse(inputs: Dict[str, Any], internal: bool = False) -> Problem:
         people.append(Person(pid, name, frozenset(skills)))
     if len({x.id for x in people}) != len(people):
         raise OperationError("people: two people have the same id")
+    return people
+
+
+def parse_resources(inputs: Dict[str, Any]) -> Dict[str, Resource]:
     resources: Dict[str, Resource] = {}
     for i, item in enumerate(_list(inputs, "resources", 1000, required=False)):
         rid = _id(item, f"resources[{i}]")
@@ -260,6 +262,14 @@ def parse(inputs: Dict[str, Any], internal: bool = False) -> Problem:
             raise OperationError(f"resources: two resources have the id '{rid}'")
         resources[rid] = Resource(rid, _opt_str(item, "type", f"resources[{i}]"),
                                   _opt_str(item, "location", f"resources[{i}]"))
+    return resources
+
+
+def parse(inputs: Dict[str, Any], internal: bool = False) -> Problem:
+    if not isinstance(inputs, dict):
+        raise OperationError("inputs must be an object with people, slots and rules")
+    people = parse_people(inputs)
+    resources = parse_resources(inputs)
     raw_slots = with_templates(inputs)
     starts = [_when(item.get("start"), f"slots[{i}].start") for i, item in enumerate(raw_slots)]
     origin = min(starts)
@@ -292,13 +302,38 @@ def parse(inputs: Dict[str, Any], internal: bool = False) -> Problem:
         raise OperationError(f"{len(people)} people x {len(slots)} slots is more than {MAX_PAIRS} combinations; "
                              f"split the schedule (by location or week)")
     p = Problem(people, resources, slots, [], {x.id: x for x in people}, {s.id: s for s in slots})
-    p.rules = [_rule(p, r, i, internal) for i, r in enumerate(_list(inputs, "rules", MAX_RULES, required=False))]
+    names = Names.of(p)
+    p.rules = [check_rule(r, i, names, internal) for i, r in enumerate(_list(inputs, "rules", MAX_RULES, required=False))]
     if len({r["id"] for r in p.rules}) != len(p.rules):
         raise OperationError("rules: two rules have the same id")
     return p
 
 
-def _rule(p: Problem, r: Dict[str, Any], i: int, internal: bool = False) -> Dict[str, Any]:
+@dataclass(frozen=True)
+class Names:
+    """What a rule may name: the ids and values a request defines (from a Problem, or from the translator's
+    context when there are no slots yet)."""
+    person: Dict[str, Person]
+    slots: frozenset
+    resources: Dict[str, Resource]
+    resource_types: frozenset
+    locations: frozenset
+    slot_types: frozenset
+    skills: frozenset
+    groups: frozenset
+
+    @classmethod
+    def of(cls, p: Problem) -> "Names":
+        return cls(p.person, frozenset(p.slot), p.resources,
+                   frozenset(x.type for x in p.resources.values() if x.type),
+                   frozenset(s.location for s in p.slots if s.location),
+                   frozenset(s.type for s in p.slots if s.type),
+                   frozenset(k for x in p.people for k in x.skills),
+                   frozenset(s.group for s in p.slots if s.group))
+
+
+def check_rule(r: Dict[str, Any], i: int, n: Names, internal: bool = False) -> Dict[str, Any]:
+    """One rule block checked against its schema and the request's names; returns it with an id."""
     where = f"rules[{i}]"
     kind = r.get("rule")
     if kind not in R.SCHEMAS and not (internal and kind in R.INTERNAL):
@@ -311,27 +346,28 @@ def _rule(p: Problem, r: Dict[str, Any], i: int, internal: bool = False) -> Dict
     r = {**r, "id": r.get("id") or f"r{i + 1}"}
     where = f"{where} ({r['id']}, {kind})"
     for key in ("person",):
-        if r.get(key) and r[key] not in p.person:
-            raise _unknown("person", r[key], p.person, where)
+        if r.get(key) and r[key] not in n.person:
+            raise _unknown("person", r[key], n.person, where)
     for key in ("with", "people"):
         for pid in r.get(key) or []:
-            if pid not in p.person:
-                raise _unknown("person", pid, p.person, where)
+            if pid not in n.person:
+                raise _unknown("person", pid, n.person, where)
     for sid in ([r["slot"]] if r.get("slot") else []) + list(r.get("slots") or []):
-        if sid not in p.slot:
-            raise _unknown("slot", sid, p.slot, where)
-    if r.get("resource") and r["resource"] not in p.resources:
-        raise _unknown("resource", r["resource"], p.resources, where)
-    if r.get("resource_type") and r["resource_type"] not in {x.type for x in p.resources.values()}:
-        raise _unknown("resource type", r["resource_type"], {x.type for x in p.resources.values() if x.type}, where)
-    if r.get("location") and r["location"] not in {s.location for s in p.slots}:
-        raise _unknown("location", r["location"], {s.location for s in p.slots if s.location}, where)
-    if r.get("slot_type") and r["slot_type"] not in {s.type for s in p.slots}:
-        raise _unknown("slot type", r["slot_type"], {s.type for s in p.slots if s.type}, where)
-    if r.get("skill"):
-        skills = {k for x in p.people for k in x.skills}
-        if r["skill"] not in skills:
-            raise _unknown("skill", r["skill"], skills, where)
+        if sid not in n.slots:
+            raise _unknown("slot", sid, n.slots, where)
+    if r.get("resource") and r["resource"] not in n.resources:
+        raise _unknown("resource", r["resource"], n.resources, where)
+    if r.get("resource_type") and r["resource_type"] not in n.resource_types:
+        raise _unknown("resource type", r["resource_type"], n.resource_types, where)
+    if r.get("location") and r["location"] not in n.locations:
+        raise _unknown("location", r["location"], n.locations, where)
+    for loc in r.get("locations") or [] if kind == "available" else []:
+        if loc not in n.locations:
+            raise _unknown("location", loc, n.locations, where)
+    if r.get("slot_type") and r["slot_type"] not in n.slot_types:
+        raise _unknown("slot type", r["slot_type"], n.slot_types, where)
+    if r.get("skill") and r["skill"] not in n.skills:
+        raise _unknown("skill", r["skill"], n.skills, where)
     if kind == "always_with" and r["person"] in r["with"]:
         raise OperationError(f"{where}: a person can't be their own partner")
     if kind == "prefer":
@@ -341,8 +377,8 @@ def _rule(p: Problem, r: Dict[str, Any], i: int, internal: bool = False) -> Dict
                                  f"same_person: true with group or all_groups")
         if group_form and bool(r.get("group")) == bool(r.get("all_groups")):
             raise OperationError(f"{where}: give either group or all_groups: true")
-        if r.get("group") and r["group"] not in {s.group for s in p.slots}:
-            raise _unknown("group", r["group"], {s.group for s in p.slots if s.group}, where)
+        if r.get("group") and r["group"] not in n.groups:
+            raise _unknown("group", r["group"], n.groups, where)
     if kind == "unavailable":
         start, end = _when(r["from"], f"{where}.from"), _when(r["to"], f"{where}.to")
         if end <= start:

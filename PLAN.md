@@ -1,7 +1,7 @@
 # PLAN: Cognex Scheduling module
 
 Status: milestones 1-5 **approved, built and live in production** (merged to main as 61fc324). Milestone 6
-(the LLM translator, section 11) is **approved, in progress**. The import engine is frozen: this plan
+(the LLM translator, section 11) is **approved, in progress**: step 1 (translator core) done. The import engine is frozen: this plan
 covers only the scheduling module.
 
 Goal: native Cognex endpoints that build, repair and explain schedules from rule blocks on CP-SAT, plus a fast
