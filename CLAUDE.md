@@ -67,6 +67,8 @@ is Ready, private to that customer.
   arguments work (constructor arguments are overridable inputs); package-class parameters are built from
   JSON (`obj:` converter); library objects in results become their public fields.
 - A crash inside the sandbox (`internal_error`) reports its traceback in `failure.details.traceback`.
+- An `AttributeError` in generated code is reported with the object's public names (`runner._exc_text`), so
+  the next round can use the installed version's real API instead of a guessed one.
 - Generated examples get two rounds (the second sees what failed), then up to two wrappers. Every one is
   in the import report with its code and exact outcome (`failure.details.generated`, or
   `generated_attempts` when Ready). Checks can use `math`, `statistics` and `np` without importing them.

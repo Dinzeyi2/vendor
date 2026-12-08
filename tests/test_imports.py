@@ -1875,3 +1875,23 @@ def test_with_a_goal_only_the_example_written_for_it_can_win_before_the_wrapper(
     answers["wrapper"] = None
     imp = ready(new_customer(), "kalmanish", goal="rate a 1v1 match")
     assert imp["status"] == "ready" and imp["path"] == "synthesized_example", imp.get("failure") or imp
+
+
+def test_an_attribute_error_from_generated_code_lists_what_the_object_has():
+    from app.imports import runner
+
+    class Route:
+        def visits_list(self):
+            return []
+        distance = 3
+
+    try:
+        Route().visits()
+    except AttributeError as exc:
+        text = runner._exc_text(exc)
+    assert "no attribute 'visits'" in text and "a Route has: distance, visits_list" in text
+    try:
+        raise ValueError("bad")
+    except ValueError as exc:
+        assert runner._exc_text(exc) == "ValueError: bad"
+    assert "has:" in runner._run_check("x = result.nope", {"result": Route()})

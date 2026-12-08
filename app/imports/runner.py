@@ -41,6 +41,21 @@ class OutputError(Exception):
     pass
 
 
+def _exc_text(exc: BaseException, limit: int = 160) -> str:
+    """An error from generated code, for the next attempt: an AttributeError on an object also says what
+    that object does have, so a method guessed from another version of the library can be corrected."""
+    text = f"{type(exc).__name__}: {str(exc)[:limit]}"
+    obj = getattr(exc, "obj", None) if isinstance(exc, AttributeError) else None
+    if obj is not None:
+        try:
+            names = [n for n in dir(obj) if not n.startswith("_")][:40]
+        except Exception:  # noqa: BLE001 - third-party objects
+            names = []
+        if names:
+            text += f" (a {type(obj).__name__} has: {', '.join(names)})"
+    return text
+
+
 # -- JSON conversion ---------------------------------------------------------------------------------
 def to_json(value: Any, depth: int = 0) -> Any:
     """JSON for a result. A library object that misbehaves while being converted (a tolist() that
@@ -883,7 +898,7 @@ def _run_units(snippets, ns: dict, rec: "Recorder", pkg: str, start: int = 0) ->
             unit["label"] = _callee(call.func) if call is not None else (target or _first_call(tree, ns, pkg) or "run")
             unit["callee"] = call
         except BaseException as exc:  # noqa: BLE001
-            unit["error"] = f"{type(exc).__name__}: {exc}"[:200]
+            unit["error"] = _exc_text(exc, 200)
         finally:
             rec.current_expect = None
     return units
@@ -1430,7 +1445,7 @@ def _wrapper_tests(mod) -> Tuple[List[Tuple[str, Optional[str], int]], List[str]
                     _seed()
                     exec(compile(ex.source, "<wrapper example>", "exec"), tns)  # noqa: S102 - sandbox
             except BaseException as exc:  # noqa: BLE001
-                failures.append(f"{name}(): `{ex.source.strip()[:80]}` raised {type(exc).__name__}: {str(exc)[:160]}")
+                failures.append(f"{name}(): `{ex.source.strip()[:80]}` raised {_exc_text(exc)}")
                 break
         snippets += [(ex.source, None, 2000 + k) for ex in examples]
     return snippets, failures
@@ -1457,7 +1472,7 @@ def _run_check(check: str, ns: dict) -> Optional[str]:
     except AssertionError as exc:
         return f"its check failed ({str(exc)[:120] or check.strip().splitlines()[0][:120]})"
     except BaseException as exc:  # noqa: BLE001
-        return f"its check raised {type(exc).__name__}: {str(exc)[:120]}"
+        return f"its check raised {_exc_text(exc, 120)}"
     return None
 
 
@@ -2474,7 +2489,7 @@ def discover(payload: dict) -> dict:
                 if bid in checks:   # a generated example: it must do what it claims
                     broken = next((u for u in units[first:] if u.get("error")), None)
                     why = (f"`{ast.unparse(broken['tree']).splitlines()[0][:120] if broken.get('tree') else '?'}` "
-                           f"raised {broken['error'][:300]}") if broken else _run_check(checks[bid], ns)
+                           f"raised {broken['error'][:900]}") if broken else _run_check(checks[bid], ns)
                     if why:
                         tried_docs.append(f"generated example {bid - 2999}: {why}")
                         outcomes[bid] = why
