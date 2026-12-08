@@ -11,7 +11,7 @@ Changes go to a branch, then to the `staging` branch (a Railway environment depl
 `STAGING_BASE` in `.env`). `scripts/staging_check.py` runs the acceptance and regression imports one at
 a time, the built-ins (`scripts/smoke_test.py`) and the scheduling acceptance (`scripts/schedule_acceptance.py`)
 against staging, and compares the imports with `tests/baselines/`. Merge into `main`
-only when it says CLEAN; `--save-baseline` then records the run as the new baseline.
+only when it says CLEAN; `--save-baseline` then records the run as the new baseline. A baseline entry may carry `known_issue` (an accepted result still to fix, e.g. matching until the clean-dict-keys fix): it is compared like any other and listed on every run under "known issues".
 
 ## Scheduling product (the current direction)
 

@@ -278,6 +278,9 @@ def main() -> int:
     if args.compare:
         print("\ncompared with " + args.compare + ": " + ("nothing is worse" if not worse else
                                                            "WORSE:\n  " + "\n  ".join(worse)))
+        known = known_issues(args.compare, {repo_of(u): results[u] for u in urls})
+        if known:
+            print("known issues (accepted, not counted as worse):\n  " + "\n  ".join(known))
     if expect:   # regression: what worked must keep working; other changes are listed
         regressions, changes = [], []
         for r in expect["repos"]:
@@ -294,8 +297,18 @@ def main() -> int:
     return 1 if worse else 0
 
 
+def known_issues(path: str, now: dict) -> list:
+    """Baseline entries marked `known_issue` (accepted, still to fix): each with what it gives now, so the issue
+    stays visible on every run until the fix lands and the baseline is saved again."""
+    before = json.loads(Path(path).read_text(encoding="utf-8"))
+    return [f"{repo}: {old['known_issue']} (baseline {old.get('function')}; now "
+            f"{(now.get(repo) or {}).get('function') or classify(now[repo]) if repo in now else 'not run'})"
+            for repo, old in before.items() if old.get("known_issue")]
+
+
 def compare(path: str, now: dict) -> list:
-    """Repos worse than in an earlier report: Ready before and not now, or Ready with another operation."""
+    """Repos worse than in an earlier report: Ready before and not now, or Ready with another operation.
+    A baseline entry marked `known_issue` is compared like any other (it is the accepted result)."""
     before = json.loads(Path(path).read_text(encoding="utf-8"))
     out = []
     for repo, old in before.items():
