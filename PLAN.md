@@ -1,92 +1,162 @@
-# Plan: imports without hand-picked entry points
+# PLAN: Cognex Scheduling module (milestone 1)
 
-Goal: a CPU-only, pip-installable repo becomes working operations with no manual `entry_point`.
-Today an import stops at `choose_operation` when the README has no runnable example with inputs,
-or when the useful API is a class that needs constructor arguments or library-object inputs.
+Status: **approved** (answers in section 10). Milestones 1-5 built (see section 9): guide, collection, smoke test and staging_check include scheduling. The import engine is frozen: this plan
+covers only the scheduling module.
 
-## Where things live today
+Goal: native Cognex endpoints that build, repair and explain schedules from rule blocks on CP-SAT, plus a fast
+free-slot search. Done when the dental-group acceptance test passes on staging.
 
-| Stage | Code |
+## 1. Data model (what a request contains)
+
+All times are ISO 8601 local date-times plus one `timezone` per request (default `UTC`). Durations are minutes.
+
+| Object | Fields |
 |---|---|
-| Fetch, license, plan, offline install (wheels) | `app/imports/github.py`, `licensing.py`, `plan.py`, `installer.py`, `runtimes.py` (python section) |
-| Discovery (sandboxed) | `runner.discover()`: `_candidates` (public functions + class methods, submodules), `_run_units` / `_documented` (README, then examples/docs, block by block), `_score`, `_attempt` |
-| Inputs | `_plan_params` + `schema_for_type` / `schema_for_value` (JSON Schema), `convert_in` (ndarray, tuple, set, enum, files) |
-| Outputs | `to_json` (numpy, torch, PIL, dataclass, namedtuple, pandas, geo, datetime) |
-| Class methods | `_score` / `_bound`: `Class.method` works only if the README built the instance, or the constructor needs no arguments |
-| Verification | `jobs.py`: a real `/v1/execute` call, compared with `sample_output` |
-| Saved operation and calls | `jobs.py` (spec saved with the import), `private.py` → `runtimes` call → `runner.call()` (function, `Class.method` with `init`, or `workflow`) |
-| Sandbox | `sandbox.py` + `sandbox_boot.py` (seccomp: no network, rlimits, uid) |
+| `people` | `id`, `name?`, `skills: [..]`, `location?` (home clinic, a default only) |
+| `resources` | `id`, `type` ("chair", "room"...), `location` |
+| `slots` | `id`, `start`, `end`, `resource?` or `location?`, `type?` ("appointment", "shift"...), `group?` ("patient-17": slots that belong together), `required` (default true) |
+| `slot_templates` (optional) | `{rrule, start_time, end_time, resource/location, type, closed_on_holidays: "US"}`: expanded with dateutil rrule into `slots`; holiday dates (holidays) are removed |
+| `rules` | rule blocks (section 2) |
 
-Why the named repos fail:
-- **TrueSkill:** `rate` takes `Rating` objects, which have no JSON schema, and the README example takes no inputs.
-- **FilterPy:** `KalmanFilter(dim_x, dim_z)` needs constructor arguments and configuration (F, H, P, R), so only the `plot_*` helpers are left.
-- **Voyager and Matching:** each needs an object built first.
+An **assignment** places one person on one slot. The solver decides a yes/no for every (person, slot) pair that
+isn't excluded up front (wrong location, or a skill no rule could use). "The same slot" in a rule means
+**overlapping in time**, so two slots on different chairs at the same hour count.
 
-## Features, mapped onto the code
+Limits (a request over them gets a 400 naming the limit): 300 people, 5,000 slots, 300 rules, 500,000
+(person, slot) pairs after filtering.
 
-1. **Discovery ranking** (`runner._candidates`, `_score`)
-   - Rank every candidate with recorded reasons, e.g. `{"score": 7, "why": ["named in README +1", "plot helper -8"]}`.
-   - Exclude plot, print, I/O, `_x`, test and setup functions outright instead of only down-ranking them. `UTILITY` and `IO_WORDS` gain `plot*`, `draw*`, `render*`.
-   - The ranked list is saved with every import and shown with `choose_operation`.
+## 2. The 8 rule blocks
 
-2. **Class support** (`_score`, `_bound`, `runner.call`)
-   - A "constructed" operation: `ClassName(**init_args)`, then `.method(**call_args)`, optionally with setup attribute assignments (FilterPy's `kf.F = ...`).
-   - `init_args` become optional inputs whose defaults are the discovered values, so callers can override them.
-   - Constructor arguments come from the README, from synthesis (5), or from types.
+Every block has a JSON schema (draft 2020-12, `additionalProperties: false`), an `id` (given or generated:
+`r1`, `r2`...) and `"hard": true` (`prefer` is always soft). `GET /v1/schedule/rules` returns all the schemas
+and one example per rule, for fill-in-the-blanks forms and for the LLM translator later.
 
-3. **JSON → library objects** (`schema_for_type`, `convert_in`)
-   - A parameter typed or observed as a package class gets the converter `obj:<module>:<Class>`. A dict becomes constructor kwargs, a list becomes positional args, and a list of those becomes a list of objects.
-   - The schema comes from the class constructor's signature. NumPy arrays already work (`ndarray`).
+| Rule | Blanks | CP-SAT encoding |
+|---|---|---|
+| `available` | `person`, `days` (MO..SU), `from`/`to` hours, optional `dates`/`except_dates` | no assignment of that person outside the window (variables fixed to 0) |
+| `requires` | `slot` or `slot_type` or `resource`, `count`, `skill?` | Σ assigned people with the skill = `count` (`at_least`/`exactly`, default exactly) |
+| `max_per_period` | `person` or `all`, `count`, `period` (day/week/month), `slot_type?`, `days?` (e.g. only SA) | Σ per person per calendar period ≤ count. "Shifts" = the slot's `type`; "per Saturday" = a count of the days worked |
+| `buffer_after` | `minutes`, `resource` or `resource_type`, `slot_type?` | slots on the same resource that overlap once `minutes` is added after the first can't both be used |
+| `always_with` | `person`, `with: [people]`, `scope` ("location" default: the same clinic at an overlapping time; or "slot": the same appointment) | assigned(p, s) ⇒ Σ assigned(q, overlapping slots in scope) ≥ 1 |
+| `never_together` | `people: [A, B]` | at most one of them in any overlapping pair of slots |
+| `min_rest` | `person` or `all`, `hours` | two slots of a person closer than `hours` (end to start) can't both be assigned |
+| `prefer` (soft) | `person`, `slots` / `slot_type` / `days`, `mode` (get/avoid), `weight` 1-100; or `group` (or `all_groups`), `same_person: true`, `skill?`, `weight` | objective term: + weight per preferred assignment (− for avoid); for groups, + weight for each group whose slots (with that skill) all go to one person |
 
-4. **Library objects → JSON** (`to_json`)
-   - Add plain objects: the public `__dict__` or `__slots__` and public read-only properties, e.g. `Rating` → `{mu, sigma}`.
-   - Never return a `repr`: still `OutputError` when nothing usable is found.
+A slot's use: a slot with `required: true` must get its `requires` count. Without a `requires` rule a slot
+needs 1 person. With `required: false` the slot is used only if staffed, and an unstaffed slot frees its
+resource for `buffer_after`.
 
-5. **Example synthesis** (new: `app/imports/synth.py` on the trusted side; examples run with `runner`)
-   - When no documented use case is found, the LLM gets the top-ranked candidates (signature, type hints, docstring, README excerpt). For each it writes a small, realistic input, the constructor setup if needed, and a property check, e.g. "the winner's mu goes up".
-   - The sandbox runs each example. It is kept only if it runs, takes inputs, returns valid non-trivial JSON, passes its check, and repeats in a fresh process.
-   - Then it goes through the same `/v1/execute` verification as today.
+## 3. Endpoints
 
-6. **Auto-wrapper fallback** (`synth.py` + a new `wrapper` spec kind in `runner.call`)
-   - The LLM writes a thin module of plain JSON-in/JSON-out functions, each with a docstring example.
-   - Every example runs in the sandbox. The wrapper is saved with the import only if all of them pass.
-   - The import is marked `auto-wrapped`, and the code is shown in `public_view`.
-   - `cognex_wrappers.py` is the reference for the prompt and for tests only. It is never looked up by repo name (no repo-specific code paths).
+All under the same API-key auth, per-key rate limit and credits as `/v1/execute`; validation happens before
+credits are reserved. Each is also a catalog operation for `/v1/execute` and the `scheduling` collection
+(names `scheduling.build`, `scheduling.repair`, `scheduling.free_slots`). The public naming rule applies: no
+library names.
 
-Every import records which path succeeded: `readme_example`, `synthesized_example`, `class_support` or `auto_wrapper`.
+**`POST /v1/schedule/build`** `{people, resources, slots | slot_templates, rules, time_limit_s?: 10 (max 60)}`
+- feasible: `{status: "optimal" | "feasible", schedule: [{slot, person, start, end, resource}],
+  rules_met: [{id, rule, met: true, words}], soft_score: {score, max, per_rule: [...]}, solve_ms}`.
+  `feasible` means time ran out before proving it the best; every hard rule still holds.
+- infeasible: `{status: "conflict", conflicts: {rules: [ids], words: ["Dr. Lee works Mon-Thu only", ...]},
+  suggestions: [{change, words, fixes: true}] (2-3)}`
+- out of time without any schedule: `{status: "timeout"}` with what was tried and the limit.
+- An `ics: true` flag adds an `.ics` export (icalendar) per person.
 
-## Decisions I need from you
+**`POST /v1/schedule/repair`** `{people, resources, slots, rules, current_schedule, change}`
+- `change`: `{"person_unavailable": {person, from, to}}`, `{"add_slot": slot}`, `{"remove_slot": id}`,
+  `{"add_rule": rule}`, `{"remove_rule": id}`.
+- Objective: fewest changed assignments first, then the soft score (lexicographic: solve for the minimum
+  changes, fix it as a bound, then maximize soft).
+- Returns `{schedule, changes: [{slot, removed, added, words}], changed_count}`, or a conflict as above.
 
-1. **LLM key.** There is no LLM in the codebase yet, and the router is deliberately model-free.
-   - Features 5–6 call the Claude API from the trusted import side, with `claude-sonnet-5-5` as the default model (configurable). This needs `ANTHROPIC_API_KEY` set in Railway; I won't change Railway variables myself.
-   - The LLM sees only public repo text and signatures. Generated code runs only in the sandbox, never in the API process.
-   - Without the key, imports behave as today.
-2. **What "Ready" means.** Today Ready requires a documented result. A synthesized example has no documented result, so I propose:
-   - Ready once its own property check passes and `/v1/execute` reproduces the sandbox result.
-   - The import is labelled `synthesized` or `auto-wrapped`, so it's visibly weaker evidence than a README example.
-3. **NetworkX PageRank with no entry point.** An import exposes one operation today, and NetworkX's README use case (`shortest_path`) already wins. "PageRank with no manual choice" therefore needs one of these:
-   - **(a)** An import exposes several operations: the README use case plus the top synthesized ones, PageRank among them. This is bigger: new operation naming and verification per operation.
-   - **(b)** An optional plain-English "what I want" field, e.g. "PageRank on an edge list", that steers discovery.
-   - I recommend (b) first, (a) later.
-4. **"Large model download → fail fast."** Depth-Anything works today with weights downloaded at build time. I'll keep that and fail fast only beyond the existing profile limits (2 GB standard, 10 GB large), unless you want a lower cap.
+**`POST /v1/schedule/free_slots`** `{bookings, resources, slot_length, window, step?, buffer_after?,
+closed_on_holidays?}` -> `{free: [{resource, start, end}]}`
+- Plain Python, no CP-SAT: per resource, sort the bookings (with buffers) and sweep the gaps, then cut each gap
+  into `slot_length` pieces at `step` (default `slot_length`). O(n log n).
+- Target: under 50 ms for 10,000 bookings (a test measures it).
 
-## Order, commits, tests
+**`GET /v1/schedule/rules`**: the rule schemas (no credits).
 
-Each feature is one commit. After each:
-- `pytest tests` (new fixtures: a stateful class with constructor arguments, a library-object parameter, a plot-only decoy, a repo with no README example)
-- the 18-repo regression suite
-- the existing working imports: shapely `box`, PyVRP `penalised_cost`, python-slugify, MABWiser
+## 4. Conflicts (the smallest conflicting set)
 
-The 12 built-in algorithms go through `scripts/smoke_test.py`.
+1. Every hard rule gets a literal `b_r`; each of its constraints is `OnlyEnforceIf(b_r)`. The structural
+   constraints (one person per slot at a time, capacity) are always on.
+2. Solve with all `b_r` as assumptions. If infeasible, `SufficientAssumptionsForInfeasibility()` gives a core.
+3. Shrink the core to a minimal one by deletion: drop one rule, re-solve (short limit); if still infeasible,
+   keep it dropped. Capped at 3 s total. Without proof of minimality the answer says "a small set".
+4. Suggestions: for each rule in the core, try its relaxations in order (count ± 1, widen the window by a day
+   or an hour, buffer − 5 min, turn it soft); keep the first 2-3 that make the whole problem feasible,
+   worded like "Allow 3 Saturdays per month instead of 2".
+5. A conflict that needs no rule (e.g. more required slots at one time than people) is reported as the data
+   itself: "Monday 9:00 needs 6 people, only 5 exist".
 
-Acceptance on Railway after deploy, with no `entry_point`:
-- **TrueSkill:** 1v1 rate, winner's mu up and loser's down.
-- **FilterPy:** smooth noisy GPS points; the output has lower variance than the input and stays near the true track.
-- **Voyager:** nearest neighbours; known closest vector returned first.
-- **Matching:** stable marriage; the result is stable (no blocking pair).
-- **NetworkX:** PageRank on an edge list; ranks sum to 1 and the hub ranks highest.
-- **MABWiser:** unchanged.
+## 5. Guarantees and checks
 
-The report lists the path used for each one, and the exact blocker for anything that fails.
+- An **independent checker** (plain Python, no CP-SAT) re-checks every returned schedule against every hard
+  rule. A violation is a 500 `internal_error`, never a silent wrong answer. `rules_met` comes from the checker,
+  not from the model.
+- Determinism: fixed seed; 8 search workers by default (CP-SAT isn't bit-for-bit deterministic with several
+  workers). `deterministic: true` uses 1 worker for reproducible results.
+- CPU only; the 10 s default limit (max 60) is passed to CP-SAT. Requests run in a worker process like every
+  other operation (memory cap, timeout).
 
-Risk to state up front: features 1–4 are deterministic and fully testable. Features 5–6 depend on LLM output, so they will make many more repos work, but not every repo every time; a failed synthesis still ends in a clear `choose_operation`.
+## 6. Code layout
+
+- `app/scheduling/` (native):
+  - `rules.py`: schemas, validation, plain-words rendering
+  - `model.py`: request -> CP-SAT model
+  - `solve.py`: build, repair, conflicts
+  - `check.py`: the independent checker
+  - `free_slots.py`, `calendar.py` (rrule/holiday expansion, .ics)
+- `app/ops/scheduling_ops.py` + three manifests in `app/capabilities/`, so `/v1/execute`, discovery and
+  billing work as for any built-in. A thin `app/schedule_api.py` maps `/v1/schedule/*` onto them.
+- Dependencies pinned in `requirements.txt`: `ortools`, `python-dateutil`, `holidays`, `icalendar` (wheels
+  only), with license notices in `licenses/` and `THIRD_PARTY_NOTICES.md`.
+
+## 7. Tests
+
+- Unit tests per rule: a tiny case where the rule binds (the schedule changes because of it), checked by
+  `check.py`, and a case where it makes the problem infeasible (the conflict names exactly that rule).
+- Conflicts: a planted contradiction of 2 rules among 10 gives exactly those 2; suggestions make it feasible.
+- Repair: removing one person from a 50-slot schedule changes only that person's slots plus the minimum others.
+- free_slots: correctness against brute force on random cases; 10,000 bookings in under 50 ms.
+- `scripts/schedule_acceptance.py [BASE]`: the dental group on staging, with every hard rule checked on the
+  response, a conflict variant and a repair variant.
+
+## 8. Acceptance test: the dental group
+
+- 2 clinics: Downtown (3 chairs) and Northside (2)
+- 4 dentists, 3 hygienists, 1 trainee
+- a 15-minute buffer after each appointment
+- Dr. Lee works Mon-Thu only
+- the trainee is always with Dr. Patel or Dr. Kim
+- at most 2 Saturdays per month per person
+- prefer that patients keep the same hygienist (`prefer {all_groups, same_person: true, skill: hygienist}`)
+
+Shape: one month of appointments (30-60 min, Mon-Sat 8:00-17:00) given as slots, each needing 1 dentist
+or 1 hygienist; patients are slot groups.
+
+## 9. Milestones (each on the `scheduling` branch, tested on staging)
+
+1. Rule schemas, model, `build`, the checker, and unit tests for all 8 rules; `scheduling.build` as a built-in
+   operation with `POST /v1/schedule/build` and `GET /v1/schedule/rules` (so staging can test it); the dental
+   group's build on staging
+2. Conflicts and suggestions
+3. `repair`
+4. `free_slots` (plus `slot_templates`, holidays and `.ics`)
+5. The remaining endpoints and manifests, docs; the full dental acceptance test (build, conflict, repair) on
+   staging; the `scheduling` collection
+6. Later: the LLM translator (plain English -> rule blocks, confirm, ask when unclear)
+
+Future (not scheduled): conflict suggestions that change resources or staffing, not only rules, e.g. "close 1
+chair on Saturdays" or "add 1 hygienist on Saturdays". Each would be tested like the rule suggestions (re-solve
+with the change, offer it only if the problem becomes solvable).
+
+## 10. Decisions (answered)
+
+1. The acceptance test ends with "prefer patients keep the same hygienist": slots get an optional `group`,
+   and `prefer {group | all_groups, same_person: true}` is a soft rule.
+2. `always_with` defaults to the same clinic at an overlapping time; `scope: "slot"` means the same appointment.
+3. The three operations go in the public catalog and in the `scheduling` collection.
+4. Credits: build and repair 2, free_slots 1, rules 0.
+5. Appointment times are given as input (slots); booking uses `free_slots`.

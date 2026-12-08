@@ -41,6 +41,55 @@ class OutputError(Exception):
     pass
 
 
+def _exc_text(exc: BaseException, limit: int = 160) -> str:
+    """An error from generated code, for the next attempt: an AttributeError on an object also says what
+    that object does have, so a method guessed from another version of the library can be corrected."""
+    text = f"{type(exc).__name__}: {str(exc)[:limit]}"
+    obj = getattr(exc, "obj", None) if isinstance(exc, AttributeError) else None
+    if obj is not None:
+        try:
+            names = [n for n in dir(obj) if not n.startswith("_")][:40]
+        except Exception:  # noqa: BLE001 - third-party objects
+            names = []
+        if names:
+            text += f" (a {type(obj).__name__} has: {', '.join(names)})"
+    elif isinstance(exc, TypeError):
+        sig = _called_signature(exc)
+        if sig:
+            text += f" (its signature: {sig})"
+    return text
+
+
+ARG_ERROR = re.compile(r"^([A-Za-z_][\w.]*)\(\) (?:got an unexpected keyword|got multiple values|missing \d+ required|"
+                       r"takes (?:from )?\d+|takes no )")
+
+
+def _called_signature(exc: TypeError) -> Optional[str]:
+    """The real signature of the function a TypeError says was called wrongly ("Model.add_depot() got an
+    unexpected keyword argument 'x'"), looked up in the namespaces of the frames the error went through."""
+    m = ARG_ERROR.match(str(exc))
+    if not m:
+        return None
+    first, *rest = m.group(1).split(".")
+    tb, frames = exc.__traceback__, []
+    while tb is not None:
+        frames.append(tb.tb_frame)
+        tb = tb.tb_next
+    for frame in reversed(frames):
+        for space in (frame.f_locals, frame.f_globals):
+            obj = space.get(first) if isinstance(space, dict) else None
+            if obj is None:
+                continue
+            try:
+                for part in rest:
+                    obj = getattr(obj, part)
+                return f"{m.group(1)}{inspect.signature(obj)}"[:400]
+            except Exception:  # noqa: BLE001 - compiled functions may have no signature
+                doc = (getattr(obj, "__doc__", None) or "").strip().splitlines()
+                return doc[0][:400] if doc and "(" in doc[0] else None
+    return None
+
+
 # -- JSON conversion ---------------------------------------------------------------------------------
 def to_json(value: Any, depth: int = 0) -> Any:
     """JSON for a result. A library object that misbehaves while being converted (a tolist() that
@@ -121,41 +170,71 @@ def _to_json(value: Any, depth: int = 0) -> Any:
         return value.isoformat()
     if mod.startswith("pathlib"):
         return str(value)
-    fields = _public_fields(value)
+    fields = _public_fields(value) if not _NO_FIELDS[0] else {}
     if fields:   # a plain library object (a Rating, a Match): its public data, never its repr
         return to_json(fields, depth + 1)
     raise OutputError(f"the result is a {type(value).__name__}, which can't be converted to JSON")
 
 
+_NO_FIELDS: List[bool] = [False]   # set while asking whether a value is JSON without reading object fields
+
+
+def _plain_json(value: Any) -> bool:
+    """JSON as it is (numbers, text, arrays, tables...), without falling back to a library object's fields."""
+    _NO_FIELDS[0] = True
+    try:
+        to_json(value)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+    finally:
+        _NO_FIELDS[0] = False
+
+
+FIELDS_SECONDS = 1.0   # describing one library object; more means it's a big structure (a figure), not data
+
+
 def _public_fields(value: Any) -> Dict[str, Any]:
     """Public read-only properties and public instance attributes of an ordinary object (no methods,
-    modules, classes or functions); {} when it has none that convert."""
+    modules, classes or functions); {} when it has none that convert. A field that is itself a library
+    object is left out (never followed into figures, models, trees of objects), and an object that takes
+    longer than FIELDS_SECONDS to describe gets {}."""
+    import time
     if isinstance(value, (type, types.ModuleType, types.FunctionType, types.BuiltinFunctionType,
                           types.MethodType)) or callable(value) and not hasattr(value, "__dict__"):
         return {}
     out: Dict[str, Any] = {}
     cls = type(value)
-    for name in dir(cls):   # properties first: they are the documented view (Rating.mu, Rating.sigma)
-        if name.startswith("_") or len(out) >= 50:
-            continue
-        if isinstance(inspect.getattr_static(cls, name, None), property):
-            try:
-                v = getattr(value, name)
-                if not callable(v):
-                    out[name] = to_json(v, 18)
-            except Exception:  # noqa: BLE001 - a property that fails or doesn't convert
+    t0, before = time.monotonic(), _NO_FIELDS[0]
+    _NO_FIELDS[0] = True
+    try:
+        for name in dir(cls):   # properties first: they are the documented view (Rating.mu, Rating.sigma)
+            if name.startswith("_") or len(out) >= 50:
                 continue
-    attrs = dict(getattr(value, "__dict__", None) or {})
-    for slot in getattr(cls, "__slots__", ()) or ():
-        if isinstance(slot, str) and hasattr(value, slot):
-            attrs.setdefault(slot, getattr(value, slot))
-    for name, v in attrs.items():
-        if name.startswith("_") or name in out or callable(v) or len(out) >= 50:
-            continue
-        try:
-            out[name] = to_json(v, 18)
-        except Exception:  # noqa: BLE001
-            continue
+            if time.monotonic() - t0 > FIELDS_SECONDS:
+                return {}
+            if isinstance(inspect.getattr_static(cls, name, None), property):
+                try:
+                    v = getattr(value, name)
+                    if not callable(v):
+                        out[name] = to_json(v, 18)
+                except Exception:  # noqa: BLE001 - a property that fails or doesn't convert
+                    continue
+        attrs = dict(getattr(value, "__dict__", None) or {})
+        for slot in getattr(cls, "__slots__", ()) or ():
+            if isinstance(slot, str) and hasattr(value, slot):
+                attrs.setdefault(slot, getattr(value, slot))
+        for name, v in attrs.items():
+            if name.startswith("_") or name in out or callable(v) or len(out) >= 50:
+                continue
+            if time.monotonic() - t0 > FIELDS_SECONDS:
+                return {}
+            try:
+                out[name] = to_json(v, 18)
+            except Exception:  # noqa: BLE001
+                continue
+    finally:
+        _NO_FIELDS[0] = before
     return out
 
 
@@ -241,8 +320,25 @@ def _buildable(tp) -> bool:
     return True
 
 
-def _object_schema(cls, depth: int = 0) -> dict:
-    """A JSON shape for building cls: an object of its constructor's arguments (or one positional value)."""
+_DESCRIBING: List[type] = []   # classes whose constructor is being described right now (outermost first)
+OBJECT_SCHEMA_DEPTH = 3       # library objects inside library objects: described this many levels deep
+
+
+def _object_schema(cls) -> dict:
+    """A JSON shape for building cls: an object of its constructor's arguments (or one positional value).
+    A class that refers back to itself, or to a class already being described (vacanza/holidays: a
+    country class whose constructor hints name holiday classes that name it again), and anything deeper
+    than OBJECT_SCHEMA_DEPTH is left open instead of described forever."""
+    if cls in _DESCRIBING or len(_DESCRIBING) >= OBJECT_SCHEMA_DEPTH:
+        return {"description": f"a {getattr(cls, '__name__', 'library object')}"}
+    _DESCRIBING.append(cls)
+    try:
+        return _object_schema_of(cls)
+    finally:
+        _DESCRIBING.pop()
+
+
+def _object_schema_of(cls) -> dict:
     props = {}
     try:
         params = list(inspect.signature(cls).parameters.values())
@@ -256,7 +352,7 @@ def _object_schema(cls, depth: int = 0) -> dict:
         if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD):
             continue
         s = None
-        if p.name in hints and depth < 2:
+        if p.name in hints:
             s = schema_for_type(hints[p.name])[0]
         if s is None and p.default is not p.empty:
             s = schema_for_value(p.default)[0]
@@ -836,7 +932,7 @@ def _run_units(snippets, ns: dict, rec: "Recorder", pkg: str, start: int = 0) ->
             unit["label"] = _callee(call.func) if call is not None else (target or _first_call(tree, ns, pkg) or "run")
             unit["callee"] = call
         except BaseException as exc:  # noqa: BLE001
-            unit["error"] = f"{type(exc).__name__}: {exc}"[:200]
+            unit["error"] = _exc_text(exc, 200)
         finally:
             rec.current_expect = None
     return units
@@ -939,7 +1035,33 @@ def _slice(units: List[dict], t: int, ns: Optional[dict] = None, given: frozense
     return sorted(keep)
 
 
-def _literal(node) -> Tuple[bool, Any]:
+FOLD_OPS = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod)
+
+
+def _folded(node) -> Optional[float]:
+    """Arithmetic on number constants (asa=20 / 60): its value, else None."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+        return node.value
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        v = _folded(node.operand)
+        return None if v is None else (-v if isinstance(node.op, ast.USub) else v)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, FOLD_OPS):
+        a, b = _folded(node.left), _folded(node.right)
+        if a is None or b is None:
+            return None
+        ops = {ast.Add: lambda: a + b, ast.Sub: lambda: a - b, ast.Mult: lambda: a * b, ast.Div: lambda: a / b,
+               ast.FloorDiv: lambda: a // b, ast.Mod: lambda: a % b}
+        try:
+            return ops[type(node.op)]()
+        except (ZeroDivisionError, OverflowError):
+            return None
+    return None
+
+
+def _literal(node, fold: bool = False) -> Tuple[bool, Any]:
+    if fold and isinstance(node, ast.BinOp):
+        v = _folded(node)
+        return (True, v) if v is not None else (False, None)
     if isinstance(node, (ast.Constant, ast.Tuple, ast.List, ast.Dict, ast.UnaryOp)):
         try:
             v = ast.literal_eval(node)
@@ -958,9 +1080,14 @@ def _literal(node) -> Tuple[bool, Any]:
 class _Params(ast.NodeTransformer):
     """Turn the use case's literal values into named inputs (with the README's values as defaults)."""
 
-    def __init__(self, ns: dict, pkg: str, rename: Optional[Dict[str, str]] = None):
+    def __init__(self, ns: dict, pkg: str, rename: Optional[Dict[str, str]] = None,
+                 defaulted: frozenset = frozenset()):
         self.ns, self.pkg, self.params, self.rename = ns, pkg, {}, rename or {}
         self.in_target = False   # literals of the documented call itself are its required inputs
+        self.setup_data = False  # a setup step that builds the object the call uses (G.add_edges_from([...]))
+        self.overridable = False  # a step building the object the call runs on (queue = ErlangC(transactions=100))
+        self.defaulted = defaulted   # the call's parameters that have a default: values for them are settings
+        self.sole = False            # the call takes exactly one parameter
 
     def _name(self, base: str) -> str:
         base = re.sub(r"\W", "_", base).strip("_") or "value"
@@ -976,16 +1103,22 @@ class _Params(ast.NodeTransformer):
                                                ctx=ast.Load()), node)
 
     def _add(self, base: str, value: Any, node, file: bool = False, imagey: bool = False):
-        if len(self.params) >= MAX_PARAMS or not (self.in_target or file or base in self.rename.values()):
+        named = base in self.rename.values()
+        setup = not (self.in_target or file or named) and self.setup_data and _dataset(value)
+        setup = setup or not (self.in_target or file or named) and self.overridable   # optional, example's value
+        if len(self.params) >= MAX_PARAMS or not (self.in_target or file or named or setup):
             return node   # setup constants stay as documented
         name = self._name(base)
-        self.params[name] = {"value": value, "file": file, "image": imagey,
-                             "required": self.in_target or file or base in self.rename.values()}
+        setting = not file and not setup and base in self.defaulted   # alpha=0.85: optional, documented default
+        if setting and self.defaulted == {base} and self.sole and isinstance(value, (int, float))                 and not isinstance(value, bool):
+            setting = False   # env.run(until=2): the call's only parameter, a number that controls the run
+        self.params[name] = {"value": value, "file": file, "image": imagey, "setting": setting,
+                             "required": (self.in_target or file or named) and not setting}
         return self._sub(name, node)
 
     def visit_Assign(self, node):
         if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and not node.targets[0].id.startswith("_"):
-            ok, v = _literal(node.value)
+            ok, v = _literal(node.value, fold=self.overridable)
             if ok:
                 tid = node.targets[0].id
                 node.value = self._add(self.rename.get(tid, tid), v, node.value)
@@ -1021,7 +1154,7 @@ class _Params(ast.NodeTransformer):
             except (TypeError, ValueError):
                 labels = {}
         for i, a in enumerate(list(node.args)):
-            ok, v = _literal(a)
+            ok, v = _literal(a, fold=self.overridable and ours)
             if not ok:
                 continue
             file = name in READERS and isinstance(v, str) and (os.path.exists(v) or bool(FILE_EXT.search(v)))
@@ -1032,10 +1165,63 @@ class _Params(ast.NodeTransformer):
             node.args[i] = self._add(base, v, a, file=file, imagey=imagey)
         if ours:
             for kw in node.keywords:
-                ok, v = _literal(kw.value) if kw.arg else (False, None)
+                ok, v = _literal(kw.value, fold=self.overridable) if kw.arg else (False, None)
                 if ok:
                     kw.value = self._add(kw.arg, v, kw.value)
         return node
+
+
+def _data_like(value: Any) -> bool:
+    """A collection (an edge list, a table, a series): data a caller would replace, not a constant."""
+    np = sys.modules.get("numpy")
+    if np is not None and isinstance(value, np.ndarray):
+        return value.size >= 2
+    return isinstance(value, (list, tuple, dict)) and len(value) >= 2
+
+
+def _fills_object(tree) -> bool:
+    """obj.method(...) as a statement of its own: it fills in an object (G.add_edges_from([...]))."""
+    st = tree.body[0] if len(tree.body) == 1 else None
+    return isinstance(st, ast.Expr) and isinstance(st.value, ast.Call) and isinstance(st.value.func, ast.Attribute)         and isinstance(st.value.func.value, ast.Name)
+
+
+def _dataset(value: Any) -> bool:
+    """Data a setup step loads into an object: a list of values or a collection of records, not a single
+    record such as a bounding box tuple (idx.insert(0, (0, 0, 1, 1)) stays as documented)."""
+    np = sys.modules.get("numpy")
+    if np is not None and isinstance(value, np.ndarray):
+        return value.size >= 2
+    if isinstance(value, dict):
+        return len(value) >= 2
+    if isinstance(value, list):
+        return len(value) >= 2
+    return isinstance(value, tuple) and len(value) >= 2 and all(isinstance(v, (list, tuple, dict)) for v in value)
+
+
+def _sole_parameter(unit: dict, ns: dict) -> bool:
+    """The documented call's function takes exactly one parameter (self, *args and **kwargs aside)."""
+    call = unit.get("callee")
+    if call is None or not _pure_chain(call.func):
+        return False
+    try:
+        target = eval(compile(ast.Expression(call.func), "<chain>", "eval"), ns)  # noqa: S307 - names only
+        params = [p for p in inspect.signature(target).parameters.values()
+                  if p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)]
+    except BaseException:  # noqa: BLE001
+        return False
+    return len(params) == 1
+
+
+def _defaulted(unit: dict, ns: dict) -> frozenset:
+    """Parameters of the documented call that have a default value (alpha, max_iter): its settings."""
+    call = unit.get("callee")
+    if call is None or not _pure_chain(call.func):
+        return frozenset()
+    try:
+        target = eval(compile(ast.Expression(call.func), "<chain>", "eval"), ns)  # noqa: S307 - names only
+        return frozenset(p.name for p in inspect.signature(target).parameters.values() if p.default is not p.empty)
+    except BaseException:  # noqa: BLE001
+        return frozenset()
 
 
 def _arg_names(unit: dict, ns: dict) -> Dict[str, str]:
@@ -1192,20 +1378,52 @@ def _fed_by(units: List[dict], t: int, keep: List[int]) -> set:
     return out
 
 
+def _builds_receiver(units: List[dict], t: int, keep: List[int]) -> set:
+    """The setup statements that build or fill the object the documented call runs on, and what they are
+    made from: queue = ErlangC(transactions=100, aht=3) for queue.required_positions(...); sf =
+    StatsForecast(...), sf.fit(df), df = ..., counts = [...] for sf.predict(...). Imports never count."""
+    call = units[t].get("callee")
+    if call is None:
+        return set()
+    base = call.func
+    while isinstance(base, (ast.Attribute, ast.Call)):
+        base = base.value if isinstance(base, ast.Attribute) else base.func
+    if not isinstance(base, ast.Name) or base is call.func:
+        return set()   # a plain function call: nothing is built for it to run on
+    names, out = {base.id}, set()
+    for j in sorted((k for k in keep if k < t), reverse=True):
+        tree = units[j]["tree"]
+        if tree is None or not tree.body or isinstance(tree.body[0], (ast.Import, ast.ImportFrom)):
+            continue
+        st = tree.body[0]
+        fills = isinstance(st, ast.Expr) and isinstance(st.value, ast.Call) and isinstance(st.value.func, ast.Attribute)             and isinstance(st.value.func.value, ast.Name) and st.value.func.value.id in names   # sf.fit(df)
+        if _names(tree, ast.Store) & names or fills:
+            out.add(j)
+            names |= _names(tree, ast.Load) - _bound_here(tree)
+    return out
+
+
 def _use_case(units: List[dict], t: int, ns: dict, pkg: str) -> dict:
     """The workflow (spec) that replays use case `t` with its literal values as inputs."""
     import copy
     data = _data_inputs(units, t, ns)
     keep = _slice(units, t, ns, frozenset(data))
     rename = _arg_names(units[t], ns)
-    tr = _Params(ns, pkg, rename)
+    tr = _Params(ns, pkg, rename, _defaulted(units[t], ns))
+    generated = units[t].get("block", 0) >= 3000   # a generated example (synthesized for this import)
+    tr.sole = _sole_parameter(units[t], ns)
     extras: List[dict] = []
     trees = {j: copy.deepcopy(units[j]["tree"]) for j in keep}
     done: Dict[int, str] = {}
     feeds = _fed_by(units, t, keep)
+    builds = _builds_receiver(units, t, keep) if generated else set()
     for j in [t] + [k for k in keep if k != t]:   # the documented call names its inputs first
         tree = trees[j]
         tr.in_target = j == t or j in feeds
+        # generated examples only: README/docs discovery stays as it was (their setup lists stay constants)
+        tr.setup_data = generated and j != t and j not in feeds and _fills_object(tree)
+        # generated examples: the values that build the object the call runs on can be changed by the caller
+        tr.overridable = j in builds and j != t and j not in feeds
         if j == t and units[t].get("printed"):
             import textwrap
             body = ast.unparse(ast.fix_missing_locations(tr.visit(tree)))
@@ -1267,7 +1485,8 @@ def _use_case(units: List[dict], t: int, ns: dict, pkg: str) -> dict:
             schema = {}
         dv = v if not isinstance(v, tuple) else list(v)
         params.append({"name": name, "schema": schema if p["required"] else {**schema, "default": dv},
-                       "convert": conv, "required": p["required"], "default": dv})
+                       "convert": conv, "required": p["required"], "default": dv,
+                       **({"setting": True} if p.get("setting") else {})})
     return {"kind": "workflow", "module": pkg, "program": "\n".join(lines), "params": params,
             **({"wrapper": _WRAPPER[0]} if _WRAPPER else {})}
 
@@ -1316,7 +1535,7 @@ def _wrapper_tests(mod) -> Tuple[List[Tuple[str, Optional[str], int]], List[str]
                     _seed()
                     exec(compile(ex.source, "<wrapper example>", "exec"), tns)  # noqa: S102 - sandbox
             except BaseException as exc:  # noqa: BLE001
-                failures.append(f"{name}(): `{ex.source.strip()[:80]}` raised {type(exc).__name__}: {str(exc)[:160]}")
+                failures.append(f"{name}(): `{ex.source.strip()[:80]}` raised {_exc_text(exc)}")
                 break
         snippets += [(ex.source, None, 2000 + k) for ex in examples]
     return snippets, failures
@@ -1326,13 +1545,24 @@ def _run_check(check: str, ns: dict) -> Optional[str]:
     """A generated example's own check (asserts about `result`): None if it passes, else why not."""
     if not (check or "").strip():
         return "it has no check"
+    env = dict(ns)
+    import math as _math
+    import statistics as _statistics
+    env.setdefault("math", _math)
+    env.setdefault("statistics", _statistics)
+    if "np" not in env:
+        try:
+            import numpy
+            env["np"] = numpy
+        except ImportError:
+            pass
     try:
         with _Budget(EXAMPLE_SECONDS):
-            exec(compile(check, "<check>", "exec"), dict(ns))  # noqa: S102 - generated code, in the sandbox
+            exec(compile(check, "<check>", "exec"), env)  # noqa: S102 - generated code, in the sandbox
     except AssertionError as exc:
         return f"its check failed ({str(exc)[:120] or check.strip().splitlines()[0][:120]})"
     except BaseException as exc:  # noqa: BLE001
-        return f"its check raised {type(exc).__name__}: {str(exc)[:120]}"
+        return f"its check raised {_exc_text(exc, 120)}"
     return None
 
 
@@ -1386,6 +1616,77 @@ def _only_shows(tree) -> bool:
     return len(tree.body) == 1 and isinstance(tree.body[0], ast.Expr) and isinstance(tree.body[0].value, ast.Call)         and isinstance(tree.body[0].value.func, ast.Name) and tree.body[0].value.func.id in ("print", "display", "pprint")
 
 
+def _is_data_param(p: dict) -> bool:
+    """An input a caller sends to have work done on it, not a tuning setting or an optional extra."""
+    return not p.get("extra") and not p.get("setting")
+
+
+def _bumped(value: Any) -> Any:
+    """The same data with every number changed (None when it holds no numbers)."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value * 2 + 1
+    if isinstance(value, float):
+        return value * 1.5 + 1.0
+    if isinstance(value, (list, tuple)):
+        items = [_bumped(v) for v in value]
+        return None if all(i is None for i in items) else [v if i is None else i for v, i in zip(value, items)]
+    if isinstance(value, dict):
+        items = {k: _bumped(v) for k, v in value.items()}
+        return None if all(i is None for i in items.values()) else {k: value[k] if i is None else i
+                                                                     for k, i in items.items()}
+    return None
+
+
+def _data_variants(value: Any) -> List[Any]:
+    """Different data of the same shape, to see whether the operation's result depends on it."""
+    out: List[Any] = []
+    if isinstance(value, bool) or value is None:
+        return out
+    if isinstance(value, str):
+        return [value + " x"] if value.strip() else []
+    bumped = _bumped(value)
+    if bumped is not None:
+        out.append(bumped)
+    if isinstance(value, list) and len(value) >= 2:
+        out += [value[:-1], list(reversed(value))]
+    if isinstance(value, dict):
+        rev = {k: list(reversed(v)) if isinstance(v, list) else v for k, v in value.items()}
+        if rev != value:
+            out.append(rev)
+        if len(value) >= 2:
+            out.append(dict(list(value.items())[:-1]))   # one entry fewer
+    return [v for v in out if v != value]
+
+
+def _insensitive(spec: dict, sample: dict, got: Any) -> Optional[str]:
+    """Why the operation isn't useful: run with different data, it returns the very same result. Only
+    when at least two variations ran (a variation the library rejects says nothing either way)."""
+    per_param = []
+    for p in spec["params"]:
+        if _is_data_param(p) and not p.get("file") and p.get("convert") != "file" and p["name"] in sample:
+            per_param.append([(p["name"], v) for v in _data_variants(sample[p["name"]])[:3]])
+    tries = [x for round_ in zip(*[q + [None] * (3 - len(q)) for q in per_param]) for x in round_ if x][:4]
+    ran = 0
+    for name, v in tries:
+        if _out_of_time():
+            return None
+        try:
+            with _Budget(EXAMPLE_SECONDS):
+                out = to_json(run_workflow(spec, {**sample, name: v}))
+        except BaseException:  # noqa: BLE001 - not valid data for this library
+            continue
+        ran += 1
+        if not _close(out, got):
+            return None
+    if ran >= 2:
+        names = sorted({n for n, _ in tries})
+        return (f"it returns the same result for different {', '.join(names)[:80]}, so its inputs don't "
+                f"change anything")
+    return None
+
+
 def _replay_fresh(spec: dict, sample: dict) -> Any:
     """Replay a use case in a new interpreter, as a real call would run it: the README's later examples
     (add_filter(...), caches, global settings) can't affect it. _MISSING if it fails."""
@@ -1432,13 +1733,17 @@ def _returns_itself(u: dict, ns: dict) -> bool:
 
 
 def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = None,
-                check: bool = True, start: int = 0) -> Tuple[Optional[dict], List[str]]:
-    """The first documented use case (README order, from `start`) that replays through the production
-    path with the documented result. Returns (result, what failed)."""
+                check: bool = True, start: int = 0, end: Optional[int] = None,
+                objects: Optional[bool] = None) -> Tuple[Optional[dict], List[str]]:
+    """The first documented use case (README order, from `start` up to `end`) that replays through the
+    production path with the documented result. Returns (result, what failed). objects=False: only
+    results that are JSON as they are; objects=True: only library objects (returned as their fields)."""
     tried = []
     for t, u in enumerate(units):
         if t < start:
             continue
+        if end is not None and t >= end:
+            break
         if not (u["ok"] and u["related"] and u["value"] is not None) or UTILITY.match(u.get("label") or ""):
             continue
         made = _value_node(u["tree"])[1]
@@ -1456,6 +1761,8 @@ def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = Non
         try:
             want = to_json(u["value"])
         except OutputError:
+            continue
+        if objects is not None and objects == _plain_json(u["value"]):
             continue
         cut = len(json.dumps(want)) > 200_000
         if cut and not _data_inputs(units, t, ns):
@@ -1501,6 +1808,11 @@ def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = Non
             tried.append(f"{u.get('label')}(): the documented example takes no inputs, so it would always "
                          f"return the same thing")
             continue
+        if not any(_is_data_param(p) for p in spec["params"]):
+            tried.append(f"{u.get('label')}(): its only inputs are settings ("
+                         + ", ".join(p["name"] for p in spec["params"] if not p.get("extra"))[:80]
+                         + "), not data to work on")
+            continue
         _progress(f"replaying documented example {t + 1} ({u.get('label')}) to check its result")
         sample = {p["name"]: p["default"] for p in spec["params"]
                   if not p.get("extra") and (p["required"] or not p.get("file"))}
@@ -1515,13 +1827,24 @@ def _documented(units: List[dict], ns: dict, pkg: str, only: Optional[str] = Non
             if got is _MISSING:
                 tried.append(f"{u['label']}(): replaying the example raised {type(exc).__name__}: {str(exc)[:120]}")
                 continue
-        if not _close(got, want):
-            fresh = _replay_fresh(spec, sample)   # a fresh process, like a real call (no state from later examples)
-            if fresh is not _MISSING and _close(fresh, want):
-                got = fresh
+            fresh = got
+        else:
+            # A real call runs in a new process: an example that only gives its result after other README
+            # steps changed the library's global settings (setup(mu=...), a global backend) isn't repeatable.
+            fresh = _replay_fresh(spec, sample)
+        if fresh is not _MISSING:
+            if not _close(fresh, want):
+                tried.append(f"{u['label']}(): in a fresh process the example returns {json.dumps(fresh)[:80]}, "
+                             f"not the documented {json.dumps(want)[:80]} (it depends on state set by other steps)")
+                continue
+            got = fresh
         if not _close(got, want):
             tried.append(f"{u['label']}(): replaying the example returned {json.dumps(got)[:80]}, not "
                          f"{json.dumps(want)[:80]} (not repeatable)")
+            continue
+        same = _insensitive(spec, sample, got)
+        if same:
+            tried.append(f"{u['label']}(): {same}")
             continue
         schema = {"type": "object", "properties": {p["name"]: p["schema"] for p in spec["params"]},
                   "required": [p["name"] for p in spec["params"] if p["required"]]}
@@ -2178,9 +2501,8 @@ def discover(payload: dict) -> dict:
                 "reason": f"Importing the package failed: {type(exc).__name__}: {exc}"[:500]}
 
     cands = _candidates(module, pkg)
-    if not cands:
-        return {"ok": False, "code": "no_callable_function",
-                "reason": "The package exposes no public functions or classes with public methods to call."}
+    # A compiled package (C++/Rust classes) can show no Python-level functions: its README and generated
+    # examples still run; only when none of them works is there nothing to call.
     rec = Recorder()
     undo = _instrument(cands, module, pkg, rec)
     readme = payload.get("readme") or ""
@@ -2240,6 +2562,8 @@ def discover(payload: dict) -> dict:
         groups = ([] if payload.get("skip_docs") else groups) + [(gen, "synthesized_example")]
     units: List[dict] = []
     found, tried_docs, path = None, [], None
+    spans: List[Tuple[int, str, int]] = []   # (first unit, path, block) of each block that ran (and passed its check)
+    outcomes: Dict[int, str] = {}   # generated example (block id) -> what happened to it
     try:
         for group, path in groups:
             blocks: Dict[int, list] = {}
@@ -2251,17 +2575,34 @@ def discover(payload: dict) -> dict:
                     break
                 first = len(units)
                 units += _run_units(b, ns, rec, pkg, start=first)
-                if b[0][2] in checks:   # a generated example: it must do what it claims
-                    broken = next((u["error"] for u in units[first:] if u.get("error")), None)
-                    why = f"it raised {broken}" if broken else _run_check(checks[b[0][2]], ns)
+                bid = b[0][2]
+                if bid in checks:   # a generated example: it must do what it claims
+                    broken = next((u for u in units[first:] if u.get("error")), None)
+                    why = (f"`{ast.unparse(broken['tree']).splitlines()[0][:120] if broken.get('tree') else '?'}` "
+                           f"raised {broken['error'][:900]}") if broken else _run_check(checks[bid], ns)
                     if why:
-                        tried_docs.append(f"generated example {b[0][2] - 2999}: {why}")
+                        tried_docs.append(f"generated example {bid - 2999}: {why}")
+                        outcomes[bid] = why
                         continue
-                found, tried = _documented(units, ns, pkg, only=only, start=first)
+                spans.append((first, path, bid))
+                # Results that are data first; a library object (returned as its public fields) only when
+                # no example returns data: add_depot()'s Depot is setup next to penalised_cost()'s number.
+                found, tried = _documented(units, ns, pkg, only=only, start=first, objects=False)
                 tried_docs += tried
+                if bid in checks:
+                    outcomes[bid] = "became the operation" if found is not None else (
+                        "; ".join(tried) or "it ran and passed its check, but no step returned a result to publish")
                 if found is not None:
                     break
             if found is not None:
+                break
+        for k, (first, path, bid) in enumerate(spans if found is None else []):
+            end = spans[k + 1][0] if k + 1 < len(spans) else None
+            found, tried = _documented(units, ns, pkg, only=only, start=first, end=end, objects=True)
+            tried_docs += tried
+            if found is not None:
+                if bid in checks:
+                    outcomes[bid] = "became the operation"
                 break
     finally:
         _restore(undo)
@@ -2286,8 +2627,15 @@ def discover(payload: dict) -> dict:
                 first = ast.unparse(u["tree"]).splitlines()[0][:100]
                 tried_docs.append(f"documented example {u['i'] + 1} `{first}` raised {u['error'][:200]}")
     context = _context(scored)
+    if not cands and found is None:
+        return {"ok": False, "code": "no_callable_function", "tried": tried_docs[:10], "context": context,
+                "reason": "The package exposes no public functions or classes with public methods to call"
+                          + (" (" + "; ".join(tried_docs[:3]) + ")" if tried_docs else "") + "."}
+    generated = [{"example": bid - 2999, "outcome": why[:800]} for bid, why in sorted(outcomes.items())]
     if found is not None:
         found["candidates"], found["context"] = ranked, context
+        if generated:
+            found["generated"] = generated
         return found
     if not entry:
         pool = [c for c in scored if c["params"] is not None and not c["excluded"]] or \
@@ -2307,6 +2655,7 @@ def discover(payload: dict) -> dict:
                   if tried_docs else
                   " (no runnable example that calls the package was found in the README or docstrings)"))
         return {"ok": False, "code": "choose_operation", "candidates": names, "operations": operations,
+                "generated": generated,
                 "tried": tried_docs[:10], "ranking": ranked, "context": context,
                 "reason": (why + ", so Cognex can't tell which operation is intended. Choose one with entry_point: "
                            + ", ".join(names[:10]) + ".")[:1500]}

@@ -38,7 +38,12 @@ RULES = """Rules for the code:
   The caller will replace those literals with their own data, so put the data in literals or in
   variables built from literals, never generated at random.
 - Use the package's real public API exactly as its signatures and docs show. Import what you use.
-- Build and configure any objects the operation needs first (constructor arguments, attributes)."""
+- Build and configure any objects the operation needs first (constructor arguments, attributes).
+- The data the operation works on (the points, the graph's edges, the preferences) must be a literal that
+  a caller can replace: passed to the call, or loaded by a setup call such as `G.add_edges_from([...])`.
+  Never build it in a loop or with a comprehension. Tuning options go as keyword arguments.
+- The check runs on the Python value of `result` (before any JSON conversion: dict keys keep their type)
+  and must import every module it uses (e.g. `import numpy as np`)."""
 
 
 def enabled() -> bool:
@@ -115,7 +120,8 @@ def wrapper(pkg: str, goal: Optional[str], readme: str, context: List[dict],
               "    >>> result = function_name(<small realistic literal inputs>)\n"
               "    >>> assert <a check that proves it did the intended job>\n"
               "Put the most useful function first. 1-4 functions, no classes, no module-level work besides "
-              "imports. Do not print.\n\n" + RULES)
+              "imports. Do not print. Each function's data parameters (what it works on) have no default "
+              "value; only tuning options have defaults.\n\n" + RULES)
     prompt = (_context_text(pkg, goal, readme, context)
               + ("\nThese attempts already failed:\n" + "\n".join(f"- {t}" for t in (tried or [])[:8]) + "\n" if tried else "")
               + ("\nThe first function must do what the user wants." if goal else ""))

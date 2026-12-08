@@ -199,7 +199,11 @@ def main() -> int:
     ap.add_argument("--test-customer", action="store_true", help="import under a fresh test customer, not the operator")
     ap.add_argument("--report", help="write the full results as JSON here")
     ap.add_argument("--wait", type=int, default=5400, help="seconds to wait for all imports (default 5400)")
+    ap.add_argument("--one-at-a-time", action="store_true", help="submit the next repo only when the last finished")
+    ap.add_argument("--compare", help="an earlier --report: list every repo that is worse now (no longer Ready, "
+                                      "or Ready with a different operation)")
     args = ap.parse_args()
+    active = 1 if args.one_at_a_time else MAX_ACTIVE
 
     expect = json.loads(Path(args.expect).read_text()) if args.expect else None
     urls = list(args.urls)
@@ -226,7 +230,7 @@ def main() -> int:
     ids, results, queue = {}, {}, list(urls)
     t0 = time.time()
     while len(results) < len(urls) and time.time() - t0 < args.wait:
-        while queue and len([u for u in ids if u not in results]) < MAX_ACTIVE:   # Cognex runs 3 per owner
+        while queue and len([u for u in ids if u not in results]) < active:   # Cognex runs 3 per owner
             url = queue[0]
             st, imp = owner.submit(url, choices.get(repo_of(url)), goals.get(repo_of(url)))
             if st == 429 or imp.get("error") == "too_many_active_imports":
@@ -270,6 +274,10 @@ def main() -> int:
         Path(args.report).write_text(json.dumps({repo_of(u): results[u] for u in urls}, indent=1, default=str),
                                      encoding="utf-8")
 
+    worse = compare(args.compare, {repo_of(u): results[u] for u in urls}) if args.compare else []
+    if args.compare:
+        print("\ncompared with " + args.compare + ": " + ("nothing is worse" if not worse else
+                                                           "WORSE:\n  " + "\n  ".join(worse)))
     if expect:   # regression: what worked must keep working; other changes are listed
         regressions, changes = [], []
         for r in expect["repos"]:
@@ -282,8 +290,24 @@ def main() -> int:
                                          "REGRESSIONS:\n  " + "\n  ".join(regressions)))
         if changes:
             print("changed (not regressions):\n  " + "\n  ".join(changes))
-        return 1 if regressions else 0
-    return 0
+        return 1 if regressions or worse else 0
+    return 1 if worse else 0
+
+
+def compare(path: str, now: dict) -> list:
+    """Repos worse than in an earlier report: Ready before and not now, or Ready with another operation."""
+    before = json.loads(Path(path).read_text(encoding="utf-8"))
+    out = []
+    for repo, old in before.items():
+        new = now.get(repo)
+        if new is None or old.get("status") != "ready":
+            continue
+        if new.get("status") != "ready":
+            out.append(f"{repo}: was Ready ({old.get('function')}), now {classify(new)}: "
+                       f"{((new.get('failure') or {}).get('reason') or '')[:160]}")
+        elif (old.get("function") or "").split("(")[0] != (new.get("function") or "").split("(")[0]:
+            out.append(f"{repo}: operation changed from {old.get('function')} to {new.get('function')}")
+    return out
 
 
 if __name__ == "__main__":

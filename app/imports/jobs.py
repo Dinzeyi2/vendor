@@ -29,7 +29,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import jsonschema
 
 from app import accounts, catalog, db, manifests
-from app.imports import configs, github, installer, licensing, packaging, plan as plans, profiles, runtimes, sandbox
+from app.imports import (configs, github, installer, licensing, packaging, plan as plans, precheck, profiles,
+                         runtimes, sandbox)
 from app.imports.github import ImportFailure
 
 log = logging.getLogger("uvicorn.error")
@@ -107,8 +108,11 @@ def public_view(row: Dict[str, Any], base_url: str) -> Dict[str, Any]:
             "worker_profile": (row.get("spec") or {}).get("profile", "standard"),
             **({"assets_source": row["spec"]["assets_source"]} if (row.get("spec") or {}).get("assets_source") else {}),
             **({"verified_asset": row["spec"]["verified_asset"]} if (row.get("spec") or {}).get("verified_asset") else {}),
-            **{k: row["spec"][k] for k in ("alternatives", "package_source", "entry_point_ignored", "path")
+            **{k: row["spec"][k] for k in ("alternatives", "package_source", "entry_point_ignored", "path",
+                                           "pinned_from", "suggested_operation", "operation_changed")
                if (row.get("spec") or {}).get(k)},
+            **({"generated_attempts": row["spec"]["generated"]} if (row.get("spec") or {}).get("generated") else {}),
+            **({"goal_unmet": True} if goal_unmet(row.get("spec"), row.get("goal")) else {}),
             # how the operation was found; an auto-wrapped one shows the generated code it runs
             **({"auto_wrapped": True, "wrapper_code": row["spec"]["wrapper"]}
                if (row.get("spec") or {}).get("wrapper") else {}),
@@ -168,8 +172,13 @@ def submit(customer_id: str, url: str, entry_point: Optional[str] = None,
         if existing:
             row = _row(existing)
             new_config = row.get("config_hash") is not None and row["config_hash"] != configs.current_hash(ref.full_name)
-            if row["status"] == "failed" and (retry or new_config or (entry_point and entry_point != row["entry_point"])
-                                              or (goal and goal != row.get("goal"))):
+            rerun_failed = row["status"] == "failed" and (retry or new_config or (entry_point and entry_point !=
+                                                                                 row["entry_point"])
+                                                          or (goal and goal != row.get("goal")))
+            new_goal = row["status"] == "ready" and goal and goal != row.get("goal")   # a different operation wanted
+            # Ready with a documented example only because nothing generated for its goal worked: retry tries again
+            unmet = row["status"] == "ready" and retry and goal_unmet(row.get("spec"), row.get("goal"))
+            if rerun_failed or new_goal or unmet:
                 fresh = conn.execute(
                     f"UPDATE github_imports SET status = 'queued', stage = 'queued', failure_code = NULL, "
                     f"failure_reason = NULL, failure_details = NULL, operation = NULL, manifest = NULL, spec = NULL, "
@@ -545,6 +554,121 @@ def _http_verify(customer_id: str, import_id: str, operation: str, inputs: dict)
 VERIFY: Callable[[str, str, str, dict], Tuple[int, dict]] = _http_verify  # tests swap in an in-process client
 
 
+# -- pinned operations: a repo that was Ready keeps its operation on re-import ------------------------
+# Imports made under the current Ready rules carry this stamp. Imports from before generated examples
+# (no "path") are pinned too; the ones made in between, under rules later found too weak (an operation
+# whose only input was a tuning setting; pins taken from the oldest imports), never are.
+RELEASE_FIRST = ("native", "container", "conda")   # runtimes a published Python wheel replaces
+READY_RULES = 4
+PORTABLE_SPEC = ("kind", "module", "function", "program", "params", "init", "wrapper", "path", "package_source")
+
+
+def goal_unmet(spec: Optional[Dict[str, Any]], goal: Optional[str]) -> bool:
+    """Ready with a README/docs example although the import has a goal and generated examples and wrappers
+    were tried: none of them did the goal, so the documented use case was kept as a fallback."""
+    spec = spec or {}
+    return bool(goal) and spec.get("path") in ("readme_example", "docs_example") and bool(spec.get("generated"))
+
+
+def _pinned(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """This repo's latest Ready import whose operation is a documented (or generated, tested) use case
+    that discovery chose: no entry point, same goal. Never an old import from before use cases were
+    required (those exposed whatever function came first)."""
+    if row.get("entry_point"):
+        return None
+    with db.pool().connection() as conn:
+        r = conn.execute(
+            "SELECT id, spec, manifest, example_response FROM github_imports WHERE repo_full_name = %s "
+            "AND status = 'ready' AND entry_point IS NULL AND COALESCE(goal, '') = %s AND id <> %s "
+            "AND spec->>'kind' = 'workflow' "
+            "AND NOT (COALESCE(goal, '') <> '' AND spec->>'path' IN ('readme_example', 'docs_example') "
+            "AND spec ? 'generated') "   # a fallback that didn't meet its goal is never kept (goal_unmet)
+            "AND ((spec->>'ready_rules')::int >= %s OR spec->>'path' IS NULL) ORDER BY ready_at DESC NULLS LAST LIMIT 1",
+            (row["repo_full_name"], row.get("goal") or "", row["id"], READY_RULES)).fetchone()
+    if r is None or not r[1] or not r[2]:
+        return None
+    results = (r[3] or {}).get("results") or [{}]
+    if not isinstance(results[0].get("output"), dict):
+        return None
+    return {"id": str(r[0]), "spec": r[1], "manifest": r[2], "output": results[0]["output"]}
+
+
+def _pinned_result(pin: Dict[str, Any], plan: Dict[str, Any], build: Dict[str, Any], key: str
+                   ) -> Tuple[Optional[Dict[str, Any]], str]:
+    """The pinned operation on this build, if it still returns its saved result: (result, why not)."""
+    from app.imports.runner import _close
+    old, m = pin["spec"], pin["manifest"]
+    spec = {k: old[k] for k in PORTABLE_SPEC if k in old}
+    if spec.get("module") != build.get("module") and not str(spec.get("module", "")).startswith(
+            str(build.get("module")) + "."):
+        return None, f"the package is now '{build.get('module')}', not '{spec.get('module')}'"
+    sample = m["example"]["inputs"]
+    res = {"spec": spec, "function": old.get("function") or "run", "summary": m.get("summary") or "",
+           "input_schema": m["input_schema"], "sample_inputs": sample, "sample_output": pin["output"],
+           "signature": old.get("signature"),
+           "_raw": {**spec, "input_schema": m["input_schema"], "sample_inputs": sample,
+                    "sample_output": pin["output"], "expected_checked": True}}
+    try:
+        _check_result(res, build)
+    except ImportFailure as exc:
+        return None, exc.reason
+    prof = profiles.get(plan.get("profile", "standard"))
+    full = {**spec, "build_key": key, "runtime": plan["runtime"], "profile": plan["profile"],
+            "build_dir": str(runtimes.builds_dir() / key)}
+    out = runtimes.call(full, build, sample, timeout=prof["call_timeout"])
+    if not out.get("ok"):
+        return None, f"calling it failed: {str(out.get('error'))[:200]}"
+    if not _close(out.get("output"), pin["output"]):
+        return None, f"it now returns {json.dumps(out.get('output'))[:120]}, not {json.dumps(pin['output'])[:120]}"
+    return res, ""
+
+
+def _discover_pinned(row: Dict[str, Any], plan: Dict[str, Any], build: Dict[str, Any], key: str = ""
+                     ) -> Dict[str, Any]:
+    """Discovery, but a repo that was Ready before keeps the operation it had (never silently swapped):
+    when discovery now picks something else, that becomes a suggestion; when the pinned operation no
+    longer works on this commit, the new one is used and the change is recorded with the reason."""
+    pin = _pinned(row) if plan.get("runtime") == "python" else None
+    failure = None
+    try:
+        res = runtimes.discover(plan, build, row["entry_point"], goal=row.get("goal"))
+    except ImportFailure as exc:
+        if pin is None:
+            raise
+        res, failure = None, exc
+    if pin is None or (res is not None and res.get("signature") == pin["spec"].get("signature")):
+        return res
+    pinned, why = _pinned_result(pin, plan, build, key or row.get("build_key") or "")
+    if pinned is not None:
+        pinned["spec"]["pinned_from"] = pin["id"]
+        if res is not None:
+            pinned["spec"]["suggested_operation"] = {"function": str(res.get("signature") or "")[:300],
+                                                     "path": str((res.get("spec") or {}).get("path") or "")[:40]}
+        log.info("import %s: kept the pinned operation %s", row["id"], pin["spec"].get("signature"))
+        return pinned
+    if failure is not None:
+        raise failure
+    res["spec"]["operation_changed"] = {"was": str(pin["spec"].get("signature") or "")[:300],
+                                        "why": f"the earlier operation no longer works on this commit: {why}"[:500]}
+    return res
+
+
+def _detect(src: Path, ref: "github.RepoRef", commit: str, config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The build plan for the fetched tree."""
+    plan = plans.detect(src, ref.repo, config)
+    plan["repo_name"], plan["repo_full_name"] = ref.repo, ref.full_name
+    if plan["runtime"] in RELEASE_FIRST and not (config or {}).get("runtime"):
+        # a C/C++ (or conda/Docker) repository that publishes its own Python package: install that
+        # wheel; never build C/C++ from source when a wheel exists (google/or-tools -> ortools)
+        own = runtimes.released_python_project(src, plan, runtimes._readme(src))
+        if own:
+            plan.update({"runtime": "python", "pypi_project": own, "built_as": plan["runtime"], "root": "",
+                         "python": {"build": False, "build_requires": [], "scripts": {}, "name": own}})
+    if plan["runtime"] == "python" and not plan.get("version"):
+        plan["version_hint"] = github.version_hint(ref, commit)
+    return plan
+
+
 def process(row: Dict[str, Any]) -> None:
     import_id = row["id"]
     work = imports_dir() / str(import_id)
@@ -552,7 +676,7 @@ def process(row: Dict[str, Any]) -> None:
     try:
         ref = github.parse_url(row["repo_url"])
         _update(import_id, stage="fetching")
-        FETCH(ref, row["commit_sha"], src)
+        FETCH(ref, row["commit_sha"], src)   # without git submodules: fetched below only if a build needs them
         _update(import_id, stage="reading_license")  # recorded for attribution; never accepts or rejects
         files = licensing.license_files(src)
         spdx, lic, holders = licensing.attribution(files, src)
@@ -561,11 +685,27 @@ def process(row: Dict[str, Any]) -> None:
         _update(import_id, stage="analyzing", license_spdx=spdx, license_text=lic["text"][:200_000] if lic else None)
         config = configs.get(ref.full_name)
         _update(import_id, config_hash=plans.config_hash(config))
-        plan = plans.detect(src, ref.repo, config)
-        plan["repo_name"] = ref.repo
-        if plan["runtime"] == "python" and not plan.get("version"):
-            plan["version_hint"] = github.version_hint(ref, row["commit_sha"])
+        plan = _detect(src, ref, row["commit_sha"], config)
+        if (src / ".gitmodules").is_file():
+            # Submodules are source code for a build. A project whose own prebuilt wheel is installed instead
+            # (Nixtla/statsforecast: eigen from GitLab) never needs them, so they're never fetched.
+            if runtimes.prebuilt_release(src, plan):
+                plan["submodules_skipped"] = True
+            else:
+                _update(import_id, stage="fetching")
+                SUBMODULES(ref, row["commit_sha"], src)
+                plan = _detect(src, ref, row["commit_sha"], config)   # they can hold what detection reads
         _update(import_id, runtime=plan["runtime"], plan=plan)
+        started = time.monotonic()   # the pre-check: can it run here at all? (seconds, before any build)
+        blocked = precheck.check(src, plan, runtimes._readme(src / plan["root"] if plan.get("root") else src)
+                                 or runtimes._readme(src))
+        if blocked:
+            note = {**blocked, "seconds": round(time.monotonic() - started, 2)}
+            if plan["runtime"] not in plans.AVAILABLE:   # keeps what a repo configuration could fill in
+                details = dict(plans.unavailable(plan).details)
+                raise ImportFailure("runtime_not_available", f"This repository {blocked['reason']}.",
+                                    **details, precheck=note)
+            raise ImportFailure("unsupported_requirement", f"This repository {blocked['reason']}.", precheck=note)
         if plan["runtime"] not in plans.AVAILABLE:
             raise plans.unavailable(plan)
         files_count = sum(len(f) for _, _, f in os.walk(src))
@@ -592,7 +732,14 @@ def process(row: Dict[str, Any]) -> None:
             _update(import_id, plan=plan)
         log.info("import %s: %s build %s (%s)", import_id, plan["runtime"], key[:12], "reused" if reused else "built")
         _update(import_id, stage="discovering", build_key=key, pins=build.get("pins") or [])
-        res = runtimes.discover(plan, build, row["entry_point"], goal=row.get("goal"))
+        try:
+            res = _discover_pinned(row, plan, build, key)
+        except ImportFailure as exc:   # over the standard profile's memory: the large profile, once
+            if plan["profile"] != "standard" or exc.code not in ("insufficient_resources", "sandbox_crashed")                     or "memory" not in exc.reason:
+                raise
+            plan["profile"] = "large"
+            _update(import_id, plan=plan)
+            res = _discover_pinned(row, plan, build, key)
         if build.get("undeclared"):   # dependencies installed during discovery: record their pins
             _update(import_id, pins=build.get("pins") or [])
         _check_result(res, build)
@@ -602,7 +749,8 @@ def process(row: Dict[str, Any]) -> None:
         manifest = _manifest(name, row, plan, res, spdx, holders, has_license_file=lic is not None)
         manifests.parse(manifest)  # same format checks as built-in operations
         spec = {**res["spec"], "build_key": key, "runtime": plan["runtime"], "profile": plan["profile"],
-                "build_dir": str(runtimes.builds_dir() / key), "signature": res.get("signature")}
+                "build_dir": str(runtimes.builds_dir() / key), "signature": res.get("signature"),
+                "ready_rules": READY_RULES}
         _update(import_id, stage="verifying", operation=name, manifest=manifest, spec=spec)
         status, body = VERIFY(row["customer_id"], str(import_id), name, res["sample_inputs"])
         result = (body.get("results") or [{}])[0] if isinstance(body, dict) else {}
@@ -657,7 +805,12 @@ def _with_requirements(exc: ImportFailure, src: Path) -> ImportFailure:
                          discovery={"code": exc.code, "reason": exc.reason[:600]}, **keep)
 
 
-FETCH: Callable = github.download  # tests swap in a local fixture copier
+def _fetch(ref: "github.RepoRef", commit: str, dest: Path) -> Path:
+    return github.download(ref, commit, dest, submodules=False)
+
+
+FETCH: Callable = _fetch  # the commit without its submodules; tests swap in a local fixture copier
+SUBMODULES: Callable = github.fetch_submodules
 
 
 class ImportWorker(threading.Thread):
@@ -679,7 +832,30 @@ class ImportWorker(threading.Thread):
             if row is None:
                 self.stop.wait(self.poll_s)
                 continue
-            process(row)
+            done = threading.Event()
+            beat = threading.Thread(target=_heartbeat, args=(row["id"], self.instance, done),
+                                    name="github-imports-heartbeat", daemon=True)
+            beat.start()
+            try:
+                process(row)
+            finally:
+                done.set()
+                beat.join(timeout=5)
+
+
+HEARTBEAT_S = 60.0   # a running import renews its claim this often, so only a dead worker's job is retried
+
+
+def _heartbeat(import_id, instance, done: threading.Event) -> None:
+    """While this worker is processing an import, keep its claim fresh: STALE_AFTER_S then means 'nobody
+    has been working on it for 30 minutes', never 'a long discovery is still running'."""
+    while not done.wait(HEARTBEAT_S):
+        try:
+            with db.pool().connection() as conn:
+                conn.execute("UPDATE github_imports SET claimed_at = now() WHERE id = %s AND claimed_by = %s "
+                             "AND status = 'running'", (import_id, instance))
+        except Exception as exc:  # noqa: BLE001 - a database hiccup: the next beat tries again
+            log.warning("import heartbeat failed: %s", type(exc).__name__)
 
 
 def enabled() -> bool:

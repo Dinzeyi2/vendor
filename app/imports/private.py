@@ -58,9 +58,10 @@ def capabilities_for(customer_id: str, scope: Optional[str] = None) -> Dict[str,
                          "AND stage = 'verifying'))", (scope_id, customer_id))
     else:
         where, params = "customer_id = %s AND status = 'ready'", (customer_id,)
-    with db.pool().connection() as conn:
+    with db.pool().connection() as conn:   # oldest Ready first: the newest import of a repo comes last
         rows = conn.execute(f"SELECT id, operation, manifest, spec, pins, repo_url, repo_full_name, commit_sha, plan "
-                            f"FROM github_imports WHERE {where} AND operation IS NOT NULL", params).fetchall()
+                            f"FROM github_imports WHERE {where} AND operation IS NOT NULL "
+                            f"ORDER BY ready_at NULLS FIRST, created_at", params).fetchall()
     out: Dict[str, Tuple[Capability, Any]] = {}
     for iid, op, manifest, spec, pins, url, full_name, commit, plan in rows:
         try:
@@ -116,7 +117,9 @@ def _ensure_artifacts(import_id: str, pins, url: str, commit: str) -> Path:
     lock = _build_locks.setdefault(import_id, threading.Lock())
     with lock:  # rebuild after a redeploy wiped the disk: same commit, same pinned wheels
         if not (work / "ready.json").is_file():
+            from app.imports.jobs import SUBMODULES
             FETCH(github.parse_url(url), commit, work / "src")
+            SUBMODULES(github.parse_url(url), commit, work / "src")   # these imports always had their submodules
             installer.reinstall(list(pins), work / "site")
             (work / "ready.json").write_text(json.dumps({"commit": commit, "pins": list(pins)}))
     return work
@@ -129,10 +132,15 @@ def _build_for(spec: Dict[str, Any], plan: Optional[Dict[str, Any]], url: str, c
         return json.loads(path.read_text())
     if not plan:
         raise github.ImportFailure("internal_error", "the import has no build plan to rebuild from")
-    from app.imports.jobs import FETCH
+    from app.imports.jobs import FETCH, SUBMODULES
     tmp = Path(tempfile.mkdtemp(prefix="cognex-rebuild-", dir=str(runtimes.builds_dir().parent)))
     try:
+        # A rebuild reproduces what the import recorded, whatever the import code does today: its git
+        # submodules unless it skipped them, and the package source it used (rebuild_source).
         src = FETCH(github.parse_url(url), commit, tmp / "src")
+        if not plan.get("submodules_skipped"):
+            SUBMODULES(github.parse_url(url), commit, src)
+        plan = {**plan, "rebuild_source": spec.get("package_source") or "source"}
         _, info, _ = runtimes.build(src, plan, commit, pins=list(pins or []) or None)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

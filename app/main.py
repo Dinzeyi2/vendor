@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import secrets
 import time
@@ -12,15 +13,15 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Literal, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, Security, status
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, Response, Security, status
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app import accounts, async_jobs, billing, catalog, db, discovery, router
+from app import accounts, async_jobs, billing, catalog, catalog_collections, db, discovery, ratelimit, router
 from app.imports import jobs as import_jobs, private as private_imports
 from app.account_api import router as account_router
-from app.billing_api import error_response, router as billing_router
+from app.billing_api import error_response, require_operator, router as billing_router
 from app.errors import OperationError
 from app.registry import CAPABILITIES, OPERATIONS, WORKERS, lookup, warm_list
 from app.workers import WorkerFailure
@@ -196,8 +197,18 @@ def _published_safe() -> Dict[str, Any]:
         return {}
 
 
-def _discoverable(caller: Optional[Caller], base: str) -> List[Dict[str, Any]]:
-    """Every operation this caller can run: built-in, published, then the caller's own imports."""
+def _discoverable(caller: Optional[Caller], base: str, collection: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Every operation this caller can run: built-in, published, then the caller's own imports; with a
+    collection, only that collection's operations, in its order (unknown collection: 404)."""
+    items = None
+    if collection is not None:
+        try:
+            found = catalog_collections.get(collection) if db.configured() else None
+        except db.DatabaseUnavailable:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="catalog store unavailable") from None
+        if found is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"unknown collection '{collection}'")
+        items = found["items"]
     operator = caller is not None and caller.kind == "operator"
     ops = []
     for name, spec in OPERATIONS.items():
@@ -212,15 +223,21 @@ def _discoverable(caller: Optional[Caller], base: str) -> List[Dict[str, Any]]:
         ops.append(item)
     published = _published_safe()
     ops += [discovery.describe(cap, base) for cap, _ in published.values()]
+    own: Dict[str, Any] = {}
     if caller is not None and caller.owner is not None and caller.owner.kind == "customer":
-        ops += [discovery.describe(cap, base, private=True) for name, (cap, _)
-                in private_imports.capabilities_for(caller.owner.customer_id).items() if name not in published]
-    return ops
+        own = {n: v for n, v in private_imports.capabilities_for(caller.owner.customer_id).items() if n not in published}
+        ops += [discovery.describe(cap, base, private=True) for cap, _ in own.values()]
+    if items is None:
+        return ops
+    repo_of = {n: spec.library for n, (_, spec) in {**published, **own}.items()}
+    return catalog_collections.select(ops, items, repo_of, list(published) + list(reversed(list(own))))
 
 
 @app.get("/v1/operations")
 def list_operations(request: Request, response: Response,
-                    caller: Optional[Caller] = Depends(optional_caller)):
+                    caller: Optional[Caller] = Depends(optional_caller),
+                    collection: Optional[str] = Query(default=None, max_length=40,
+                                                      description="List only this product's collection")):
     """Discovery for apps and AI app builders: every operation you can run, with its purpose, when to
     use it, required inputs, optional settings, and a working POST /v1/execute request and response.
 
@@ -228,34 +245,68 @@ def list_operations(request: Request, response: Response,
     own private imports are added. Newly published operations appear within seconds.
     `catalog_version` (also the ETag) changes whenever the list changes; send If-None-Match to get
     304 when nothing changed. Compatibility aliases are accepted by /v1/execute but not listed.
+    `?collection=NAME` lists only a product's collection (e.g. scheduling), in its order.
     """
     base = discovery.base_url(request)
-    ops = _discoverable(caller, base)
+    ops = _discoverable(caller, base, collection)
     ver = discovery.version(ops)
     headers = {"ETag": f'"{ver}"', "Cache-Control": "no-cache"}
     if request.headers.get("if-none-match", "").strip('W/ "') == ver:
         return Response(status_code=304, headers=headers)
     response.headers.update(headers)
-    return {"catalog_version": ver, "count": len(ops), "credits_per_operation": catalog.CREDITS_PER_OPERATION,
+    return {"catalog_version": ver, "count": len(ops), **({"collection": collection} if collection else {}),
+            "credits_per_operation": catalog.CREDITS_PER_OPERATION,
             "how_to_call": discovery.how_to_call(base, MAX_TASKS), "operations": ops,
             "open_source_acknowledgements": "/v1/open-source"}
 
 
 @app.get("/v1/operations/{name}")
-def get_operation(name: str, request: Request, caller: Optional[Caller] = Depends(optional_caller)):
+def get_operation(name: str, request: Request, caller: Optional[Caller] = Depends(optional_caller),
+                  collection: Optional[str] = Query(default=None, max_length=40)):
     """One operation's discovery entry (by its name or a compatibility alias)."""
     base = discovery.base_url(request)
-    found = discovery.find(_discoverable(caller, base), name)
+    found = discovery.find(_discoverable(caller, base, collection), name)
     if found is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"unknown operation '{name}'; see GET /v1/operations")
     return {**found, "how_to_call": discovery.how_to_call(base, MAX_TASKS)}
 
 
+def _collections_call(fn, *args):
+    if not db.configured():
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="catalog store not configured")
+    try:
+        return fn(*args)
+    except catalog_collections.CollectionError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
+    except db.DatabaseUnavailable:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="catalog store unavailable") from None
+
+
+@app.get("/v1/admin/collections", dependencies=[Depends(require_operator)], include_in_schema=False)
+def admin_collections():
+    """Every catalog collection with its items (operator)."""
+    return {"collections": list(_collections_call(catalog_collections.all_collections).values())}
+
+
+@app.put("/v1/admin/collections/{name}", dependencies=[Depends(require_operator)], include_in_schema=False)
+def admin_put_collection(name: str, body: Dict[str, Any] = Body(...)):
+    """Create or replace a collection: {"title": ..., "items": [{"repo": "owner/repo"} | {"operation": NAME}]}.
+    It narrows GET /v1/operations?collection=NAME; nothing is deleted or blocked."""
+    return _collections_call(catalog_collections.put, name, body)
+
+
+@app.delete("/v1/admin/collections/{name}", dependencies=[Depends(require_operator)], include_in_schema=False)
+def admin_delete_collection(name: str):
+    if not _collections_call(catalog_collections.delete, name):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"unknown collection '{name}'")
+    return {"deleted": name}
+
+
 @app.get("/v1/open-source")
 def open_source() -> Dict[str, Any]:
     """Public: the open-source projects behind the operations, with their licenses (attribution page)."""
-    projects = [{"operation": e.name, "project": e.built_on.project, "license": e.built_on.license,
-                 "copyright": e.built_on.copyright, "source": e.built_on.source} for e in catalog.ENTRIES]
+    projects = [{"operation": e.name, "project": b.project, "license": b.license, "copyright": b.copyright,
+                 "source": b.source} for e in catalog.ENTRIES for b in e.projects]
     published = _published_safe()
     projects += [{"operation": name, "project": cap.built_on.project, "license": cap.built_on.license,
                   "copyright": cap.built_on.copyright, "source": cap.built_on.source}
@@ -282,6 +333,17 @@ class _Plan:
         return self.done is None
 
 
+def _precheck(ref: str, inputs: Dict[str, Any]) -> Optional[str]:
+    """A manifest's precheck (module:function): None, or why the inputs are invalid (OperationError)."""
+    import importlib
+    module, fn = ref.split(":")
+    try:
+        problem = getattr(importlib.import_module(module), fn)(inputs)
+    except OperationError as exc:
+        return str(exc)
+    return problem if isinstance(problem, str) and problem else None
+
+
 def _plan(task: Task, private: Optional[Dict[str, Any]] = None) -> _Plan:
     private = private or {}
     if task.operation is not None:
@@ -300,6 +362,8 @@ def _plan(task: Task, private: Optional[Dict[str, Any]] = None) -> _Plan:
         public, spec = found
         cap = CAPABILITIES.get(public)
         problem = router.validation_error(cap, task.inputs) if cap else None
+        if not problem and cap is not None and cap.precheck:
+            problem = _precheck(cap.precheck, task.inputs)
         if problem:  # rejected before running, so not charged
             return _Plan(task, echo=task.operation, done={"status": "error", "error_type": "invalid_input",
                                                           "error": problem})
@@ -363,7 +427,7 @@ async def _run(plan: _Plan, diagnostics: bool, on_start: Optional[Callable[[], N
 
 @app.post("/v1/execute", response_model=ExecuteResponse, response_model_exclude_none=True,
           responses={402: {"description": "insufficient_credits: nothing was run"}})
-async def execute(request: ExecuteRequest, caller: Caller = Depends(require_api_key)):
+async def execute(request: ExecuteRequest, response: Response, caller: Caller = Depends(require_api_key)):
     """Run all tasks concurrently; tasks for the same library are queued on that library's worker.
 
     A task names an operation, or gives a plain-English `request` plus `data`; Cognex then picks
@@ -380,6 +444,15 @@ async def execute(request: ExecuteRequest, caller: Caller = Depends(require_api_
     loop = asyncio.get_running_loop()
     reservation: Optional[billing.Reservation] = None
     owner = caller.owner
+    if owner is not None and owner.kind == "customer":   # per-key rate limit: nothing runs or is charged
+        allowed, cap, left, retry = ratelimit.check(str(owner.key_id))
+        if allowed and cap:
+            response.headers.update(ratelimit.headers(cap, left, 0.0))
+        if not allowed:
+            return JSONResponse(status_code=429, headers=ratelimit.headers(cap, 0, retry), content={
+                "error": "rate_limited", "limit_per_minute": cap, "retry_after_s": max(1, math.ceil(retry)),
+                "message": f"Too many requests for this API key: the limit is {cap} per minute. "
+                           f"Try again in {max(1, math.ceil(retry))} s, or send several tasks in one request."})
     private: Dict[str, Any] = {}   # imported operations this caller may use (published + its own)
     checking = owner is not None and owner.kind == "import_check"
     if checking or any(t.request is not None or lookup(t.operation) is None for t in request.tasks):
@@ -407,7 +480,7 @@ async def execute(request: ExecuteRequest, caller: Caller = Depends(require_api_
                 return res
             queued[p.task.id] = res
     runnable = [p for p in plans if p.runnable and p.task.id not in queued]
-    cost = len(runnable) * catalog.CREDITS_PER_OPERATION
+    cost = sum(_credits(p) for p in runnable)
     if owner is not None and owner.kind == "customer" and cost and billing.enforced():
         max_seconds = sum(min(p.task.timeout_s or p.spec.default_timeout, p.spec.max_timeout) for p in runnable) + 120
         try:
@@ -419,10 +492,11 @@ async def execute(request: ExecuteRequest, caller: Caller = Depends(require_api_
 
     charged = 0
     try:
-        on_start = reservation.mark_started if reservation else None
+        def on_start_of(p: "_Plan") -> Optional[Callable[[], None]]:
+            return (lambda: reservation.mark_started(_credits(p))) if reservation is not None else None
         direct = [p for p in plans if p.task.id not in queued]
         ran = dict(zip([p.task.id for p in direct],
-                       await asyncio.gather(*(_run(p, caller.kind == "operator", on_start) for p in direct))))
+                       await asyncio.gather(*(_run(p, caller.kind == "operator", on_start_of(p)) for p in direct))))
         results = [queued.get(p.task.id) or ran[p.task.id] for p in plans]
     finally:
         if reservation is not None:  # charge started operations, release the rest (also on errors)
@@ -437,6 +511,58 @@ async def execute(request: ExecuteRequest, caller: Caller = Depends(require_api_
     return ExecuteResponse(results=results)
 
 
+# -- Cognex Scheduling: REST paths onto the same operations (same key, rate limit, validation and credits) --
+SCHEDULE_HTTP = {"timeout": 504, "invalid_input": 400}
+
+
+async def _schedule(operation: str, body: Dict[str, Any], response: Response, caller: "Caller"):
+    if not isinstance(body, dict):
+        return JSONResponse(status_code=400, content={"error": "invalid_input", "message": "the body must be a JSON object"})
+    task = Task(id="schedule", operation=operation, inputs=body)
+    out = await execute(ExecuteRequest(tasks=[task]), response, caller)
+    if isinstance(out, Response):   # 429 rate_limited, 402 insufficient_credits: as /v1/execute answers them
+        return out
+    r = out.results[0]
+    if r.status == "ok":
+        return r.output
+    code = SCHEDULE_HTTP.get(r.error_type or "", 500)
+    return JSONResponse(status_code=code, content={"error": r.error_type, "message": r.error})
+
+
+@app.post("/v1/schedule/build", tags=["scheduling"], responses={402: {"description": "insufficient_credits"}})
+async def schedule_build(response: Response, body: Dict[str, Any] = Body(...), caller: Caller = Depends(require_api_key)):
+    """Build a schedule: {people, resources, slots, rules} -> {status, schedule, rules_met, soft_score}.
+    The same as POST /v1/execute with operation scheduling.build (2 credits)."""
+    return await _schedule("scheduling.build", body, response, caller)
+
+
+@app.post("/v1/schedule/repair", tags=["scheduling"], responses={402: {"description": "insufficient_credits"}})
+async def schedule_repair(response: Response, body: Dict[str, Any] = Body(...), caller: Caller = Depends(require_api_key)):
+    """Repair a schedule after a change, moving as few people as possible:
+    {people, resources, slots, rules, current_schedule, change} -> {status, schedule, changes, ...}.
+    The same as POST /v1/execute with operation scheduling.repair (2 credits)."""
+    return await _schedule("scheduling.repair", body, response, caller)
+
+
+@app.post("/v1/schedule/free_slots", tags=["scheduling"], responses={402: {"description": "insufficient_credits"}})
+async def schedule_free_slots(response: Response, body: Dict[str, Any] = Body(...), caller: Caller = Depends(require_api_key)):
+    """Open slots for booking: {resources, bookings, slot_length, window, ...} -> {free, count, truncated, closed}.
+    The same as POST /v1/execute with operation scheduling.free_slots (1 credit)."""
+    return await _schedule("scheduling.free_slots", body, response, caller)
+
+
+@app.get("/v1/schedule/rules", tags=["scheduling"])
+def schedule_rules() -> Dict[str, Any]:
+    """The rule blocks: a JSON schema and an example for each (free, no key needed)."""
+    from app.scheduling import rules as schedule_rules_mod
+    return schedule_rules_mod.catalog()
+
+
+def _credits(p: "_Plan") -> int:
+    """What a task costs when it runs: its operation's `credits` (1 unless the manifest says otherwise)."""
+    return int(getattr(p.spec, "credits", catalog.CREDITS_PER_OPERATION))
+
+
 def _runs_as_job(p: "_Plan", private: Dict[str, Any]) -> bool:
     if p.task.run_async is not None:
         return bool(p.task.run_async)
@@ -449,11 +575,10 @@ async def _start_job(p: "_Plan", caller: "Caller", private: Dict[str, Any]):
     loop = asyncio.get_running_loop()
     owner = caller.owner
     reservation = None
-    if owner is not None and owner.kind == "customer" and billing.enforced():
+    if owner is not None and owner.kind == "customer" and billing.enforced() and _credits(p):
         max_seconds = min(p.task.timeout_s or p.spec.default_timeout, p.spec.max_timeout) + 120
         try:
-            reservation = await loop.run_in_executor(_executor, billing.reserve, owner, catalog.CREDITS_PER_OPERATION,
-                                                     max_seconds)
+            reservation = await loop.run_in_executor(_executor, billing.reserve, owner, _credits(p), max_seconds)
         except billing.BillingError as exc:
             return error_response(exc)
     job_id = await loop.run_in_executor(_executor, async_jobs.create, owner.customer_id if owner else None,
@@ -465,7 +590,8 @@ async def _start_job(p: "_Plan", caller: "Caller", private: Dict[str, Any]):
                 "operation": _usage_name(result, private), "status": result.status,
                 "error_type": result.error_type, "duration_ms": result.duration_ms}], charged)
 
-    async_jobs.start(job_id, lambda on_start: _run(p, caller.kind == "operator", on_start), reservation, record)
+    async_jobs.start(job_id, lambda on_start: _run(p, caller.kind == "operator", on_start), reservation, record,
+                     _credits(p))
     return TaskResult(id=p.task.id, operation=p.echo, routing=p.routing, status="queued", job_id=str(job_id),
                       duration_ms=0.0)
 

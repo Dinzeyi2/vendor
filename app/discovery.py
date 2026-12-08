@@ -73,7 +73,7 @@ def describe(cap: Capability, base: str, private: bool = False) -> Dict[str, Any
         "operation": cap.name,
         "purpose": cap.summary,
         "when_to_use": when_to_use(cap),
-        "credits": catalog.CREDITS_PER_OPERATION,
+        "credits": cap.credits,
         "required_inputs": [_field(n, props.get(n, {})) for n in required],
         "optional_settings": [_field(n, p) for n, p in props.items() if n not in required] + [{
             "name": "timeout_s", "type": "number", "where": "task (next to operation and inputs)",
@@ -108,7 +108,7 @@ def how_to_call(base: str, max_tasks: int) -> Dict[str, Any]:
                          "English) + data; Cognex picks the operation, or answers status needs_clarification "
                          "with one question (free).",
         "batch": f"Up to {max_tasks} tasks per request run concurrently; results come back in the same order.",
-        "credits": f"{catalog.CREDITS_PER_OPERATION} credit per task that runs. Unknown operations, invalid "
+        "credits": "Each operation's `credits` per task that runs (1 for most). Unknown operations, invalid "
                    f"inputs and clarifications are free. 402 insufficient_credits means nothing ran.",
         "result": "Each result has id, operation, status (ok | error | needs_clarification) and output, or "
                   "error_type (invalid_input, unknown_operation, timeout, operation_failed, ...) and error.",

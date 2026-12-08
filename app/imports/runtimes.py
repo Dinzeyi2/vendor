@@ -30,6 +30,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from app.config import ROOT, node_bin, node_headers, npm_cli, tool
 from app.imports import installer, packaging, profiles, repodocs, sandbox, sources, weights
 from app.imports.github import ImportFailure
+from app.imports import plan as plans
 from app.imports.plan import NeedsConfig, NeedsRuntime
 
 BUILD_TIMEOUT = int(os.environ.get("COGNEX_BUILD_TIMEOUT", "1500"))
@@ -172,6 +173,10 @@ def _discovered(res: Dict[str, Any]) -> Dict[str, Any]:
     details = {"candidates": res["candidates"][:10]} if isinstance(res.get("candidates"), list) else {}
     if isinstance(res.get("stderr_tail"), str) and res["stderr_tail"].strip():
         details["log_tail"] = res["stderr_tail"][-1500:]
+    if isinstance(res.get("traceback"), str) and res["traceback"].strip():   # an unexpected crash: where it happened
+        details["traceback"] = res["traceback"][-6000:]
+    if _report_of(res):   # the generated examples and wrappers that were tried: their code and errors
+        details["generated"] = res["generated"]
     if code == "needs_configuration":
         raise NeedsConfig(reason, [{"field": "operation", "why": "which function or command to call, its inputs and "
                                                                   "a sample input"}],
@@ -269,12 +274,205 @@ def _python_source_tree(proj: Path, plan: Dict[str, Any], site: Path, pins: Opti
             "package_source": "the repository's source tree (its build failed: " + failure.reason[:200] + ")"}
 
 
+def _norm_name(name: Optional[str]) -> str:
+    return re.sub(r"[^a-z0-9]", "", (name or "").lower())
+
+
+def _pypi_info(name: str) -> Optional[Dict[str, Any]]:
+    import urllib.error
+    import urllib.request
+    try:
+        with urllib.request.urlopen(urllib.request.Request(f"https://pypi.org/pypi/{name}/json",
+                                                           headers={"User-Agent": "Cognex-Importer/1.0"}),
+                                    timeout=20) as resp:   # noqa: S310 (fixed https host)
+            return json.loads(resp.read(20 * 1024 * 1024))
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        return None
+
+
+def own_pypi_project(full_name: str, names: List[str], local: Optional[List[str]] = None,
+                     declared: Optional[List[str]] = None) -> Optional[str]:
+    """The repository's own project on PyPI: a name tried in order that is this repository's release.
+    It is when its PyPI links (homepage, source, download...) point at this very GitHub repository, or
+    when the repository itself declares the name (`declared`: its README's pip install or PyPI link, its
+    packaging) and the name is also one of its own (`local`: the repo name without separators, as ortools
+    is google/or-tools, or the folder its Python package lives in). A look-alike package is never used."""
+    want = f"github.com/{full_name}".lower()
+    local_norm = {_norm_name(n) for n in local or [] if n}
+    declared_norm = {_norm_name(n) for n in declared or [] if n}
+    for name in dict.fromkeys(n for n in names if n and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", n)):
+        data = _pypi_info(name)
+        if data is None:
+            continue
+        info = data.get("info") or {}
+        links = [info.get("home_page"), info.get("download_url"), *(info.get("project_urls") or {}).values()]
+        for link in links:
+            url = re.sub(r"^https?://(www\.)?", "", str(link or "").strip().lower()).rstrip("/")
+            url = url.removesuffix(".git")
+            if url == want or url.startswith(want + "/") or url.startswith(want + "#"):
+                return str(info.get("name") or name)
+        if _norm_name(name) in local_norm and _norm_name(name) in declared_norm:
+            return str(info.get("name") or name)
+    return None
+
+
+PIP_INSTALL = re.compile(r"(?im)\bpip3?\s+install\s+(?:(?:-[-\w]+|--)\s+)*[\"']?"
+                         r"([A-Za-z0-9][A-Za-z0-9._-]{0,99})(?=[\s\"'\[<>=!~;`]|$)")
+PYPI_LINK = re.compile(r"(?i)(?:pypi\.org/project/|pypi\.python\.org/pypi/|img\.shields\.io/pypi/\w+/|"
+                       r"badge\.fury\.io/py/|pepy\.tech/(?:project|badge)/)([A-Za-z0-9][A-Za-z0-9._-]{0,99})")
+NOT_A_PROJECT = {"pip", "setuptools", "wheel", "upgrade", "user", "git", "requirements", "requirements.txt", "dev",
+                 "editable", "e", "r", "u"}
+
+
+def _read_text(p: Path, limit: int = 300_000) -> str:
+    try:
+        return p.read_text(encoding="utf-8", errors="replace")[:limit] if p.is_file() else ""
+    except OSError:
+        return ""
+
+
+def declared_pypi_names(src: Path, readme: Optional[str]) -> List[str]:
+    """Package names the repository itself gives, read as text: `pip install X` and PyPI links in its
+    README and install docs, then the name in pyproject.toml / setup.cfg / setup.py (root or a Python folder)."""
+    names: List[str] = []
+    docs = [src / "docs" / n for n in ("index.md", "index.rst", "installation.md", "installation.rst", "install.md")]
+    for text in [readme or ""] + [_read_text(d) for d in docs]:
+        names += [m.group(1) for m in PIP_INSTALL.finditer(text)]
+        names += [m.group(1) for m in PYPI_LINK.finditer(text)]
+    for folder in [src] + [src / d for d in plans.PYTHON_SUBDIRS]:
+        m = re.search(r"(?ms)^\[(?:project|tool\.poetry)\][^\[]*?^name\s*=\s*[\"']([^\"']+)[\"']",
+                      _read_text(folder / "pyproject.toml"))
+        if m:
+            names.append(m.group(1))
+        m = re.search(r"(?m)^\s*name\s*=\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*$", _read_text(folder / "setup.cfg"))
+        if m:
+            names.append(m.group(1))
+        m = re.search(r"\bname\s*=\s*[\"']([A-Za-z0-9][A-Za-z0-9._-]*)[\"']", _read_text(folder / "setup.py"))
+        if m:
+            names.append(m.group(1))
+    out: List[str] = []
+    for n in names:
+        n = re.sub(r"\.(svg|png|json)$", "", n.strip().rstrip(".,"))
+        if n.lower() not in NOT_A_PROJECT and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", n) and n not in out:
+            out.append(n)
+    return out[:12]
+
+
+def _local_package_names(src: Path, plan: Dict[str, Any]) -> List[str]:
+    """The repository's own names: its name, and its top-level folders that hold Python code."""
+    out = [plan.get("repo_name") or ""]
+    for folder in [src] + [src / d for d in plans.PYTHON_SUBDIRS]:
+        if not folder.is_dir():
+            continue
+        for d in folder.iterdir():
+            if d.is_dir() and not d.name.startswith((".", "_")) and \
+                    ((d / "__init__.py").is_file() or (d / "python").is_dir() or any(d.glob("*.py"))):
+                out.append(d.name)
+    return out
+
+
+def _wheel_here(files: List[Dict[str, Any]]) -> Optional[str]:
+    """The kind of wheel a worker can install among a release's files: "compiled" (Linux x86-64 for this
+    Python version, or the stable ABI), "pure" (none-any), or None."""
+    tag = f"cp{sys.version_info.major}{sys.version_info.minor}"
+    kind = None
+    for f in files or []:
+        fn = str(f.get("filename") or "")
+        if not fn.endswith(".whl") or f.get("yanked"):
+            continue
+        if "x86_64" in fn and "linux" in fn and (f"-{tag}-" in fn or "-abi3-" in fn):
+            return "compiled"
+        if fn.endswith("-none-any.whl"):
+            kind = "pure"
+    return kind
+
+
+def _has_wheel_here(data: Dict[str, Any]) -> bool:
+    """The newest release has a wheel a worker can install: pure Python, or Linux x86-64 for this
+    Python version (or the stable ABI)."""
+    return _wheel_here(data.get("urls") or []) is not None
+
+
+def prebuilt_release(src: Path, plan: Dict[str, Any]) -> Optional[str]:
+    """The project's own released wheel that python_build installs instead of building anything (so the
+    source's git submodules are never needed): the project chosen instead of a C/C++ build, or a packaged
+    project whose release (this version, else the newest, as installer.published_wheel picks it) has a
+    compiled wheel for the workers. A pure-Python wheel doesn't count: the source is built first then."""
+    if plan.get("pypi_project"):
+        return str(plan["pypi_project"])
+    py = plan.get("python") or {}
+    if plan.get("runtime") != "python" or not py.get("build") or plan.get("root_detected"):
+        return None
+    dist = _dist_name(src / plan["root"] if plan.get("root") else src, py)
+    if not dist or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", dist):
+        return None
+    data = _pypi_info(dist)
+    if not data:
+        return None
+    version = str(plan.get("version") or plan.get("version_hint") or "").lstrip("vV")
+    kind = _wheel_here((data.get("releases") or {}).get(version) or []) if version else None
+    kind = kind or _wheel_here(data.get("urls") or [])
+    return dist if kind == "compiled" else None
+
+
+def released_python_project(src: Path, plan: Dict[str, Any], readme: Optional[str]) -> Optional[str]:
+    """A repository Cognex would otherwise build from C/C++ (or can't build: conda, Docker) that publishes
+    its own Python package with a wheel for the workers: that package's name, else None."""
+    full = plan.get("repo_full_name") or ""
+    if not full:
+        return None
+    repo = plan.get("repo_name") or ""
+    declared = declared_pypi_names(src, readme)
+    own = own_pypi_project(full, declared + [repo, _norm_name(repo)], local=_local_package_names(src, plan),
+                           declared=declared)
+    if not own:
+        return None
+    data = _pypi_info(own)
+    return own if data and _has_wheel_here(data) else None
+
+
+def _repo_names(plan: Dict[str, Any], dist: Optional[str]) -> List[str]:
+    repo = plan.get("repo_name") or ""
+    bare = re.sub(r"(?i)^(python|py)[-_]|[-_](python|py)$", "", repo)
+    return [n for n in (dist, repo, bare) if n]
+
+
+def _with_submodules(src: Path, plan: Dict[str, Any], commit: str, out: Path) -> Path:
+    """Fetch the git submodules skipped at import time (a prebuilt wheel was expected) and copy the
+    project again with them."""
+    from app.imports import github
+    owner, repo = str(plan["repo_full_name"]).split("/", 1)
+    github.fetch_submodules(github.RepoRef(owner, repo, None), commit, src)
+    plan["submodules_skipped"] = False
+    shutil.rmtree(out / "src", ignore_errors=True)
+    return _copy_src(src, plan, out / "src")
+
+
 def python_build(src: Path, plan: Dict[str, Any], out: Path, commit: str, pins: Optional[List[str]]) -> Dict[str, Any]:
     py = plan["python"]
     proj = _copy_src(src, plan, out / "src")
     site = out / "site"
     site.mkdir()
     extra = list(plan.get("extra_requirements") or [])
+    version = plan.get("version") or plan.get("version_hint") or "0.0.0"
+    # a rebuild of an existing import takes a released wheel here only if the import did (rebuild_source)
+    release_ok = not plan.get("rebuild_source") or str(plan["rebuild_source"]).startswith("released")
+    if (plan.get("root_detected") or not py.get("build")) and plan.get("repo_full_name") and release_ok:
+        # No packaging at the repository's root: its own release on PyPI first (spotify/voyager, a C++
+        # library with Python bindings in python/), then the python/ folder, then the plain source tree.
+        declared = declared_pypi_names(src, _readme(src))
+        own = plan.get("pypi_project") or own_pypi_project(
+            plan["repo_full_name"], _repo_names(plan, _dist_name(proj, py)) + declared,
+            local=_local_package_names(src, plan), declared=declared)
+        pinned = next((p.split("==", 1)[1] for p in pins or [] if "==" in p and own and
+                       _norm_dist(p.split("==")[0]) == _norm_dist(own)), None)
+        released = installer.published_wheel(own, pinned or version, out / "released") if own else None
+        if released:
+            return _python_wheel(proj, plan, site, pins, extra, released, "released wheel (PyPI)")
+        if plan.get("pypi_project"):   # chosen instead of a C/C++ source build: never fall back to that build
+            raise ImportFailure("unsupported_dependency", f"The repository's Python package {own} has no wheel "
+                                "Cognex's workers can install (Linux x86-64); Cognex doesn't build C/C++ "
+                                "projects from source when they publish a package.")
     if not py.get("build"):  # plain source tree: import from the folder, wheels for dependencies
         info = packaging.analyze(proj, plan.get("repo_name", ""))
         module = plan.get("package") or info.module
@@ -286,7 +484,6 @@ def python_build(src: Path, plan: Dict[str, Any], out: Path, commit: str, pins: 
     buildenv, wheels = out / "buildenv", out / "wheels"
     buildenv.mkdir()
     wheels.mkdir()
-    version = plan.get("version") or plan.get("version_hint") or "0.0.0"
     # The project's own released wheel: compiled projects (C/C++/Cython/Rust extensions, system libraries
     # such as PROJ or libspatialindex) ship working binaries on PyPI that a build worker can't reproduce.
     dist = _dist_name(proj, py)
@@ -294,6 +491,8 @@ def python_build(src: Path, plan: Dict[str, Any], out: Path, commit: str, pins: 
                   None)
     released = installer.published_wheel(dist, pinned or version, out / "released") if dist else None
     source = "pypi" if released and not released.name.endswith("-none-any.whl") else "source"
+    if source == "source" and plan.get("submodules_skipped"):   # a build after all: it needs them
+        proj = _with_submodules(src, plan, commit, out)
     if source == "source":
         try:
             installer.install(list(py.get("build_requires") or []), buildenv)  # wheels only; skips what's installed
@@ -323,6 +522,16 @@ def python_build(src: Path, plan: Dict[str, Any], out: Path, commit: str, pins: 
     built = sorted(wheels.glob("*.whl"))
     if not built:
         raise ImportFailure("build_failed", "The build finished but produced no wheel.")
+    return _python_wheel(proj, plan, site, pins, extra, built[0],
+                         "released wheel (PyPI)" if source == "pypi" else "built from the repository")
+
+
+def _python_wheel(proj: Path, plan: Dict[str, Any], site: Path, pins: Optional[List[str]], extra: List[str],
+                  wheel: Path, package_source: str) -> Dict[str, Any]:
+    """Install one wheel (built here or the project's release) with its dependencies."""
+    py = plan["python"]
+    source = "pypi" if package_source.startswith("released") else "source"
+    built = [wheel]
     meta = _wheel_meta(built[0])
     if pins:
         installer.reinstall(pins, site)
@@ -338,7 +547,7 @@ def python_build(src: Path, plan: Dict[str, Any], out: Path, commit: str, pins: 
     keys = {norm(meta.get("name")), norm(plan.get("repo_name")), norm(py.get("name"))}
     module = wanted or next((m for m in mods if norm(m) in keys), None) or (mods[0] if len(mods) == 1 else None)
     return {"runtime": "python", "module": module, "modules": mods, "paths": [str(site)], "wheel": built[0].name,
-            "package_source": "released wheel (PyPI)" if source == "pypi" else "built from the repository",
+            "package_source": package_source,
             "readme": _readme(proj), "summary": meta.get("summary") or "", "pins": new_pins,
             "scripts": meta["scripts"] or py.get("scripts") or {}}
 
@@ -591,44 +800,93 @@ def _synthesize(plan: Dict[str, Any], build: Dict[str, Any], res: Dict[str, Any]
     if goal and res.get("ok") and _meets_goal(res, goal):
         return res
     readme, context = build.get("readme") or "", res.get("context") or []
+    if not goal and repodocs.requirements(Path(build["run_cwd"]) if build.get("run_cwd") else None, readme):
+        return res   # the repo says it needs something workers don't have (a GPU, folders): report that instead
     tried = list(res.get("tried") or [])
     run = lambda extra: sandbox.run("discover", {"module": build["module"], "repo_name": plan.get("repo_name", ""),  # noqa: E731
                                                  "readme": "", "docs": [], "skip_docs": True, **extra,
                                                  "time_budget": _discover_timeout(plan) - 30, **_py_ctx(build)},
                                     paths=build["paths"], timeout=_discover_timeout(plan), scratch_root=_scratch(),
                                     memory_mb=_mem(plan))
-    examples = synth.examples(build["module"], goal, readme, context, tried)
-    if examples:
-        got = run({"synth": examples})
+    report: List[Dict[str, Any]] = []   # every generated example and wrapper: its code and what happened
+    others: List[Dict[str, str]] = []   # with a goal: the other examples, tried only after everything for the goal
+
+    def try_examples(batch: List[Dict[str, str]], round_) -> Optional[Dict[str, Any]]:
+        got = run({"synth": batch})
+        outcomes = {g.get("example"): str(g.get("outcome") or "") for g in got.get("generated") or []
+                    if isinstance(g, dict)}
+        for k, ex in enumerate(batch):
+            report.append({"kind": "example", "round": round_, "operation": ex["operation"],
+                           "code": ex["code"][:4000], "check": ex["check"][:1000],
+                           "outcome": (outcomes.get(k + 1) or str(got.get("reason") or "not reached"))[:800]})
         if got.get("ok"):
+            got["generated"] = report
             return got
-        tried += list(got.get("tried") or [got.get("reason") or "the generated examples didn't work"])[:6]
-    else:
-        tried.append("no examples could be generated")
-    for _ in range(2):   # a wrapper; once more with what went wrong
+        tried.extend(list(got.get("tried") or [got.get("reason") or "the generated examples didn't work"])[:6])
+        return None
+
+    for round_ in (1, 2):   # examples; once more with what went wrong
+        examples = synth.examples(build["module"], goal, readme, context, tried)
+        if not examples:
+            tried.append("no examples could be generated")
+            break
+        if goal:   # only the example written for the goal (the first) may become the operation now
+            others += examples[1:]
+            examples = examples[:1]
+        got = try_examples(examples, round_)
+        if got:
+            return got
+    for attempt in (1, 2):   # a wrapper; once more with what went wrong
         code = synth.wrapper(build["module"], goal, readme, context, tried)
         if not code:
             tried.append("no wrapper could be generated")
             break
         got = run({"wrapper": code})
+        failures = [str(f) for f in got.get("failures") or []]
+        report.append({"kind": "wrapper", "attempt": attempt, "code": code[:6000],
+                       "outcome": ("became the operation" if got.get("ok") else
+                                   "; ".join(failures) or str(got.get("reason") or "it didn't work"))[:1200]})
         if got.get("ok"):
             got["wrapper"] = code
+            got["generated"] = report
             return got
-        tried += list(got.get("failures") or [got.get("reason") or "the generated wrapper didn't work"])[:4]
+        tried += (failures or [got.get("reason") or "the generated wrapper didn't work"])[:4]
+    if others and not res.get("ok"):   # nothing does the goal and nothing documented works: the alternatives
+        got = try_examples(others[:3], "other")
+        if got:
+            return got
     if res.get("ok"):   # the goal couldn't be met: keep the documented use case
-        return res
+        return {**res, "generated": report}
     out = dict(res)
+    out["generated"] = report
     out["tried"] = tried[-10:]
     out["reason"] = (str(res.get("reason") or "") + " Generated examples and a generated wrapper were also "
                      "tried: " + "; ".join(t[:160] for t in tried[-4:]))[:1500]
     return out
 
 
+def _report_of(res: Dict[str, Any]) -> bool:
+    """The trusted side's report of generated code (code + outcome), not the sandbox's own summary."""
+    g = res.get("generated")
+    return isinstance(g, list) and bool(g) and all(isinstance(x, dict) and "code" in x for x in g)
+
+
+GOAL_STOPWORDS = {"from", "with", "into", "onto", "over", "under", "between", "using", "through", "that", "this",
+                  "these", "those", "each", "list", "lists", "some", "many", "data", "given", "their", "your", "make",
+                  "find", "create", "compute", "calculate", "return", "returns", "about", "where", "which", "what",
+                  "when", "then", "than", "them", "they", "have", "will", "would", "should", "also", "only", "just",
+                  "like", "more", "most", "other", "such", "very", "value", "values", "input", "inputs", "output"}
+
+
 def _meets_goal(res: Dict[str, Any], goal: str) -> bool:
-    """A documented use case already named like the goal (e.g. goal "pagerank on edges", op "pagerank")."""
-    words = {w for w in re.findall(r"[a-z]{4,}", goal.lower())}
+    """A documented use case already named for what the goal asks: the goal's first content word, its
+    action (goal "pagerank on edges" -> op "pagerank"; goal "solve a vehicle routing problem ... total cost"
+    is not met by "penalised_cost", which only shares a later word)."""
+    words = [w for w in re.findall(r"[a-z]{4,}", goal.lower()) if w not in GOAL_STOPWORDS]
+    if not words:
+        return False
     name = re.sub(r"[^a-z]", " ", str(res.get("function") or "").lower())
-    return any(w in name.split() or w == name.replace(" ", "") for w in words)
+    return words[0] in name.split() or words[0] == name.replace(" ", "")
 
 
 # -- discovery: one entry point per runtime -----------------------------------------------------------
@@ -705,6 +963,9 @@ def discover(plan: Dict[str, Any], build: Dict[str, Any], entry_point: Optional[
                                                         "(Class.method) or documented example to expose"}],
                               {"entry_point": (res.get("candidates") or ["name"])[0]}, code="choose_operation",
                               candidates=(res.get("candidates") or [])[:12], tried=(res.get("tried") or [])[:10],
+                              **({"generated": res["generated"]} if isinstance(res.get("generated"), list)
+                                 and res["generated"] and isinstance(res["generated"][0], dict)
+                                 and "code" in res["generated"][0] else {}),
                               operations=[{k: str(o.get(k) or "")[:200] for k in ("name", "signature", "summary")}
                                           for o in (res.get("operations") or []) if isinstance(o, dict)][:12],
                               ranking=[{"name": str(r.get("name"))[:120], "score": r.get("score"),
@@ -730,6 +991,7 @@ def discover(plan: Dict[str, Any], build: Dict[str, Any], entry_point: Optional[
                              "program": res["program"], "params": res["params"],
                              **({"path": str(res["path"])[:40]} if res.get("path") else {}),
                              **({"wrapper": res["wrapper"]} if isinstance(res.get("wrapper"), str) else {}),
+                             **({"generated": res["generated"]} if _report_of(res) else {}),
                              **({"entry_point_ignored": str(res["entry_point_ignored"])[:200]}
                                 if res.get("entry_point_ignored") else {}),
                              **({"package_source": build["package_source"]} if build.get("package_source") else {})},

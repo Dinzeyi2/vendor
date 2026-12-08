@@ -140,13 +140,17 @@ def _run(sandbox_mode: str, payload: Dict[str, Any], *, paths: List[str], timeou
                                     stderr=err, env=_env(scratch), cwd=scratch, **kwargs)
             if on_start is not None:
                 on_start()
-            try:
-                proc.communicate(json.dumps(cfg).encode(), timeout=timeout)
-            except subprocess.TimeoutExpired:
-                _kill(proc)
+            cap = memory_mb or prof["memory_mb"]
+            stopped = _wait(proc, json.dumps(cfg).encode(), timeout, cap)
+            if stopped == "timeout":
                 where = _crash_context(Path(scratch))   # what was running when time ran out
                 return {"ok": False, "error_type": "timeout", "code": "timeout",
                         "error": f"operation exceeded {timeout:g}s{where}", "reason": f"exceeded {timeout:g}s{where}"}
+            if stopped:   # over its memory limit: stopped before it could starve the server and other runs
+                why = f"it used {stopped} MB of memory, more than the {cap} MB it is allowed, so it was stopped"
+                why += _crash_context(Path(scratch))
+                return {"ok": False, "error_type": "operation_failed", "code": "insufficient_resources",
+                        "error": why, "reason": why}
         with open(out_path, "rb") as fh:
             raw = fh.read(MAX_RESULT + 1)
         result = None
@@ -172,6 +176,54 @@ def _run(sandbox_mode: str, payload: Dict[str, Any], *, paths: List[str], timeou
         if owns and writable:
             _own([Path(p) for p in writable], 0)
         shutil.rmtree(scratch, ignore_errors=True)
+
+
+MEMORY_POLL_S = 0.5
+
+
+def _wait(proc, data: bytes, timeout: float, cap_mb: int):
+    """Feed the run its config and wait: None when it finished, "timeout", or the memory (MB) it reached
+    when the processes it runs together held more than `cap_mb` (resident, not address space)."""
+    import time
+    try:
+        proc.stdin.write(data)
+        proc.stdin.close()
+    except (BrokenPipeError, OSError):
+        pass
+    deadline = time.monotonic() + timeout
+    while True:
+        rss = _session_rss_mb(proc.pid)
+        if rss > cap_mb:
+            _kill(proc)
+            return rss
+        if time.monotonic() > deadline:
+            _kill(proc)
+            return "timeout"
+        try:
+            proc.wait(timeout=min(MEMORY_POLL_S, max(0.01, deadline - time.monotonic())))
+            return None
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def _session_rss_mb(sid: int) -> int:
+    """Resident memory of every process in the run's session (it starts one; Linux only, else 0)."""
+    if not os.path.isdir("/proc"):
+        return 0
+    total, page = 0, os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            with open(f"/proc/{pid}/stat", "rb") as fh:
+                fields = fh.read().rsplit(b")", 1)[1].split()
+            if int(fields[3]) != sid:   # state ppid pgrp session ...
+                continue
+            with open(f"/proc/{pid}/statm", "rb") as fh:
+                total += int(fh.read().split()[1]) * page
+        except (OSError, ValueError, IndexError):
+            continue
+    return total // (1024 * 1024)
 
 
 CONTAINER_RESERVE_MB = 768   # kept free for the server itself

@@ -494,7 +494,7 @@ def test_migrating_a_pre_migration_database_keeps_data(database_url):
             conn.execute("INSERT INTO usage_requests (id, customer_id, key_id, task_count, ok_count, error_count, "
                          "duration_ms) VALUES (%s, 'legacy-cust', %s, 1, 1, 0, 1.0)", (uuid.uuid4(), kid))
         with psycopg.connect(f"{base}/{name}") as conn:
-            assert migrate(conn) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+            assert migrate(conn) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
         with psycopg.connect(f"{base}/{name}") as conn:
             assert conn.execute("SELECT balance FROM credit_accounts WHERE customer_id = 'legacy-cust'").fetchone() == (0,)
             assert conn.execute("SELECT count(*), sum(credits_charged) FROM usage_requests").fetchone() == (1, 0)
@@ -549,3 +549,108 @@ def test_clarification_alone_needs_no_credits(database_url):
     assert r.status_code == 200 and r.json()["results"][0]["status"] == "needs_clarification"
     r = execute(k, [{"id": "run", "request": "Compare these two names", "data": ["a", "b"]}])
     assert r.status_code == 402 and r.json()["required"] == 1                          # running needs a credit
+
+
+def test_each_api_key_is_rate_limited_and_refused_requests_cost_nothing(monkeypatch, database_url):
+    from app import ratelimit
+    monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "3")
+    ratelimit.reset()
+    c = new_customer()
+    k1, k2 = new_key(c)["secret"], new_key(c)["secret"]
+    pay(c, 10)
+    for _ in range(3):
+        r = execute(k1, fuzz(1))
+        assert r.status_code == 200 and r.headers["X-RateLimit-Limit"] == "3", r.text
+    r = execute(k1, fuzz(1))
+    body = r.json()
+    assert r.status_code == 429 and body["error"] == "rate_limited" and int(r.headers["Retry-After"]) >= 1, body
+    assert "3 per minute" in body["message"]
+    assert balance(c) == 7                                    # the refused request was never charged
+    assert execute(k2, fuzz(1)).status_code == 200            # the limit is per key
+    ratelimit.reset()
+
+
+# -- per-operation credits: the scheduling module (build costs 2) --------------------------------------
+SCHEDULE = {"people": [{"id": "a", "skills": ["nurse"]}, {"id": "b", "skills": ["nurse"]}],
+            "slots": [{"id": "s", "start": "2026-03-02T09:00", "end": "2026-03-02T10:00"}],
+            "rules": [{"rule": "available", "person": "a", "days": ["TU"]}]}
+
+
+def test_schedule_build_costs_two_credits_and_a_bad_request_is_free(database_url):
+    c = new_customer()
+    key = new_key(c)["secret"]
+    pay(c, 5)
+    r = client.post("/v1/schedule/build", headers={"X-API-Key": key}, json=SCHEDULE)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "optimal" and [x["person"] for x in r.json()["schedule"]] == ["b"]
+    assert balance(c) == 3
+    out = execute(key, [{"id": "1", "operation": "scheduling.build", "inputs": SCHEDULE}]).json()["results"][0]
+    assert out["status"] == "ok", out
+    assert balance(c) == 1
+    # checked in the API process before any credit is held: unknown ids, bad rule blanks
+    bad = {**SCHEDULE, "rules": [{"rule": "available", "person": "zed"}]}
+    r = client.post("/v1/schedule/build", headers={"X-API-Key": key}, json=bad)
+    assert r.status_code == 400 and "unknown person 'zed'; persons are: a, b" in r.json()["message"], r.text
+    r = client.post("/v1/schedule/build", headers={"X-API-Key": key}, json=SCHEDULE)
+    assert r.status_code == 402 and balance(c) == 1                   # 2 needed, 1 left: nothing runs
+    assert client.post("/v1/schedule/build", json=SCHEDULE).status_code == 401
+    assert_ledger_consistent(database_url)
+
+
+def test_free_slots_cost_one_credit_and_a_bad_request_is_free(database_url):
+    c = new_customer()
+    key = new_key(c)["secret"]
+    pay(c, 2)
+    body = {"resources": ["chair"], "slot_length": 30, "window": {"start": "2026-03-02T09:00", "end": "2026-03-02T11:00"},
+            "bookings": [{"resource": "chair", "start": "2026-03-02T09:30", "end": "2026-03-02T10:00"}]}
+    r = client.post("/v1/schedule/free_slots", headers={"X-API-Key": key}, json=body)
+    assert r.status_code == 200 and [x["start"][11:] for x in r.json()["free"]] == ["09:00", "10:00", "10:30"], r.text
+    assert balance(c) == 1
+    r = client.post("/v1/schedule/free_slots", headers={"X-API-Key": key}, json={**body, "slot_length": "30"})
+    assert r.status_code == 400 and balance(c) == 1
+    r = client.post("/v1/schedule/free_slots", headers={"X-API-Key": key},
+                    json={**body, "bookings": [{"resource": "sofa", "start": "2026-03-02T09:00", "end": "2026-03-02T10:00"}]})
+    assert r.status_code == 400 and "unknown resource 'sofa'" in r.json()["message"] and balance(c) == 1
+    assert_ledger_consistent(database_url)
+
+
+def test_schedule_rules_are_free_and_discovery_shows_each_price():
+    r = client.get("/v1/schedule/rules")
+    assert r.status_code == 200 and len(r.json()["rules"]) == 8
+    c = new_customer()
+    key = new_key(c)["secret"]
+    ops = {o["operation"]: o for o in client.get("/v1/operations", headers={"X-API-Key": key}).json()["operations"]}
+    assert ops["scheduling.build"]["credits"] == 2 and ops["text.similarity"]["credits"] == 1
+
+
+def test_a_reservation_charges_each_started_operation_its_own_credits(database_url):
+    c = new_customer()
+    owner = KeyOwner(customer_id=c, key_id=uuid.UUID(new_key(c)["id"]), kind="customer")
+    pay(c, 10)
+    res = billing.reserve(owner, 5, 60)
+    res.mark_started(2)
+    res.mark_started(1)
+    res.mark_started(9)        # never more than what is held
+    assert billing.settle(res) == 5 and balance(c) == 5
+    res = billing.reserve(owner, 3, 60)
+    res.mark_started(0)        # a free operation
+    assert billing.settle(res) == 0 and balance(c) == 5
+    assert_ledger_consistent(database_url)
+
+
+def test_schedule_repair_costs_two_credits_and_a_bad_change_is_free(database_url):
+    c = new_customer()
+    key = new_key(c)["secret"]
+    pay(c, 5)
+    current = [{"slot": "s", "person": "b"}]
+    away = {"person_unavailable": {"person": "b", "from": "2026-03-02T08:00", "to": "2026-03-02T12:00"}}
+    r = client.post("/v1/schedule/repair", headers={"X-API-Key": key},
+                    json={**SCHEDULE, "rules": [], "current_schedule": current, "change": away})
+    assert r.status_code == 200, r.text
+    assert [x["person"] for x in r.json()["schedule"]] == ["a"] and r.json()["changed_assignments"] == 2
+    assert balance(c) == 3
+    r = client.post("/v1/schedule/repair", headers={"X-API-Key": key},
+                    json={**SCHEDULE, "current_schedule": current, "change": {"remove_rule": "nope"}})
+    assert r.status_code == 400 and "no rule with id 'nope'" in r.json()["message"], r.text
+    assert balance(c) == 3
+    assert_ledger_consistent(database_url)

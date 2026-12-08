@@ -324,6 +324,18 @@ V11_IMPORT_GOAL = """
 ALTER TABLE github_imports ADD COLUMN goal TEXT;
 """
 
+V12_CATALOG_COLLECTIONS = """
+-- Catalog collections: a named subset of the catalog for one product (GET /v1/operations?collection=NAME).
+-- items: [{"operation": NAME} | {"repo": "owner/repo"} | both], listed in this order.
+CREATE TABLE catalog_collections (
+    name       TEXT PRIMARY KEY,
+    title      TEXT NOT NULL,
+    items      JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+"""
+
 MIGRATIONS: List[Tuple[int, str, str]] = [
     (1, "accounts_keys_usage", V1_ACCOUNTS_KEYS_USAGE),
     (2, "prepaid_credits", V2_PREPAID_CREDITS),
@@ -336,6 +348,7 @@ MIGRATIONS: List[Tuple[int, str, str]] = [
     (9, "published_when_to_use", V9_PUBLISHED_WHEN_TO_USE),
     (10, "general_importer", V10_GENERAL_IMPORTER),
     (11, "import_goal", V11_IMPORT_GOAL),
+    (12, "catalog_collections", V12_CATALOG_COLLECTIONS),
 ]
 
 

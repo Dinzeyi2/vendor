@@ -19,8 +19,8 @@ def _requirements() -> List[str]:
     return [l.split("#", 1)[0].strip() for l in lines if l.split("#", 1)[0].strip()]
 
 
-def _pinned(cap: Capability) -> bool:
-    dep = cap.built_on.dependency
+def _pinned(cap: Capability, b=None) -> bool:
+    dep = (b or cap.built_on).dependency
     name, version = dep["name"].lower(), dep["version"]
     if dep["manager"] == "pip":
         for line in _requirements():
@@ -37,15 +37,23 @@ def _pinned(cap: Capability) -> bool:
     return False
 
 
+# Dependency names that are ordinary English words: public text may use the word ("closed on public holidays");
+# the project's own name (python-holidays) stays blocked.
+ORDINARY_WORDS = {"holidays"}
+
+
 def library_words(caps: List[Capability]) -> List[str]:
     """Names customers must never see in public text: projects, packages and original names."""
     words = set()
     for c in caps:
         words.add(c.built_on.project.split()[0].lower())
+        # projects an operation also runs: their project names (a dependency name can be an ordinary word,
+        # e.g. "holidays", which public text may use)
+        words.update(b.project.split()[0].lower() for b in c.also_built_on)
         words.add(re.split(r"[/@]", c.built_on.dependency["name"].lower().lstrip("@"))[-1])
         words.update(a.split(".")[0].lower() for a in c.aliases)
         words.update(c.runtime["internal"].split(".")[:1])
-    return sorted(w for w in words if w)
+    return sorted(w for w in words if w and w not in ORDINARY_WORDS)
 
 
 def public_text(cap: Capability) -> str:
@@ -86,15 +94,16 @@ def check(cap: Capability, caps: List[Capability]) -> List[str]:
 
     # Attribution, not approval: any license is fine, but a repo's license file must be kept.
     # A repo that ships no license file is recorded as license NOASSERTION, license_file "none".
-    lic = ROOT / cap.built_on.license_file
-    no_file = cap.built_on.license == "NOASSERTION" and cap.built_on.license_file == "none"
-    if not no_file and (not cap.built_on.license_file.startswith("licenses/") or not lic.is_file()
-                        or lic.stat().st_size < 200):
-        problems.append(f"license file {cap.built_on.license_file} is missing or empty")
-    if not _pinned(cap):
-        dep = cap.built_on.dependency
-        problems.append(f"dependency {dep['name']} {dep['version']} is not pinned exactly "
-                        f"({'requirements.txt' if dep['manager'] == 'pip' else 'workers/*/package.json'})")
+    for b in cap.projects:
+        lic = ROOT / b.license_file
+        no_file = b.license == "NOASSERTION" and b.license_file == "none"
+        if not no_file and (not b.license_file.startswith("licenses/") or not lic.is_file()
+                            or lic.stat().st_size < 200):
+            problems.append(f"license file {b.license_file} is missing or empty")
+        if not _pinned(cap, b):
+            dep = b.dependency
+            problems.append(f"dependency {dep['name']} {dep['version']} is not pinned exactly "
+                            f"({'requirements.txt' if dep['manager'] == 'pip' else 'workers/*/package.json'})")
     rt = cap.runtime
     if rt["kind"] in ("inline", "python"):
         mod = ROOT / (rt["module"].replace(".", "/") + ".py")

@@ -28,13 +28,14 @@ def projects():
     """One entry per project (several operations can share one)."""
     seen = {}
     for e in entries():
-        seen.setdefault(e.built_on.project, e.built_on)
+        for b in e.projects:
+            seen.setdefault(b.project, b)
     return list(seen.values())
 
 
 def page() -> str:
-    rows = "\n".join(f"| `{e.name}` | [{e.built_on.project}]({e.built_on.source}) | {e.built_on.license} | "
-                     f"{e.built_on.copyright} |" for e in entries())
+    rows = "\n".join(f"| `{e.name}` | [{b.project}]({b.source}) | {b.license} | "
+                     f"{b.copyright} |" for e in entries() for b in e.projects)
     mit = "\n\n".join(f"### {b.project}\n\n```text\n{text(b.license_file)}\n```"
                       for b in projects() if b.license == "MIT")
     apache = ", ".join(b.project for b in projects() if b.license == "Apache-2.0")
@@ -70,10 +71,10 @@ Used by: {apache}.
 
 def notices() -> str:
     rows = "\n".join(
-        f"| `{e.name}` | {', '.join(f'`{a}`' for a in e.aliases) or '(none)'} | [{e.built_on.project}]({e.built_on.source}) | "
-        f"{e.built_on.license} | {e.built_on.copyright} | `{e.built_on.dependency['name']}` "
-        f"{e.built_on.dependency['version']} | [{e.built_on.license_file}]({e.built_on.license_file}) |"
-        for e in entries())
+        f"| `{e.name}` | {', '.join(f'`{a}`' for a in e.aliases) or '(none)'} | [{b.project}]({b.source}) | "
+        f"{b.license} | {b.copyright} | `{b.dependency['name']}` "
+        f"{b.dependency['version']} | [{b.license_file}]({b.license_file}) |"
+        for e in entries() for b in e.projects)
     return f"""# Third-party notices
 
 The Cognex API runs the following open-source software. Each project is used under its license,

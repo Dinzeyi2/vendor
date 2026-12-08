@@ -5,6 +5,79 @@ customer API keys and prepaid credits. Deployed on Railway from `main` of github
 (https://vendor-production-41cd558f.up.railway.app); a push to `main` redeploys (8-13 min; watch
 `/health` for the commit).
 
+## Staging first
+
+Changes go to a branch, then to the `staging` branch (a Railway environment deploys it; its URL is
+`STAGING_BASE` in `.env`). `scripts/staging_check.py` runs the acceptance and regression imports one at
+a time, the built-ins (`scripts/smoke_test.py`) and the scheduling acceptance (`scripts/schedule_acceptance.py`)
+against staging, and compares the imports with `tests/baselines/`. Merge into `main`
+only when it says CLEAN; `--save-baseline` then records the run as the new baseline.
+
+## Scheduling product (the current direction)
+
+**Cognex Scheduling:** an API for building the exact scheduler a business needs, the way pages are built in
+Notion. It replaces people acting as "human constraint solvers" in spreadsheets. Calendly-style tools are too
+rigid; enterprise tools cost $50k+. It is sold through the API to builders: Lovable, Replit and Claude users,
+and agencies.
+
+Three layers:
+1. **Rule blocks:** each rule is a small JSON object with blanks (`{"rule": "buffer_after", "resource":
+   "chair", "minutes": 15}`), and each has a JSON schema. A frontend renders it as fill-in-the-blanks, and an
+   LLM can only output valid blocks.
+2. **Solver:** CP-SAT (OR-Tools) takes people, resources, slots and rule blocks and returns a schedule in
+   which every hard rule holds.
+3. **LLM translator (later, once the solver passes):** turns plain English into rule blocks, shown back in
+   plain words to confirm, with a question when something is unclear. It never builds the schedule.
+
+The first 8 rule blocks:
+1. `available`: a person only on given days/hours
+2. `requires`: a slot or resource needs N people with a skill
+3. `max_per_period`: at most N shifts per day/week/month (a person or all)
+4. `buffer_after`: minutes of buffer after every booking of a type on a resource
+5. `always_with`: a person always scheduled with one of a set of people
+6. `never_together`: A and B never in the same slot
+7. `min_rest`: at least H hours between shifts (a person or all)
+8. `prefer` (soft, weighted): a person gets/avoids slots
+
+**The module is native Cognex code, not an imported repo:**
+- `POST /v1/schedule/build {people, resources, slots, rules}` -> `{schedule, rules_met, soft_score}`
+- `POST /v1/schedule/repair {current_schedule, change}` -> the fixed schedule with as few changes as
+  possible, plus the list of changes
+- Conflicts: when the hard rules can't all hold, return the smallest conflicting set of rules in plain
+  words, plus 2-3 suggested changes (CP-SAT assumptions)
+- `POST /v1/schedule/free_slots {bookings, resources, slot_length, window}` -> open slots. It must be fast
+  (live booking) and replaces intervaltree.
+- It uses dateutil rrule (recurring), holidays (closed days) and icalendar (.ics export) inside. CPU only,
+  10 s solve limit by default.
+
+**The `scheduling` collection** holds or-tools, dateutil, holidays, icalendar, dateparser, matching and
+pyworkforce. Dropped: PyVRP (OR-Tools routing replaces it later), intervaltree (free_slots replaces it),
+statsforecast (revisit after launch). Cognex never bends to fit one repo: general fixes only, else drop or
+replace the repo.
+
+**Acceptance test (must pass on staging), the dental group:**
+- 2 clinics: Downtown (3 chairs) and Northside (2)
+- 4 dentists, 3 hygienists, 1 trainee
+- a 15-minute buffer after each appointment
+- Dr. Lee works Mon-Thu only
+- the trainee is always with Dr. Patel or Dr. Kim
+- at most 2 Saturdays per month per person
+- prefer that patients keep the same hygienist
+
+Code: `app/scheduling/` (`rules.py` rule schemas and plain words, `problem.py` request validation (also the
+manifest `precheck`, so a bad request is free), `solve.py` the CP-SAT model, `explain.py` conflicts (the smallest clashing set by deletion over CP-SAT
+assumptions, and 2-3 suggestions each tested to make the problem solvable), `check.py` the independent
+checker every schedule passes before it is returned, `repair.py` repair (fewest changed assignments
+first, then the preferences; a person away becomes an internal `unavailable` rule), `calendar.py` slot
+templates (RRULE, dateutil), closed days (public holidays, closed dates) and .ics export, `free_slots.py` open
+slots for live booking (plain Python, ~25 ms for 10,000 bookings), `samples.py` the dental group). Built-in operations `scheduling.build` and `scheduling.repair` (2 credits each, worker `scheduling`)
+and `scheduling.free_slots` (1 credit, inline in the API process) with REST paths `POST /v1/schedule/build`,
+`POST /v1/schedule/repair`, `POST /v1/schedule/free_slots`, `GET /v1/schedule/rules` (in `app/main.py`, onto the same execute path). `scripts/schedule_acceptance.py
+[BASE]` runs the dental month on staging and re-checks it locally. Manifests may set `credits` (0-10) and a
+`precheck` (`module:function`, run before credits are held), and `also_built_on` (other projects they run,
+credited on the open-source page and pinned like `built_on`).
+The plan and its status are in `PLAN.md`.
+
 ## Adding a GitHub repo
 
 When the user says **"Add this GitHub repo to Cognex: <URL>"**, follow
@@ -59,6 +132,33 @@ is Ready, private to that customer.
   with reasons; plot/print/test/setup helpers are never offered. Class methods whose constructor needs
   arguments work (constructor arguments are overridable inputs); package-class parameters are built from
   JSON (`obj:` converter); library objects in results become their public fields.
+- A crash inside the sandbox (`internal_error`) reports its traceback in `failure.details.traceback`.
+- An `AttributeError` in generated code is reported with the object's public names, and a call with wrong
+  arguments with that function's real signature (`runner._exc_text`), so
+  the next round can use the installed version's real API instead of a guessed one.
+- Generated examples get two rounds (the second sees what failed), then up to two wrappers. Every one is
+  in the import report with its code and exact outcome (`failure.details.generated`, or
+  `generated_attempts` when Ready). Checks can use `math`, `statistics` and `np` without importing them.
+- A README example counts only if a fresh process (as a real call runs) gives its documented result, and
+  examples returning data win over ones returning a library object (shown as its fields).
+- **Useful operations only:** a value passed to a parameter with a default (alpha=0.85) is an optional
+  setting; data loaded by a setup call (`G.add_edges_from([...])`) is an optional data input. An operation
+  needs at least one data input, and run with changed data it must not return the very same result
+  (`_insensitive`, at least two variations that ran). A repo stating an unsupported requirement gets
+  no generated code unless the import has a goal.
+  In a generated example, the values that build or fill the object the call runs on are optional inputs with the
+  example's values as defaults (`runner._builds_receiver`): `queue = ErlangC(transactions=100, aht=3, asa=20 / 60)`
+  for `queue.required_positions(...)`, `counts = [...]` fed in by `f.fit(counts)`. Constant arithmetic counts as a value there.
+- **Pinned operations:** a repo that was Ready keeps its operation on re-import (`jobs._discover_pinned`,
+  the first Ready import with no entry point and the same goal, made under `READY_RULES` or before
+  generated examples). A different pick is shown as `suggested_operation`; if the pinned one no longer
+  returns its saved result, the new one is used and `operation_changed` says why.
+  A README/docs fallback kept because nothing generated met the import's goal is marked `goal_unmet`
+  (`jobs.goal_unmet`): it is never pinned, and resubmitting with `retry` runs the import again.
+- **Pre-check** (`precheck.py`, right after detection, before any build; a few seconds): a repo that needs
+  a GPU (README says so, or CUDA builds such as torch+cu121, cupy-cuda, flash-attn), only conda/pixi or
+  only Docker, a model download whose smallest variant is over 100 MB, or has no pip-installable package
+  fails at once with a one-line reason (`details.precheck`). Unknown sizes never reject.
 - Unsupported requirements are reported, not guessed around: when an import fails and the repo
   states a GPU requirement, folder-in/folder-out commands, or API keys (`repodocs.requirements`),
   the failure is `unsupported_requirement` quoting the repo's own words.
@@ -71,6 +171,20 @@ is Ready, private to that customer.
   declared name) uses that wheel instead. If the build fails: the released wheel, else the source
   tree. A dependency with no wheel: its sdist is built in the sandbox, else an old pin from the repo
   is relaxed to the newest version that has a wheel. `package_source` says which was used.
+- A repo Cognex would build from C/C++ (or that needs conda/Docker) and that publishes its own Python
+  package uses that package's wheel instead, never a C++ build (google/or-tools -> `ortools`). The name
+  comes from the repo itself (`runtimes.declared_pypi_names`: README `pip install X` and PyPI links, then
+  pyproject/setup.cfg/setup.py), and counts only if PyPI links back to the repo, or the repo declares it and
+  it is the repo's own name or package folder (`own_pypi_project`).
+- Git submodules are source code for a build: the commit is fetched without them, and they are fetched only
+  when the project will be built (`runtimes.prebuilt_release`: no compiled wheel of the project's own release for
+  the workers). A build that falls back to the source after all fetches them then (`submodules_skipped`).
+- A rebuild of an existing import (its build cache was wiped, e.g. by a redeploy) reproduces what the import
+  recorded, whatever the import code does today: its submodules unless it skipped them, and a released wheel
+  only if its `package_source` was one (`private._build_for` passes `rebuild_source`).
+- No packaging at the repository's root (C++/Java/Python repos such as spotify/voyager): the repo's own
+  PyPI release first (`runtimes.own_pypi_project`: only a project whose PyPI links point at this exact
+  GitHub repo), else its package folder (`plan.PYTHON_SUBDIRS`: python/, py/, bindings/python/...).
 - Explicit choices can name functions (top level or submodules) or class methods (`Class.method`;
   the instance is built with the README's constructor arguments). Modules the code (or a service)
   imports but the repo never declared are installed and recorded in the pins.
@@ -85,6 +199,10 @@ is Ready, private to that customer.
   `"async": true`) return `status: "queued"` + `job_id`; results come from `GET /v1/jobs/{id}`
   (`app/async_jobs.py`).
 - The endpoints live in `app/imports_api.py`.
+- **Memory cap:** every sandbox run is watched from outside (`sandbox._wait`): when its processes hold more
+  resident memory than the run's limit, it is stopped with "used N MB, more than the M MB it is allowed".
+  Discovery over the standard profile's limit is retried once on the large profile. Imports run one at
+  a time (one `ImportWorker` per server process); `MPLBACKEND=Agg` is set for every run.
 - **Untrusted code runs only in the sandbox:** a random unprivileged uid, an empty environment,
   seccomp blocking network sockets, and resource limits. Strict mode needs Linux and root, which
   Railway provides. Check it with `GET /v1/admin/imports/sandbox-selftest` (operator key).
@@ -127,6 +245,16 @@ manifest needs `when_to_use` and the real `example.output`; `verify_capabilities
 - `app/main.py`: endpoints. A task is either `operation` + `inputs` or `request` + `data`.
   Tasks are routed and validated before credits are reserved.
 - `app/ops/*_ops.py`: adapters (`OPERATIONS = {internal_name: fn}`).
+- `app/catalog_collections.py`: catalog collections, one product's subset of the catalog
+  (`GET /v1/operations?collection=scheduling`). Items are `{"operation": NAME}` or `{"repo": "owner/repo"}`
+  (the caller's newest Ready import of it, or its published import). Set with the operator key:
+  `PUT /v1/admin/collections/{name}`. It only narrows that listing: nothing is deleted or blocked.
+  `scripts/scheduling_check.py` imports the scheduling product's repos on staging and sets its collection
+  (those repos plus the native `scheduling.build`, `scheduling.repair` and `scheduling.free_slots`).
+- `app/ratelimit.py`: per-customer-key limit on `/v1/execute` (`RATE_LIMIT_PER_MINUTE`, default 120;
+  in memory, one API process). Over it: 429 `rate_limited` + `Retry-After`, nothing runs or is charged.
+- `.github/workflows/uptime.yml`: every 5 min checks https://api.cognex.dev/health (and one real call if
+  the `COGNEX_MONITOR_KEY` repo secret is set); a failed run emails the owner.
 - `app/worker_main.py`, `app/workers.py`: the worker subprocess protocol (JSON lines on a private fd).
 - `app/billing.py`, `app/billing_api.py`, `app/accounts.py`, `app/account_api.py`, `app/migrations.py`:
   credits, keys, usage and versioned Postgres migrations.

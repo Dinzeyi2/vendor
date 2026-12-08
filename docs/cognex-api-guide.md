@@ -131,7 +131,7 @@ A failed task has `"status": "error"` with `error_type` and `error` in place of 
 
 ## Credits
 
-- **Each task that runs costs 1 credit.** A request with 10 tasks costs 10 credits. These cost nothing: a task with an unknown operation name, a task whose inputs are missing fields or have the wrong types, and a plain-English request that Cognex answers with a question.
+- **Each task that runs costs its operation's credits: 1 for most, 2 for `scheduling.build` and `scheduling.repair`** (the table under [Operations](#operations), and `credits` in `GET /v1/operations`). A request with 10 one-credit tasks costs 10 credits. These cost nothing: a task with an unknown operation name, a task whose inputs are missing fields or have the wrong types, and a plain-English request that Cognex answers with a question.
 - **The whole request is reserved before anything runs.** If your balance is lower than the request's cost, you get HTTP `402` and nothing runs:
 
   ```json
@@ -281,6 +281,9 @@ Tips:
 | [`math.discover_equation`](#mathdiscover_equation) | Finds a readable formula that fits your data | 1 | 300 s / 900 s |
 | [`scheduling.school_timetable`](#schedulingschool_timetable) | Assigns lessons to timeslots and rooms without conflicts | 1 | 60 s / 180 s |
 | [`physics.simulate_rigid_bodies`](#physicssimulate_rigid_bodies) | Simulates 3-D objects falling and colliding | 1 | 30 s / 120 s |
+| [`scheduling.build`](#schedulingbuild) | Puts people on time slots under your rule blocks; every hard rule holds | 2 | 30 s / 90 s |
+| [`scheduling.repair`](#schedulingrepair) | Fixes a schedule after a change, moving as few people as possible | 2 | 30 s / 90 s |
+| [`scheduling.free_slots`](#schedulingfree_slots) | Finds open booking slots between existing bookings | 1 | 10 s / 30 s |
 
 The same list is available as JSON from `GET /v1/operations`. If an operation hasn't been used for a while, its first request can take longer while its engine starts.
 
@@ -1030,6 +1033,288 @@ curl -sS https://vendor-production-41cd558f.up.railway.app/v1/execute \
         ]
       },
       "duration_ms": 22.3
+    }
+  ]
+}
+```
+
+---
+
+## Scheduling
+
+Three operations build schedules for any business from **rule blocks**: small JSON objects with blanks, such as `{"rule": "buffer_after", "minutes": 15, "resource_type": "chair"}`. Stack rule blocks to describe how your business works. Every hard rule is guaranteed in a returned schedule: before a schedule is sent, Cognex re-checks it against every hard rule.
+
+| Rule block | What it says | Main blanks |
+|---|---|---|
+| `available` | [person] only works [days], [from]-[to] | `person`, `days`, `from`, `to`, `locations`, `dates`, `except_dates` |
+| `requires` | [slots] need [count] people with [skill] | `count`, `skill`, and which slots: `slot`, `slot_type`, `resource`, `resource_type`, `location`, `days` |
+| `max_per_period` | at most [count] slots or days per day/week/month | `count`, `period`, `unit` (`slots` or `days`), `person` (default everyone), slot filters |
+| `buffer_after` | [minutes] free after every booking on a resource | `minutes`, `resource` or `resource_type`, `slot_type` |
+| `always_with` | [person] always works with one of [people] | `person`, `with`, `scope` (`location`: same place and time, default; `slot`: same slot) |
+| `never_together` | [people] never work together | `people`, `scope` (`location`, `slot` or `time`) |
+| `min_rest` | at least [hours] between slots or working days | `hours`, `between` (`slots` or `days`), `person` (default everyone) |
+| `prefer` (soft) | prefer [person] gets or avoids [slots]; or each group keeps the same person | `person` + slot filters + `mode`, or `all_groups`/`group` + `same_person` + `skill`; `weight` 1-100 |
+
+`GET /v1/schedule/rules` returns each rule block's JSON schema and an example (free, no key needed), so a form can show them as fill-in-the-blanks and an AI can only write valid blocks.
+
+The three operations also have their own paths, with the same key, credits and rate limit (the body is the operation's `inputs`; the response is its `output`):
+
+```text
+POST /v1/schedule/build        same as operation scheduling.build
+POST /v1/schedule/repair       same as operation scheduling.repair
+POST /v1/schedule/free_slots   same as operation scheduling.free_slots
+```
+
+**When the rules can't all hold**, `status` is `conflict`: `conflicts.words` names the smallest set of rules that clash, in plain words, and `suggestions` lists 2-3 changes. Each suggestion is tested before it is shown: with it, a schedule exists. Pass a suggestion's `change` to `scheduling.repair` (or edit your rules) to apply it.
+
+```json
+{"status": "conflict",
+ "conflicts": {"rules": ["cleaning-hygienist", "two-saturdays"],
+               "words": ["Every cleaning needs 1 hygienist", "At most 2 Sats per month for each person"],
+               "minimal": true},
+ "suggestions": [{"change": {"replace_rule": {"id": "two-saturdays", "rule": "max_per_period", "count": 4,
+                                              "period": "month", "unit": "days", "days": ["SA"]}},
+                  "rule": "two-saturdays",
+                  "words": "Change \"At most 2 Sats per month for each person\" to \"At most 4 Sats per month for each person\""}]}
+```
+
+---
+
+### `scheduling.build`
+
+Puts people on time slots so that every hard rule holds, and scores the preferences. Costs **2 credits**.
+
+| Input | Type | Description |
+|---|---|---|
+| `people` | list, required | `{"id", "name", "skills": [...]}`, up to 300 |
+| `slots` | list | `{"id", "start", "end", "resource", "location", "type", "group", "required"}` (local ISO date-times), up to 5,000. `group` ties slots together (a patient's visits); a slot with `"required": false` is used only if it can be staffed |
+| `slot_templates` | list | Repeating slots instead of (or as well as) `slots`: `{"id", "repeat": "FREQ=WEEKLY;BYDAY=MO,WE", "from", "until" or "count", "start": "09:00", "end": "09:45", "resource", "type"}` |
+| `closed_on_holidays` | string or object | Leave template slots off public holidays: a country code (`"US"`) or `{"country", "subdiv"}` |
+| `closed_dates` | list | Dates when template slots are left off (`"2026-12-24"`) |
+| `resources` | list | `{"id", "type", "location"}`: chairs, rooms... A resource holds one slot at a time |
+| `rules` | list | Rule blocks (see the table above). Give each an `id` to refer to it later |
+| `time_limit_s` | number, default 10 | Search time, at most 60 |
+| `deterministic` | boolean, default false | One search thread: the same answer every time |
+| `ics` | boolean, default false | Also return one `.ics` calendar per person |
+
+Output: `status` (`optimal`, `feasible`, `conflict` or `timeout`), `schedule` (one row per person per slot), `rules_met` (each rule, in plain words, with `met`; preferences say how many were `kept` `of` how many), `soft_score`, `unstaffed` (optional slots left empty), and `ics` when asked. On a conflict: `conflicts` and `suggestions` (above).
+
+```bash
+curl -sS https://vendor-production-41cd558f.up.railway.app/v1/execute \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: $COGNEX_API_KEY" \
+  -d '{
+  "tasks": [
+    {
+      "id": "1",
+      "operation": "scheduling.build",
+      "inputs": {
+        "people": [
+          {"id": "lee", "name": "Dr. Lee", "skills": ["dentist"]},
+          {"id": "kim", "name": "Dr. Kim", "skills": ["dentist"]},
+          {"id": "ana", "name": "Ana", "skills": ["hygienist"]}
+        ],
+        "resources": [{"id": "chair-1", "type": "chair", "location": "downtown"}],
+        "slots": [
+          {"id": "mon-0900", "start": "2026-03-02T09:00", "end": "2026-03-02T09:45", "resource": "chair-1", "type": "appointment"},
+          {"id": "mon-1000", "start": "2026-03-02T10:00", "end": "2026-03-02T10:45", "resource": "chair-1", "type": "appointment"},
+          {"id": "fri-0900", "start": "2026-03-06T09:00", "end": "2026-03-06T09:45", "resource": "chair-1", "type": "appointment"}
+        ],
+        "rules": [
+          {"rule": "requires", "slot_type": "appointment", "count": 1, "skill": "dentist"},
+          {"rule": "requires", "slot_type": "appointment", "count": 1, "skill": "hygienist"},
+          {"rule": "available", "person": "lee", "days": ["MO", "TU", "WE", "TH"]},
+          {"rule": "buffer_after", "minutes": 15, "resource_type": "chair"},
+          {"rule": "prefer", "person": "lee", "slot_type": "appointment", "weight": 5}
+        ],
+        "deterministic": true
+      }
+    }
+  ]
+}'
+```
+
+```json
+{
+  "results": [
+    {
+      "id": "1",
+      "operation": "scheduling.build",
+      "status": "ok",
+      "output": {
+        "status": "optimal",
+        "schedule": [
+          {"slot": "mon-0900", "person": "ana", "start": "2026-03-02T09:00", "end": "2026-03-02T09:45", "resource": "chair-1", "location": "downtown", "type": "appointment"},
+          {"slot": "mon-0900", "person": "lee", "start": "2026-03-02T09:00", "end": "2026-03-02T09:45", "resource": "chair-1", "location": "downtown", "type": "appointment"},
+          {"slot": "mon-1000", "person": "ana", "start": "2026-03-02T10:00", "end": "2026-03-02T10:45", "resource": "chair-1", "location": "downtown", "type": "appointment"},
+          {"slot": "mon-1000", "person": "lee", "start": "2026-03-02T10:00", "end": "2026-03-02T10:45", "resource": "chair-1", "location": "downtown", "type": "appointment"},
+          {"slot": "fri-0900", "person": "ana", "start": "2026-03-06T09:00", "end": "2026-03-06T09:45", "resource": "chair-1", "location": "downtown", "type": "appointment"},
+          {"slot": "fri-0900", "person": "kim", "start": "2026-03-06T09:00", "end": "2026-03-06T09:45", "resource": "chair-1", "location": "downtown", "type": "appointment"}
+        ],
+        "rules_met": [
+          {"id": "r1", "rule": "requires", "met": true, "words": "Every appointment needs 1 dentist"},
+          {"id": "r2", "rule": "requires", "met": true, "words": "Every appointment needs 1 hygienist"},
+          {"id": "r3", "rule": "available", "met": true, "words": "Dr. Lee works only Mon-Thu"},
+          {"id": "r4", "rule": "buffer_after", "met": true, "words": "15 minutes free after every booking on every chair"},
+          {"id": "r5", "rule": "prefer", "soft": true, "kept": 2, "of": 3, "words": "Prefer that Dr. Lee gets every appointment (weight 5)"}
+        ],
+        "soft_score": {"score": 10, "max": 15, "percent": 66.7},
+        "unstaffed": [],
+        "solve_ms": 12,
+        "size": {"people": 3, "slots": 3, "rules": 5}
+      },
+      "duration_ms": 140.2
+    }
+  ]
+}
+```
+
+---
+
+### `scheduling.repair`
+
+Fixes an existing schedule after a change, moving **as few people as possible**, and lists each change in words. Costs **2 credits**.
+
+Send the same `people`, `slots` (or `slot_templates`), `resources` and `rules` as for the build, plus:
+
+| Input | Type | Description |
+|---|---|---|
+| `current_schedule` | list, required | The `schedule` from the build (rows with `slot` and `person`) |
+| `change` | object or list, required | One change, or up to 20: `{"person_unavailable": {"person", "from", "to"}}`, `{"add_slot": {...}}`, `{"remove_slot": "id"}`, `{"add_rule": {...}}`, `{"remove_rule": "id"}`, `{"replace_rule": {...}}`. A conflict suggestion's `change` works as is |
+
+Output: `schedule`, `changes` (each changed slot: `removed`, `added`, and `words`), `changed_assignments`, `fewest_changes_proven`, `applied`, `rules_met`, `soft_score`; or a conflict, as for the build.
+
+```bash
+curl -sS https://vendor-production-41cd558f.up.railway.app/v1/execute \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: $COGNEX_API_KEY" \
+  -d '{
+  "tasks": [
+    {
+      "id": "1",
+      "operation": "scheduling.repair",
+      "inputs": {
+        "people": [
+          {"id": "lee", "name": "Dr. Lee", "skills": ["dentist"]},
+          {"id": "kim", "name": "Dr. Kim", "skills": ["dentist"]},
+          {"id": "ana", "name": "Ana", "skills": ["hygienist"]}
+        ],
+        "resources": [{"id": "chair-1", "type": "chair", "location": "downtown"}],
+        "slots": [
+          {"id": "mon-0900", "start": "2026-03-02T09:00", "end": "2026-03-02T09:45", "resource": "chair-1", "type": "appointment"},
+          {"id": "mon-1000", "start": "2026-03-02T10:00", "end": "2026-03-02T10:45", "resource": "chair-1", "type": "appointment"},
+          {"id": "fri-0900", "start": "2026-03-06T09:00", "end": "2026-03-06T09:45", "resource": "chair-1", "type": "appointment"}
+        ],
+        "rules": [
+          {"rule": "requires", "slot_type": "appointment", "count": 1, "skill": "dentist"},
+          {"rule": "requires", "slot_type": "appointment", "count": 1, "skill": "hygienist"},
+          {"rule": "available", "person": "lee", "days": ["MO", "TU", "WE", "TH"]},
+          {"rule": "buffer_after", "minutes": 15, "resource_type": "chair"}
+        ],
+        "current_schedule": [
+          {"slot": "mon-0900", "person": "ana"}, {"slot": "mon-0900", "person": "lee"},
+          {"slot": "mon-1000", "person": "ana"}, {"slot": "mon-1000", "person": "lee"},
+          {"slot": "fri-0900", "person": "ana"}, {"slot": "fri-0900", "person": "kim"}
+        ],
+        "change": {"person_unavailable": {"person": "lee", "from": "2026-03-02T09:00", "to": "2026-03-02T10:00"}}
+      }
+    }
+  ]
+}'
+```
+
+```json
+{
+  "results": [
+    {
+      "id": "1",
+      "operation": "scheduling.repair",
+      "status": "ok",
+      "output": {
+        "status": "optimal",
+        "applied": ["Dr. Lee is away from 2026-03-02 09:00 to 2026-03-02 10:00"],
+        "changes": [
+          {"slot": "mon-0900", "start": "2026-03-02T09:00", "removed": ["lee"], "added": ["kim"],
+           "words": "Mon 2 Mar 09:00 appointment (chair-1): Dr. Kim instead of Dr. Lee"}
+        ],
+        "changed_assignments": 2,
+        "fewest_changes_proven": true,
+        "schedule": ["... the full schedule, as for the build ..."],
+        "rules_met": ["... as for the build ..."]
+      },
+      "duration_ms": 160.4
+    }
+  ]
+}
+```
+
+---
+
+### `scheduling.free_slots`
+
+Finds the open slots for live booking: times of a given length that fit between existing bookings (keeping a buffer after each one and after the new one), inside opening hours, skipping public holidays and closed dates. Fast: about 10 ms for a month of bookings. Costs **1 credit**.
+
+| Input | Type | Description |
+|---|---|---|
+| `resources` | list, required | The resources to search (ids), up to 1,000 |
+| `slot_length` | integer, required | Minutes |
+| `window` | object, required | `{"start", "end"}` (local ISO date-times), up to 366 days |
+| `bookings` | list | `{"resource", "start", "end"}`, up to 100,000 |
+| `step` | integer | Start times every N minutes from midnight (default: `slot_length`) |
+| `buffer_after` | integer, default 0 | Minutes kept free after each booking and after the new slot |
+| `open_hours` | list | `{"days": ["MO", ...], "from": "09:00", "to": "17:00"}` (default: open all day) |
+| `closed_on_holidays` | string or object | A country code (`"US"`) or `{"country", "subdiv"}` |
+| `closed_dates` | list | Dates that are closed |
+| `limit` | integer, default 1000 | At most 10,000 slots, earliest first |
+
+Output: `free` (`{"resource", "start", "end"}`, earliest first), `count`, `truncated`, `closed` (the closed days in the window and why).
+
+```bash
+curl -sS https://vendor-production-41cd558f.up.railway.app/v1/execute \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: $COGNEX_API_KEY" \
+  -d '{
+  "tasks": [
+    {
+      "id": "1",
+      "operation": "scheduling.free_slots",
+      "inputs": {
+        "resources": ["chair-1", "chair-2"],
+        "slot_length": 45,
+        "step": 15,
+        "buffer_after": 15,
+        "bookings": [
+          {"resource": "chair-1", "start": "2026-12-24T09:00", "end": "2026-12-24T09:45"},
+          {"resource": "chair-2", "start": "2026-12-24T10:00", "end": "2026-12-24T11:00"}
+        ],
+        "window": {"start": "2026-12-24T09:00", "end": "2026-12-26T00:00"},
+        "open_hours": [{"days": ["MO", "TU", "WE", "TH", "FR"], "from": "09:00", "to": "11:00"}],
+        "closed_on_holidays": "US"
+      }
+    }
+  ]
+}'
+```
+
+```json
+{
+  "results": [
+    {
+      "id": "1",
+      "operation": "scheduling.free_slots",
+      "status": "ok",
+      "output": {
+        "free": [
+          {"resource": "chair-2", "start": "2026-12-24T09:00", "end": "2026-12-24T09:45"},
+          {"resource": "chair-1", "start": "2026-12-24T10:00", "end": "2026-12-24T10:45"},
+          {"resource": "chair-1", "start": "2026-12-24T10:15", "end": "2026-12-24T11:00"}
+        ],
+        "count": 3,
+        "truncated": false,
+        "closed": [{"date": "2026-12-25", "why": "Christmas Day"}],
+        "search_ms": 0.4
+      },
+      "duration_ms": 3.1
     }
   ]
 }
