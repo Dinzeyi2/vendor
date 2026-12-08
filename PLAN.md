@@ -1,7 +1,7 @@
 # PLAN: Cognex Scheduling module
 
 Status: milestones 1-5 **approved, built and live in production** (merged to main as 61fc324). Milestone 6
-(the LLM translator, section 11) is **approved, in progress**: step 1 (translator core) done. The import engine is frozen: this plan
+(the LLM translator, section 11) is **approved, in progress**: steps 1-3 done (Sonnet 5.5: 44/44 exact on the evaluation set, three runs on staging); step 4 next. The import engine is frozen: this plan
 covers only the scheduling module.
 
 Goal: native Cognex endpoints that build, repair and explain schedules from rule blocks on CP-SAT, plus a fast
@@ -269,3 +269,14 @@ copy (types, enums, required fields); the full published schemas validate afterw
 - icalendar is out of the collection: `scheduling.build` and `scheduling.repair` export .ics (`"ics": true`).
 - matching is held back (`HELD_BACK` in `scripts/scheduling_check.py`) until the clean-dict-keys fix passes
   staging_check; then it goes back in.
+
+### 11.8 Step 3 result (staging, 6612dcb)
+
+- Added for the evaluation: prefer takes a time of day (from/to) and mode only ("Ivy would like mornings only"),
+  available reads "before 12:00"; group_label ("each patient") for build, repair and translate; day_parts.
+- tests/translator_eval.json: 44 cases (the 8 blocks, the dental paragraph, time of day, must-ask, answers,
+  non-rules and an injection, edits to existing rules, a cafe and a hospital ward).
+- Sonnet 5.5, three runs: 44/44 exact each time, 0 invalid of 62 blocks, 6/6 must-ask cases asked, median 1.8-2 s,
+  max 4.6 s. The default stays Sonnet 5.5 (the bar for switching to Opus is under 90%).
+- About 10 cases are close to the prompt's own examples; the other 34 are not and also pass.
+
