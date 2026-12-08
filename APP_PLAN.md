@@ -1,0 +1,300 @@
+# APP PLAN: the end-user scheduling app (backend)
+
+Status: **approved** (with one Google sign-in for the account and the calendar). Milestone 1 built (accounts + Google sign-in); waiting for the Google client settings on staging to test a real sign-in. The frontend is built separately in Lovable; this plan covers only
+the backend it calls. The import engine stays frozen. The Cognex scheduling module (build, repair, free_slots,
+translate) is used as it is.
+
+## 0. What the app does
+
+A business owner who is not technical:
+
+1. clicks **Continue with Google**: one Google consent screen creates the account and connects the calendar
+   (Outlook later);
+3. adds their staff and rooms, and describes the business in plain English;
+4. confirms the rules, said back in plain words;
+5. gets a schedule written into Google Calendar: **one calendar per staff member and one per room**, and an
+   each staff member's calendar has **one event per shift**, with that shift's appointments listed inside it.
+   Staff are added to their shift events as guests, but Google sends **no email on each change**
+   (`sendUpdates: none`); a daily summary email can come later;
+6. changes things by typing ("James is sick today"). That calls repair, and the calendars update;
+7. shares a **public booking page**, which uses free_slots;
+8. edits an event by hand in Google if they want. Google notifies us, we check the change against the rules,
+   and we warn or offer a repair.
+
+**Where it runs:** in the same FastAPI service, in a new package `app/enduser/`, with paths under `/app/v1/...`
+and its own Postgres tables. This lets it call the scheduling code directly: no HTTP hop, no API key and no
+credits per call. One deploy, and the same staging-first checks.
+
+## 1. Users and businesses: one Google sign-in
+
+**Sign-up and login are "Continue with Google" only.** One Google consent screen both creates the account and
+connects the calendar. There is no separate "Connect Google" step.
+
+**How: our backend runs the whole Google sign-in and issues its own session.** The Lovable app doesn't use
+Supabase Auth for this. That is the simplest way to get one consent screen:
+- Supabase's Google login can ask for extra scopes, but the Google refresh token then reaches the browser, and
+  the OAuth client and its Google verification would sit inside Lovable's Supabase project.
+- This way, the Google client, its verification, the refresh token and the session are all ours, and the
+  refresh token never leaves the backend.
+
+### 1.1 The flow
+
+1. The Lovable "Continue with Google" button is a plain link:
+   `https://api.cognex.dev/app/v1/auth/google/start?return_to=<the app's page>&tz=<browser time zone>`
+2. The backend checks `return_to` against the allowed frontend origins (`APP_FRONTEND_ORIGINS`). It stores a
+   one-time `state` (10 minutes) with a PKCE verifier, `return_to` and `tz`, then redirects to Google with:
+   - `scope=openid email profile https://www.googleapis.com/auth/calendar.app.created`
+   - `access_type=offline`, `include_granted_scopes=true`, and `prompt=select_account` for returning users
+   - PKCE (`code_challenge`, S256)
+   - `redirect_uri=https://api.cognex.dev/app/v1/auth/google/callback`
+3. The user picks their Google account and approves, all on one screen.
+4. Google redirects to our **callback**. The backend:
+   - checks `state` (one use, not expired);
+   - exchanges the code for tokens (server to server, with the client secret and the PKCE verifier);
+   - reads the user from the ID token: `sub`, `email`, `name`. The token comes straight from Google's token
+     endpoint over TLS; `iss`, `aud` and `exp` are checked;
+   - creates the user and, on first sign-in, their business: one per user, with the time zone from `tz`;
+   - **encrypts the refresh token** (AES-GCM with `APP_TOKEN_KEY`, with a key version for rotation) and stores it
+     for the business, together with the scopes Google actually granted.
+5. **No refresh token** (a returning user whose earlier grant is gone): the backend sends the user through Google
+   once more with `prompt=consent`. Returning users with a working connection see only the account picker.
+6. The backend redirects to `return_to?login_code=<one-time code>` (2 minutes, single use). The Lovable page
+   calls `POST /app/v1/auth/session {login_code}` and gets the **session token**.
+   - A one-time code keeps the session token out of URLs and browser history.
+7. Every later call sends `Authorization: Bearer <session token>`.
+   - The session token is opaque and random. Only its SHA-256 hash is stored.
+   - It lasts 30 days from last use, at most 90 days.
+   - It is revocable: logout, or deleting the account.
+   - The user and their business come from the session. The browser never names them.
+8. **Calendar unticked.** Google lets users untick a scope on the consent screen. If the calendar scope wasn't
+   granted, the account still works, `GET /app/v1/me` says `calendar: "not_granted"`, and the app shows "Allow
+   calendar access", which is the same link again.
+
+### 1.2 Settings (Railway variables)
+
+- `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`: the OAuth client, type "Web application"
+- `GOOGLE_REDIRECT_URI`: `https://api.cognex.dev/app/v1/auth/google/callback` (staging: its own URL)
+- `APP_TOKEN_KEY`: 32 random bytes in base64, to encrypt refresh tokens
+- `APP_FRONTEND_ORIGINS`: the Lovable app's origins (preview and production), comma-separated; used for
+  `return_to` and CORS
+
+Without these, every `/app/v1` endpoint answers `503 app_not_configured`.
+
+## 2. Google connection
+
+### 2.1 Tokens after sign-in
+
+- Access tokens are fetched from the refresh token when needed and kept in memory only, never stored.
+- **Disconnect calendar** (`DELETE /app/v1/google`) revokes the token at Google and deletes it. The calendars
+  we created stay in the owner's Google account. Signing in again reconnects.
+- **When the token stops working** (`invalid_grant`: access revoked, 6 months unused, or a Testing app's 7-day
+  limit), the connection is marked `needs_reconnect`. The app shows "Reconnect Google", which is the sign-in link
+  again.
+- Google keeps at most 100 refresh tokens per account per client, and creating one beyond that silently voids
+  the oldest. Because sign-in reuses the stored token (`prompt=select_account`), we only mint a new one when we
+  have none.
+
+### 2.2 Scopes (the narrowest that work)
+
+| Scope | Why |
+|---|---|
+| `openid`, `email` | To show which Google account is connected |
+| `https://www.googleapis.com/auth/calendar.app.created` | "Make secondary Google calendars, and see, create, change, and delete events on them": the staff and room calendars, their events and invites, and push notifications on them |
+
+That one calendar scope covers milestones 1-5, because we only ever touch calendars **we created**. We never read
+the owner's personal calendar.
+
+**Optional later (not in this verification):**
+- A free/busy scope (`calendar.events.freebusy`), so the booking page can avoid the owner's personal
+  appointments. It would be added with incremental consent when a business switches it on.
+- Google Workspace room resources (real meeting-room calendars). These need the Admin SDK and are out of scope;
+  rooms are secondary calendars.
+
+Google's scope pages don't print each scope's category. The Cloud Console shows it ("sensitive" or
+"restricted") when you add the scope to the consent screen. Calendar write scopes are generally **sensitive**,
+not restricted. **Please confirm what the console shows for `calendar.app.created`** when you add it.
+
+### 2.3 Google app verification: what to do now
+
+Sensitive scopes need Google's **OAuth app verification** before the general public can use the app. From
+Google's help pages:
+
+1. **Google Cloud project:**
+   - Enable the Google Calendar API.
+   - Set up the OAuth consent screen, type **External**: app name, logo, support email, homepage, privacy
+     policy, terms, authorized domains, developer contact.
+   - Add the scopes in 2.2.
+   - Create an OAuth client of type "Web application" with our redirect URI.
+2. **Brand verification:**
+   - **Homepage:** on a domain you own; it must describe the app and can't be only a login page; it must link
+     to the privacy policy.
+   - **Privacy policy:** on the same domain. It must say how the app accesses, uses, stores and shares Google
+     user data, and it must be the same link as on the consent screen.
+   - **Domain ownership:** verify every authorized domain in **Google Search Console**, with an account that is
+     an owner or editor of the Cloud project.
+   - **Branding:** sign-in buttons follow Google's branding guidelines.
+3. **Sensitive-scope review:**
+   - **Publish the app** ("Publish App"); apps in Testing can't be verified.
+   - Click **Prepare for Verification**.
+   - Write a **scope justification**: why `calendar.app.created` is needed and why nothing narrower works.
+   - Record a **demo video**. It shows the whole OAuth flow including the full consent screen (in English) with
+     exactly these scopes, and the feature that uses each scope.
+   - Submit.
+4. **No security assessment (CASA):** Google requires it for restricted scopes only.
+5. **Limited Use:** Google data is used only for the user-facing features. No ads, no selling, no human
+   reading except for support or security, and **no model training**.
+6. **Timeline:** Google's pages give no duration. From experience (not official), brand verification takes a
+   few business days, and a sensitive-scope review usually takes about 2-6 weeks with some back and forth by
+   email. Start now: the app can be built and tested in Testing mode meanwhile.
+7. **While in Testing:**
+   - Only the test users you add can connect.
+   - Their **refresh tokens expire after 7 days** (Google's rule for Testing apps with scopes beyond name and
+     email), so testers reconnect weekly.
+   - Google shows an "unverified app" warning.
+8. **Contact details:** keep the project's contacts current. All review emails go to the project owners and
+   editors.
+
+Decided: homepage `https://cognex.dev`, privacy policy `https://cognex.dev/privacy`, OAuth callback on
+`https://api.cognex.dev`. Authorized domain: `cognex.dev` (verify it in Search Console). You are confirming the
+sensitivity of `calendar.app.created` in the Cloud console.
+
+For staging, add the staging callback (`https://<staging host>/app/v1/auth/google/callback`) as a second
+authorized redirect URI on the same client, and add yourself as a test user.
+
+## 3. Storage (Postgres, versioned migrations as today)
+
+| Table | Holds |
+|---|---|
+| `app_users` | id, Google `sub`, email, name, created_at, last_login_at |
+| `app_sessions` | the session token's hash, user, created, last used, expires, revoked |
+| `app_login_codes`, `app_oauth_states` | one-time codes and OAuth states (minutes long) |
+| `businesses` | id, owner (one business per user for now), name, time zone, country (holidays), `group_label` (e.g. "patient"), opening hours, created_at |
+| `staff` | id, business id, name, email (for invites), skills, active |
+| `rooms` | id, business id, name, type (chair, room), location |
+| `slot_templates` | the recurring shifts or appointments (same format as scheduling slot templates) |
+| `rule_sets` | versions of the business's rules: the rule blocks, the plain-English text they came from, words, confirmed_at, confirmed_by |
+| `proposals` | something waiting for "confirm": a translate result, a repair result, or a booking-page change. Holds kind, payload, words and expires_at |
+| `schedules` | versions: business, period (from, to), rule set version, status (draft, published), the assignments, soft score |
+| `google_connections` | business id, Google account email, **encrypted refresh token**, key version, granted scopes, status (`ok`/`not_granted`/`needs_reconnect`/`disconnected`) |
+| `calendars` | one row per staff member and per room: business id, `staff_id` or `room_id`, Google calendar id |
+| `event_links` | **our schedule ↔ their calendar**: schedule version, the shift (staff calendars: one event per shift, its appointments listed inside) or the slot (room calendars), Google calendar id, Google event id, etag, last written content hash |
+| `watch_channels` | Google push channels: channel id, resource id, calendar id, secret token, expiration, sync token |
+| `booking_pages` | slug, business id, services (name, length, which rooms or staff), open hours, buffer, how far ahead, on/off |
+| `bookings` | public bookings: page, service, start, end, room, staff, customer name, email, phone, Google event id, status |
+| `activity` | an audit log of what was asked, translated, confirmed, written and repaired (shown as "History" in the app) |
+
+Notes:
+- Writing to Google is idempotent. Each event carries our ids in `extendedProperties.private`
+  (business, schedule, slot), and `event_links` stores the event's etag and content hash. A re-run updates
+  instead of duplicating, and skips events that haven't changed.
+- No Google event content is stored beyond what we wrote ourselves plus etags and ids.
+
+## 4. Endpoints for Lovable
+
+Every endpoint needs `Authorization: Bearer <session token>`, except sign-in and the public booking ones
+(marked public). Answers are JSON. Errors are `{"error": code, "message": text}`.
+
+**Sign-in**
+- `GET  /app/v1/auth/google/start?return_to=&tz=` (public): the "Continue with Google" link; redirects to Google
+- `GET  /app/v1/auth/google/callback` (public): Google redirects here (not called by Lovable); it redirects to
+  `return_to?login_code=...` or `return_to?error=...`
+- `POST /app/v1/auth/session` (public) {login_code}: returns {token, expires_at}
+- `POST /app/v1/auth/logout`: ends this session
+
+**Account and business**
+- `GET    /app/v1/me`: the user, their business, and the calendar connection (`ok`, `not_granted`,
+  `needs_reconnect`, `disconnected`)
+- `PATCH  /app/v1/business`: change the name, time zone, country or group label
+- `DELETE /app/v1/google`: disconnect the calendar (signing in again reconnects)
+- `DELETE /app/v1/account`: delete the account and everything stored for it (the Google token is revoked)
+
+**Staff and rooms**
+- `GET/POST /app/v1/staff`, `PATCH/DELETE /app/v1/staff/{id}`: name, email, skills
+- `GET/POST /app/v1/rooms`, `PATCH/DELETE /app/v1/rooms/{id}`: name, type, location
+- `GET/PUT  /app/v1/hours`: the recurring shifts or appointment times (slot templates, in simple form)
+
+**Rules (describe, then confirm)**
+- `POST /app/v1/rules/describe` {text}: translate. Returns a proposal: {proposal_id, status, words, questions}
+- `POST /app/v1/rules/answer` {proposal_id, answers}: answers the questions and returns the updated proposal
+- `POST /app/v1/rules/confirm` {proposal_id}: saves the rules as the new rule set
+- `GET  /app/v1/rules`: the current rules, in words (and blocks)
+- `DELETE /app/v1/rules/{id}`: drop one rule
+
+**Schedule**
+- `POST /app/v1/schedule/build` {from, to}: builds a draft. Returns the schedule in words, or the conflict with
+  suggestions
+- `POST /app/v1/schedule/publish` {schedule_id}: writes it to Google Calendar (creating calendars, events and
+  invites as needed)
+- `GET  /app/v1/schedule` ?from&to: the current schedule (for a week or month view)
+
+**Changes by chat**
+- `POST /app/v1/chat` {text}: "James is sick today", "add a cleaning Friday at 3". Returns a proposal: the
+  changes in words, or a question
+- `POST /app/v1/chat/confirm` {proposal_id}: applies the repair and updates the calendars
+
+**Booking page**
+- `GET/PUT /app/v1/booking-page`: settings (slug, services, hours, buffer, on/off)
+- `GET  /app/v1/bookings`: the bookings made
+- `GET  /public/v1/book/{slug}` (public): the business name and services
+- `GET  /public/v1/book/{slug}/slots?service=&date=` (public): open times
+- `POST /public/v1/book/{slug}` (public) {service, start, name, email, phone}: books, adds the event and invites
+  the customer
+
+**Hand edits**
+- `POST /app/v1/google/push`: Google's push notifications (not called by Lovable)
+- `GET  /app/v1/alerts`: changes made by hand in Google that break a rule, with "keep / undo / repair" options
+- `POST /app/v1/alerts/{id}/resolve` {action}
+
+## 5. Milestones (one commit each, staging first, then staging_check and merge)
+
+**M1. Accounts + connect Google**
+- "Continue with Google": the OAuth flow with PKCE, users and their business, encrypted refresh tokens,
+  login codes and sessions, logout, disconnect, account deletion, CORS
+- Staff and rooms CRUD
+- Tests with a fake Google: the state is single use; `return_to` must be allowed; a missing refresh token sends
+  the user through consent; an unticked calendar scope shows `not_granted`; a session can't see another
+  business; an expired or revoked session is refused; the encryption round trip; `invalid_grant` marks
+  `needs_reconnect`
+- Staging: sign in with a real test Google account (you click through the consent once), then `GET /me` shows
+  the calendar connected
+
+**M2. Describe → confirm → write to calendar**
+- Hours (slot templates), rules describe/answer/confirm (using translate), build, publish
+- Publish creates one secondary calendar per staff member and per room, writes the events with invites, and
+  records `event_links`. Re-publishing changes only what changed.
+- Staging acceptance: the dental group, end to end, into a test Google account. Then re-read the calendars and
+  re-check them against the rules.
+
+**M3. Repair by chat**
+- A small extension of the translator: besides rule blocks, it can write one-off **changes** (person away for a
+  time range, add or remove a slot), using the business's time zone and today's date
+- Confirm calls repair, and only the changed events are updated in Google (staff get updated or cancelled
+  invites)
+- Staging: "Dr. Patel is sick today", then confirm; the calendars change for that day only
+
+**M4. Booking page**
+- Public endpoints backed by free_slots over the published schedule plus existing bookings
+- A booking creates the event and invites the customer
+- A per-IP rate limit and a CAPTCHA token check (Cloudflare Turnstile or similar, set in Lovable) against
+  spam bookings
+- Staging: two people booking the same slot at once, and only one gets it
+
+**M5. Hand edits**
+- `events.watch` on our calendars (channels renewed before they expire); the push endpoint checks the channel
+  token, then runs an incremental sync with the sync token
+- Each changed event is compared with `event_links`; a hand edit is applied to a copy of the schedule and
+  checked with the independent checker
+- Fine: accept it silently. Breaks a rule: raise an alert with "keep anyway / undo / repair"
+- Staging: move an event by hand, and the alert appears within a minute
+
+**Later:** Outlook (Microsoft Graph, behind the same calendar interface), staff logins (staff see their own
+schedule and swap shifts), billing for the app.
+
+## 6. Decisions
+
+1. Sign-in: "Continue with Google" only, with one consent screen for the account and the calendar (section 1).
+2. One business per user at first (the business id stays in the schema).
+3. Payment: decided after milestone 2.
+4. Staff calendars: one event per shift, with its appointments listed inside; `sendUpdates: none` (no email on
+   each change). A daily summary email can come later.
+5. Domain: `cognex.dev` (homepage), `cognex.dev/privacy`, callback on `api.cognex.dev`.

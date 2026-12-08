@@ -1,6 +1,9 @@
 # API
 anthropic==2.17.0     # imports: example synthesis / wrapper generation (app/imports/synth.py), only with ANTHROPIC_API_KEY
 fastapi==0.165.0
+cryptography==50.0.2   # end-user app: refresh tokens encrypted at rest (AES-GCM)
+httpx==0.28.1          # end-user app: Google OAuth and Calendar calls
+tzdata==2026.6         # end-user app: business time zones (zoneinfo) on slim images
 uvicorn[standard]>=0.29
 pydantic>=2.6
 

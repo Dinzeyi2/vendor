@@ -336,6 +336,82 @@ CREATE TABLE catalog_collections (
 );
 """
 
+V13_ENDUSER_ACCOUNTS = """
+-- The end-user scheduling app (APP_PLAN.md): users sign in with Google only; one business per user for now.
+CREATE TABLE app_users (
+    id            UUID PRIMARY KEY,
+    google_sub    TEXT NOT NULL UNIQUE,
+    email         TEXT NOT NULL,
+    name          TEXT,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_login_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE app_businesses (
+    id          UUID PRIMARY KEY,
+    owner_id    UUID NOT NULL UNIQUE REFERENCES app_users (id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    time_zone   TEXT NOT NULL DEFAULT 'UTC',
+    country     TEXT,
+    group_label TEXT NOT NULL DEFAULT '',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+-- Session tokens are opaque; only their SHA-256 is stored.
+CREATE TABLE app_sessions (
+    token_hash   TEXT PRIMARY KEY,
+    user_id      UUID NOT NULL REFERENCES app_users (id) ON DELETE CASCADE,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_used_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at   TIMESTAMPTZ NOT NULL,
+    revoked_at   TIMESTAMPTZ
+);
+CREATE INDEX app_sessions_user ON app_sessions (user_id);
+CREATE TABLE app_login_codes (
+    code_hash  TEXT PRIMARY KEY,
+    user_id    UUID NOT NULL REFERENCES app_users (id) ON DELETE CASCADE,
+    expires_at TIMESTAMPTZ NOT NULL,
+    used_at    TIMESTAMPTZ
+);
+CREATE TABLE app_oauth_states (
+    state_hash    TEXT PRIMARY KEY,
+    code_verifier TEXT NOT NULL,
+    return_to     TEXT NOT NULL,
+    time_zone     TEXT,
+    force_consent BOOLEAN NOT NULL DEFAULT false,
+    expires_at    TIMESTAMPTZ NOT NULL,
+    used_at       TIMESTAMPTZ
+);
+-- The business's Google connection: the refresh token encrypted with APP_TOKEN_KEY (AES-GCM).
+CREATE TABLE app_google_connections (
+    business_id       UUID PRIMARY KEY REFERENCES app_businesses (id) ON DELETE CASCADE,
+    google_email      TEXT NOT NULL,
+    refresh_token_enc BYTEA,
+    key_version       INTEGER NOT NULL DEFAULT 1,
+    scopes            TEXT[] NOT NULL DEFAULT '{}',
+    status            TEXT NOT NULL CHECK (status IN ('ok', 'not_granted', 'needs_reconnect', 'disconnected')),
+    updated_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE app_staff (
+    id          UUID PRIMARY KEY,
+    business_id UUID NOT NULL REFERENCES app_businesses (id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    email       TEXT,
+    skills      TEXT[] NOT NULL DEFAULT '{}',
+    active      BOOLEAN NOT NULL DEFAULT true,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX app_staff_business ON app_staff (business_id);
+CREATE TABLE app_rooms (
+    id          UUID PRIMARY KEY,
+    business_id UUID NOT NULL REFERENCES app_businesses (id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    type        TEXT,
+    location    TEXT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX app_rooms_business ON app_rooms (business_id);
+"""
+
+
 MIGRATIONS: List[Tuple[int, str, str]] = [
     (1, "accounts_keys_usage", V1_ACCOUNTS_KEYS_USAGE),
     (2, "prepaid_credits", V2_PREPAID_CREDITS),
@@ -349,6 +425,7 @@ MIGRATIONS: List[Tuple[int, str, str]] = [
     (10, "general_importer", V10_GENERAL_IMPORTER),
     (11, "import_goal", V11_IMPORT_GOAL),
     (12, "catalog_collections", V12_CATALOG_COLLECTIONS),
+    (13, "enduser_accounts", V13_ENDUSER_ACCOUNTS),
 ]
 
 

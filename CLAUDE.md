@@ -78,6 +78,19 @@ and `scheduling.free_slots` (1 credit, inline in the API process) with REST path
 credited on the open-source page and pinned like `built_on`).
 The plan and its status are in `PLAN.md`.
 
+## End-user app (APP_PLAN.md)
+
+The backend of the Lovable scheduling app for non-technical business owners: `app/enduser/` (paths `/app/v1/...`,
+tables `app_*`, migration 13). Sign-in is "Continue with Google" only: our backend runs the whole OAuth flow
+(`google.py`, PKCE, scopes `openid email profile calendar.app.created`), creates the user and their one business,
+stores the refresh token encrypted (`crypto.py`, AES-GCM with `APP_TOKEN_KEY`, the business id as associated data),
+and returns the browser to the app with a one-time login code that `POST /app/v1/auth/session` turns into an
+opaque session token (only its hash stored; 30 days idle, 90 max). The user and business always come from the
+session. `connection.access_token()` refreshes Google access tokens (memory only) and marks `needs_reconnect` on
+`invalid_grant`. Errors are `{"error", "message"}`; CORS only for `APP_FRONTEND_ORIGINS` on `/app/`. Settings:
+`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `APP_TOKEN_KEY`, `APP_FRONTEND_ORIGINS` (else 503
+`app_not_configured`). Tests: `tests/test_enduser.py` (fake Google, real Postgres).
+
 ## Adding a GitHub repo
 
 When the user says **"Add this GitHub repo to Cognex: <URL>"**, follow

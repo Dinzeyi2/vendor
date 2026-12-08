@@ -13,6 +13,8 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Literal, Optional
 
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, Response, Security, status
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
@@ -87,6 +89,25 @@ app.include_router(account_router)
 app.include_router(billing_router)
 from app.imports_api import router as imports_router  # noqa: E402
 app.include_router(imports_router)
+from app.enduser import api as enduser_api  # noqa: E402  (the end-user app: APP_PLAN.md)
+app.include_router(enduser_api.router)
+app.middleware("http")(enduser_api.cors)
+
+
+@app.exception_handler(enduser_api.AppError)
+async def _app_error(request, exc):  # noqa: ANN001
+    return enduser_api.error_response(exc)
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error(request, exc):  # noqa: ANN001
+    """The end-user app answers {"error", "message"} like its other errors; the rest of the API keeps 422 + detail."""
+    if request.url.path.startswith("/app/"):
+        first = exc.errors()[0] if exc.errors() else {}
+        where = ".".join(str(x) for x in first.get("loc", ())[1:]) or "body"
+        return JSONResponse(status_code=400, content={"error": "invalid_input",
+                                                      "message": f"{where}: {first.get('msg', 'invalid')}"})
+    return await request_validation_exception_handler(request, exc)
 
 API_KEY_ENV = "API_KEY"
 _api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
