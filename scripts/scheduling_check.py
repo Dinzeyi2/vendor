@@ -1,12 +1,14 @@
 """The scheduling product on a Cognex server (default: STAGING_BASE from .env).
 
     python scripts/scheduling_check.py                 # import the repos (one at a time), set the collection
+    COGNEX_BASE=https://... python scripts/scheduling_check.py   # the same on another server (production)
     python scripts/scheduling_check.py --list-only     # just show what the collection lists for the product key
+    python scripts/scheduling_check.py --collection-only   # set the collection again, no imports
 
 Steps, as the scheduling product's customer account (SCHEDULING_CUSTOMER, default "scheduling-product"):
   1. an API key for that customer (printed only as its prefix) and credits
   2. each repo imported with a plain-English goal, one at a time, waiting for Ready or a failure
-  3. the `scheduling` collection (operator key): exactly these repos, in this order
+  3. the `scheduling` collection (operator key): these repos in this order, less HELD_BACK, plus NATIVE
   4. GET /v1/operations?collection=scheduling with the product's key: the operations it lists
 Secrets come from .env and are never printed. Writes a JSON report (--report).
 """
@@ -18,6 +20,7 @@ import os
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
@@ -39,9 +42,11 @@ REPOS = [
     ("daffidwilde/matching", "Pair two groups from their ranked preference lists so nobody would rather swap "
                              "(stable marriage). Input: two dicts of name -> ranked list of names from the other "
                              "group. Output: the pairs as {name: name}."),
-    ("collective/icalendar", "create an iCalendar (.ics) event from a title, a start and an end date-time; "
-                             "return the .ics text"),
 ]
+# icalendar was dropped: scheduling.build and scheduling.repair export .ics themselves ("ics": true).
+
+# Imported, but kept out of the collection until its output is usable (reason shown when the collection is set).
+HELD_BACK = {"daffidwilde/matching": "its pairs come back with object-text keys until the clean-dict-keys fix"}
 
 
 NATIVE = ["scheduling.build", "scheduling.repair", "scheduling.free_slots"]   # the scheduling module itself
@@ -75,6 +80,7 @@ def http(method, url, headers=None, body=None, timeout=120):
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--list-only", action="store_true")
+    ap.add_argument("--collection-only", action="store_true", help="set the collection without importing")
     ap.add_argument("--only", action="append", help="owner/repo to (re)import; default all")
     ap.add_argument("--retry", action="store_true", help="retry a failed import of the same commit")
     ap.add_argument("--report", default=str(ROOT / ".staging-runs" / "scheduling.json"))
@@ -91,7 +97,8 @@ def main() -> int:
     st, health = http("GET", f"{base}/health")
     print(f"{base}  commit {health.get('commit') if isinstance(health, dict) else health}")
 
-    key_file = ROOT / ".staging-runs" / f"{customer}.key"     # gitignored; the secret is never printed
+    host = urllib.parse.urlparse(base).hostname or "server"
+    key_file = ROOT / ".staging-runs" / f"{customer}@{host}.key"   # one per server; gitignored, never printed
     key = key_file.read_text().strip() if key_file.is_file() else None
     if key is None:
         st, body = http("POST", f"{base}/v1/account/keys", site, {"name": "scheduling product"})
@@ -102,13 +109,13 @@ def main() -> int:
         key_file.parent.mkdir(parents=True, exist_ok=True)
         key_file.write_text(key)
         st, body = http("POST", f"{base}/v1/credits/grant", {"Authorization": f"Bearer {e['CREDITS_GRANT_SECRET']}"},
-                        {"customer_id": customer, "credits": 500, "payment_id": "staging-" + uuid.uuid4().hex,
+                        {"customer_id": customer, "credits": 500, "payment_id": "product-" + uuid.uuid4().hex,
                          "purchased_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
         print(f"key {key[:8]}… created; credits grant: HTTP {st}")
     pk = {"X-API-Key": key}
 
     if not a.list_only:
-        for repo, goal in REPOS:
+        for repo, goal in ([] if a.collection_only else REPOS):
             if a.only and repo not in a.only:
                 continue
             st, body = http("POST", f"{base}/v1/account/imports", site,
@@ -127,7 +134,9 @@ def main() -> int:
                   f"{body.get('function') or (f.get('reason') or '')[:300]}  ({round(time.monotonic() - t0)} s)")
             report["imports"][repo] = body
 
-        items = [{"repo": r} for r, _ in REPOS] + [{"operation": o} for o in NATIVE]
+        items = [{"repo": r} for r, _ in REPOS if r not in HELD_BACK] + [{"operation": o} for o in NATIVE]
+        for r, why in HELD_BACK.items():
+            print(f"{r}: kept out of the collection ({why})")
         st, body = http("PUT", f"{base}/v1/admin/collections/scheduling", op_hdr,
                         {"title": "Scheduling", "items": items})
         print(f"collection scheduling: HTTP {st}")
