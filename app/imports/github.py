@@ -156,9 +156,17 @@ def download(ref: RepoRef, commit: str, dest: Path, submodules: bool = True) -> 
     """Fetch and safely extract one commit into dest (replaced), plus its git submodules that
     live on GitHub (tarballs leave them out). Returns dest."""
     _extract(ref, commit, dest)
-    if submodules and (dest / ".gitmodules").is_file():
-        _submodules(ref, commit, dest, depth=0, budget=[MAX_EXTRACTED * 3])
+    if submodules:
+        fetch_submodules(ref, commit, dest)
     return dest
+
+
+def fetch_submodules(ref: RepoRef, commit: str, dest: Path) -> bool:
+    """The commit's git submodules (GitHub-hosted), into an extracted tree. False when it has none."""
+    if not (dest / ".gitmodules").is_file():
+        return False
+    _submodules(ref, commit, dest, depth=0, budget=[MAX_EXTRACTED * 3])
+    return True
 
 
 def _submodules(ref: RepoRef, commit: str, dest: Path, depth: int, budget: list) -> None:

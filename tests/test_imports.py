@@ -7,6 +7,7 @@ root (it is exercised on the server by GET /v1/admin/imports/sandbox-selftest).
 import hashlib
 import json
 import shutil
+import sys
 import uuid
 from typing import Optional  # noqa: F401 - resolves the string hints of _Node/_Peer
 from pathlib import Path
@@ -1941,3 +1942,42 @@ def test_a_call_with_wrong_arguments_in_generated_code_shows_the_real_signature(
         raise TypeError("unsupported operand type(s) for +: 'int' and 'str'")
     except TypeError as exc:
         assert runner._exc_text(exc) == "TypeError: unsupported operand type(s) for +: 'int' and 'str'"
+
+
+def _pypi_files(*names):
+    return {"urls": [{"filename": n} for n in names], "releases": {}}
+
+
+def test_a_prebuilt_wheel_is_recognised_from_the_projects_own_release(monkeypatch, tmp_path):
+    tag = f"cp{sys.version_info.major}{sys.version_info.minor}"
+    compiled = f"geodist-1.0.0-{tag}-{tag}-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+    shutil.copytree(FIXTURES / "geodist", tmp_path / "src")
+    plan = {"runtime": "python", "root": "", "python": {"build": True, "name": None}}
+    monkeypatch.setattr(runtimes, "_pypi_info", lambda name: _pypi_files(compiled) if name == "geodist" else None)
+    assert runtimes.prebuilt_release(tmp_path / "src", plan) == "geodist"
+    monkeypatch.setattr(runtimes, "_pypi_info", lambda name: _pypi_files("geodist-1.0.0-py3-none-any.whl"))
+    assert runtimes.prebuilt_release(tmp_path / "src", plan) is None        # pure Python: the source is built first
+    monkeypatch.setattr(runtimes, "_pypi_info", lambda name: _pypi_files("geodist-1.0.0-cp38-cp38-win_amd64.whl"))
+    assert runtimes.prebuilt_release(tmp_path / "src", plan) is None        # nothing the workers can install
+    assert runtimes.prebuilt_release(tmp_path / "src", {**plan, "python": {"build": False}}) is None
+    assert runtimes.prebuilt_release(tmp_path / "src", {"pypi_project": "ortools"}) == "ortools"
+
+
+def test_submodules_are_fetched_only_when_the_source_is_built(monkeypatch):
+    """Nixtla/statsforecast failed on a GitLab submodule (eigen) it never needs: its PyPI wheel is installed."""
+    fetched = []
+    monkeypatch.setattr(jobs, "SUBMODULES", lambda ref, commit, dest: fetched.append(("job", ref.repo)))
+    from app.imports import github as gh
+    monkeypatch.setattr(gh, "fetch_submodules", lambda ref, commit, dest: fetched.append(("build", ref.repo)))
+    # a build from source: the submodules are fetched before it (as before)
+    monkeypatch.setattr(runtimes, "prebuilt_release", lambda src, plan: None)
+    imp = ready(new_customer(), "geodistsub")
+    assert imp["status"] == "ready", imp.get("failure")
+    assert fetched == [("job", "geodistsub")]
+    # a prebuilt wheel: never fetched at import time
+    fetched.clear()
+    monkeypatch.setattr(runtimes, "prebuilt_release", lambda src, plan: "geodist")
+    imp = ready(new_customer(), "geodistsub--wheel")
+    assert imp["status"] == "ready", imp.get("failure")
+    # (the fixture isn't on PyPI, so the build falls back to the source: only then are they fetched)
+    assert fetched == [("build", "geodistsub--wheel")], fetched

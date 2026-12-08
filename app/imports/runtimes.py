@@ -371,19 +371,48 @@ def _local_package_names(src: Path, plan: Dict[str, Any]) -> List[str]:
     return out
 
 
-def _has_wheel_here(data: Dict[str, Any]) -> bool:
-    """The newest release has a wheel a worker can install: pure Python, or Linux x86-64 for this
-    Python version (or the stable ABI)."""
+def _wheel_here(files: List[Dict[str, Any]]) -> Optional[str]:
+    """The kind of wheel a worker can install among a release's files: "compiled" (Linux x86-64 for this
+    Python version, or the stable ABI), "pure" (none-any), or None."""
     tag = f"cp{sys.version_info.major}{sys.version_info.minor}"
-    for f in data.get("urls") or []:
+    kind = None
+    for f in files or []:
         fn = str(f.get("filename") or "")
         if not fn.endswith(".whl") or f.get("yanked"):
             continue
-        if fn.endswith("-none-any.whl"):
-            return True
         if "x86_64" in fn and "linux" in fn and (f"-{tag}-" in fn or "-abi3-" in fn):
-            return True
-    return False
+            return "compiled"
+        if fn.endswith("-none-any.whl"):
+            kind = "pure"
+    return kind
+
+
+def _has_wheel_here(data: Dict[str, Any]) -> bool:
+    """The newest release has a wheel a worker can install: pure Python, or Linux x86-64 for this
+    Python version (or the stable ABI)."""
+    return _wheel_here(data.get("urls") or []) is not None
+
+
+def prebuilt_release(src: Path, plan: Dict[str, Any]) -> Optional[str]:
+    """The project's own released wheel that python_build installs instead of building anything (so the
+    source's git submodules are never needed): the project chosen instead of a C/C++ build, or a packaged
+    project whose release (this version, else the newest, as installer.published_wheel picks it) has a
+    compiled wheel for the workers. A pure-Python wheel doesn't count: the source is built first then."""
+    if plan.get("pypi_project"):
+        return str(plan["pypi_project"])
+    py = plan.get("python") or {}
+    if plan.get("runtime") != "python" or not py.get("build") or plan.get("root_detected"):
+        return None
+    dist = _dist_name(src / plan["root"] if plan.get("root") else src, py)
+    if not dist or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", dist):
+        return None
+    data = _pypi_info(dist)
+    if not data:
+        return None
+    version = str(plan.get("version") or plan.get("version_hint") or "").lstrip("vV")
+    kind = _wheel_here((data.get("releases") or {}).get(version) or []) if version else None
+    kind = kind or _wheel_here(data.get("urls") or [])
+    return dist if kind == "compiled" else None
 
 
 def released_python_project(src: Path, plan: Dict[str, Any], readme: Optional[str]) -> Optional[str]:
@@ -406,6 +435,17 @@ def _repo_names(plan: Dict[str, Any], dist: Optional[str]) -> List[str]:
     repo = plan.get("repo_name") or ""
     bare = re.sub(r"(?i)^(python|py)[-_]|[-_](python|py)$", "", repo)
     return [n for n in (dist, repo, bare) if n]
+
+
+def _with_submodules(src: Path, plan: Dict[str, Any], commit: str, out: Path) -> Path:
+    """Fetch the git submodules skipped at import time (a prebuilt wheel was expected) and copy the
+    project again with them."""
+    from app.imports import github
+    owner, repo = str(plan["repo_full_name"]).split("/", 1)
+    github.fetch_submodules(github.RepoRef(owner, repo, None), commit, src)
+    plan["submodules_skipped"] = False
+    shutil.rmtree(out / "src", ignore_errors=True)
+    return _copy_src(src, plan, out / "src")
 
 
 def python_build(src: Path, plan: Dict[str, Any], out: Path, commit: str, pins: Optional[List[str]]) -> Dict[str, Any]:
@@ -449,6 +489,8 @@ def python_build(src: Path, plan: Dict[str, Any], out: Path, commit: str, pins: 
                   None)
     released = installer.published_wheel(dist, pinned or version, out / "released") if dist else None
     source = "pypi" if released and not released.name.endswith("-none-any.whl") else "source"
+    if source == "source" and plan.get("submodules_skipped"):   # a build after all: it needs them
+        proj = _with_submodules(src, plan, commit, out)
     if source == "source":
         try:
             installer.install(list(py.get("build_requires") or []), buildenv)  # wheels only; skips what's installed

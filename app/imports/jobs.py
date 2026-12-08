@@ -653,6 +653,22 @@ def _discover_pinned(row: Dict[str, Any], plan: Dict[str, Any], build: Dict[str,
     return res
 
 
+def _detect(src: Path, ref: "github.RepoRef", commit: str, config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The build plan for the fetched tree."""
+    plan = plans.detect(src, ref.repo, config)
+    plan["repo_name"], plan["repo_full_name"] = ref.repo, ref.full_name
+    if plan["runtime"] in RELEASE_FIRST and not (config or {}).get("runtime"):
+        # a C/C++ (or conda/Docker) repository that publishes its own Python package: install that
+        # wheel; never build C/C++ from source when a wheel exists (google/or-tools -> ortools)
+        own = runtimes.released_python_project(src, plan, runtimes._readme(src))
+        if own:
+            plan.update({"runtime": "python", "pypi_project": own, "built_as": plan["runtime"], "root": "",
+                         "python": {"build": False, "build_requires": [], "scripts": {}, "name": own}})
+    if plan["runtime"] == "python" and not plan.get("version"):
+        plan["version_hint"] = github.version_hint(ref, commit)
+    return plan
+
+
 def process(row: Dict[str, Any]) -> None:
     import_id = row["id"]
     work = imports_dir() / str(import_id)
@@ -660,7 +676,7 @@ def process(row: Dict[str, Any]) -> None:
     try:
         ref = github.parse_url(row["repo_url"])
         _update(import_id, stage="fetching")
-        FETCH(ref, row["commit_sha"], src)
+        FETCH(ref, row["commit_sha"], src)   # without git submodules: fetched below only if a build needs them
         _update(import_id, stage="reading_license")  # recorded for attribution; never accepts or rejects
         files = licensing.license_files(src)
         spdx, lic, holders = licensing.attribution(files, src)
@@ -669,17 +685,16 @@ def process(row: Dict[str, Any]) -> None:
         _update(import_id, stage="analyzing", license_spdx=spdx, license_text=lic["text"][:200_000] if lic else None)
         config = configs.get(ref.full_name)
         _update(import_id, config_hash=plans.config_hash(config))
-        plan = plans.detect(src, ref.repo, config)
-        plan["repo_name"], plan["repo_full_name"] = ref.repo, ref.full_name
-        if plan["runtime"] in RELEASE_FIRST and not (config or {}).get("runtime"):
-            # a C/C++ (or conda/Docker) repository that publishes its own Python package: install that
-            # wheel; never build C/C++ from source when a wheel exists (google/or-tools -> ortools)
-            own = runtimes.released_python_project(src, plan, runtimes._readme(src))
-            if own:
-                plan.update({"runtime": "python", "pypi_project": own, "built_as": plan["runtime"], "root": "",
-                             "python": {"build": False, "build_requires": [], "scripts": {}, "name": own}})
-        if plan["runtime"] == "python" and not plan.get("version"):
-            plan["version_hint"] = github.version_hint(ref, row["commit_sha"])
+        plan = _detect(src, ref, row["commit_sha"], config)
+        if (src / ".gitmodules").is_file():
+            # Submodules are source code for a build. A project whose own prebuilt wheel is installed instead
+            # (Nixtla/statsforecast: eigen from GitLab) never needs them, so they're never fetched.
+            if runtimes.prebuilt_release(src, plan):
+                plan["submodules_skipped"] = True
+            else:
+                _update(import_id, stage="fetching")
+                SUBMODULES(ref, row["commit_sha"], src)
+                plan = _detect(src, ref, row["commit_sha"], config)   # they can hold what detection reads
         _update(import_id, runtime=plan["runtime"], plan=plan)
         started = time.monotonic()   # the pre-check: can it run here at all? (seconds, before any build)
         blocked = precheck.check(src, plan, runtimes._readme(src / plan["root"] if plan.get("root") else src)
@@ -790,7 +805,12 @@ def _with_requirements(exc: ImportFailure, src: Path) -> ImportFailure:
                          discovery={"code": exc.code, "reason": exc.reason[:600]}, **keep)
 
 
-FETCH: Callable = github.download  # tests swap in a local fixture copier
+def _fetch(ref: "github.RepoRef", commit: str, dest: Path) -> Path:
+    return github.download(ref, commit, dest, submodules=False)
+
+
+FETCH: Callable = _fetch  # the commit without its submodules; tests swap in a local fixture copier
+SUBMODULES: Callable = github.fetch_submodules
 
 
 class ImportWorker(threading.Thread):

@@ -107,6 +107,9 @@ is Ready, private to that customer.
   comes from the repo itself (`runtimes.declared_pypi_names`: README `pip install X` and PyPI links, then
   pyproject/setup.cfg/setup.py), and counts only if PyPI links back to the repo, or the repo declares it and
   it is the repo's own name or package folder (`own_pypi_project`).
+- Git submodules are source code for a build: the commit is fetched without them, and they are fetched only
+  when the project will be built (`runtimes.prebuilt_release`: no compiled wheel of the project's own release for
+  the workers). A build that falls back to the source after all fetches them then (`submodules_skipped`).
 - No packaging at the repository's root (C++/Java/Python repos such as spotify/voyager): the repo's own
   PyPI release first (`runtimes.own_pypi_project`: only a project whose PyPI links point at this exact
   GitHub repo), else its package folder (`plan.PYTHON_SUBDIRS`: python/, py/, bindings/python/...).
@@ -174,7 +177,7 @@ manifest needs `when_to_use` and the real `example.output`; `verify_capabilities
   (`GET /v1/operations?collection=scheduling`). Items are `{"operation": NAME}` or `{"repo": "owner/repo"}`
   (the caller's newest Ready import of it, or its published import). Set with the operator key:
   `PUT /v1/admin/collections/{name}`. It only narrows that listing: nothing is deleted or blocked.
-  `scripts/scheduling_check.py` imports the scheduling product's 4 repos on staging and sets its collection.
+  `scripts/scheduling_check.py` imports the scheduling product's repos on staging and sets its collection.
 - `app/ratelimit.py`: per-customer-key limit on `/v1/execute` (`RATE_LIMIT_PER_MINUTE`, default 120;
   in memory, one API process). Over it: 429 `rate_limited` + `Retry-After`, nothing runs or is charged.
 - `.github/workflows/uptime.yml`: every 5 min checks https://api.cognex.dev/health (and one real call if

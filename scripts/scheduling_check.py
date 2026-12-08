@@ -1,12 +1,12 @@
 """The scheduling product on a Cognex server (default: STAGING_BASE from .env).
 
-    python scripts/scheduling_check.py                 # import the 4 repos (one at a time), set the collection
+    python scripts/scheduling_check.py                 # import the repos (one at a time), set the collection
     python scripts/scheduling_check.py --list-only     # just show what the collection lists for the product key
 
 Steps, as the scheduling product's customer account (SCHEDULING_CUSTOMER, default "scheduling-product"):
   1. an API key for that customer (printed only as its prefix) and credits
   2. each repo imported with a plain-English goal, one at a time, waiting for Ready or a failure
-  3. the `scheduling` collection (operator key): exactly these 4 repos, in this order
+  3. the `scheduling` collection (operator key): exactly these repos, in this order
   4. GET /v1/operations?collection=scheduling with the product's key: the operations it lists
 Secrets come from .env and are never printed. Writes a JSON report (--report).
 """
@@ -30,6 +30,16 @@ REPOS = [
     ("dateutil/dateutil", "list the dates of a recurring event with rrule (frequency, start date, count or until, "
                           "weekdays) as ISO date-times"),
     ("vacanza/holidays", "public holidays for a country and year as a mapping of ISO date to holiday name"),
+    ("scrapinghub/dateparser", "parse a date written in plain language, such as 'next Friday at 3pm' or "
+                               "'in 2 weeks', into an ISO date-time"),
+    ("rodrigo-arenas/pyworkforce", "number of agents needed per interval with Erlang C: from transactions per "
+                                   "interval, interval length, average handling time, target service level and "
+                                   "answer time, return the positions needed and the service level achieved"),
+    ("daffidwilde/matching", "Pair two groups from their ranked preference lists so nobody would rather swap "
+                             "(stable marriage). Input: two dicts of name -> ranked list of names from the other "
+                             "group. Output: the pairs as {name: name}."),
+    ("Nixtla/statsforecast", "Forecast bookings per hour for the next 7 days from past hourly bookings. Input: a "
+                             "list of {timestamp, count}. Output: a forecast per hour with low/high range."),
     ("collective/icalendar", "create an iCalendar (.ics) event from a title, a start and an end date-time; "
                              "return the .ics text"),
 ]
@@ -63,7 +73,7 @@ def http(method, url, headers=None, body=None, timeout=120):
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--list-only", action="store_true")
-    ap.add_argument("--only", action="append", help="owner/repo to (re)import; default all 4")
+    ap.add_argument("--only", action="append", help="owner/repo to (re)import; default all")
     ap.add_argument("--retry", action="store_true", help="retry a failed import of the same commit")
     ap.add_argument("--report", default=str(ROOT / ".staging-runs" / "scheduling.json"))
     a = ap.parse_args()
