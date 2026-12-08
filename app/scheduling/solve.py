@@ -251,24 +251,9 @@ def _solver(limit: float, deterministic: bool) -> cp_model.CpSolver:
 
 
 def conflict(p: Problem, limit: float) -> Dict[str, Any]:
-    """The hard rules that can't all hold together (CP-SAT assumptions; milestone 2 makes the set minimal
-    and adds suggested changes)."""
-    model = Model(p)
-    lits = list(model.lit.items())
-    model.m.AddAssumptions([lit for _, lit in lits])
-    solver = _solver(max(limit, 1.0), deterministic=True)
-    status = solver.Solve(model.m)
-    if status != cp_model.INFEASIBLE:
-        return {"status": "timeout", "message": "The rules couldn't all be met within the time limit, and the "
-                                                "conflicting rules weren't found in time."}
-    core = set(solver.SufficientAssumptionsForInfeasibility())
-    ids = [rid for rid, lit in lits if lit.Index() in core]
-    if not ids:
-        return {"status": "conflict", "conflicts": {
-            "rules": [], "words": ["The slots can't be staffed even without any rule: some moment needs more "
-                                   "people than exist, or a resource has overlapping slots."]}}
-    by_id = {r["id"]: r for r in p.rules}
-    return {"status": "conflict", "conflicts": {"rules": ids, "words": [p.words(by_id[i]) for i in ids]}}
+    """The smallest set of clashing hard rules, in plain words, with tested suggestions (explain.py)."""
+    from app.scheduling import explain
+    return explain.explain(p)
 
 
 def build(inputs: Dict[str, Any]) -> Dict[str, Any]:

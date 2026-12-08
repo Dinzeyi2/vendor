@@ -64,7 +64,8 @@ replace the repo.
 - prefer that patients keep the same hygienist
 
 Code: `app/scheduling/` (`rules.py` rule schemas and plain words, `problem.py` request validation (also the
-manifest `precheck`, so a bad request is free), `solve.py` the CP-SAT model, `check.py` the independent
+manifest `precheck`, so a bad request is free), `solve.py` the CP-SAT model, `explain.py` conflicts (the smallest clashing set by deletion over CP-SAT
+assumptions, and 2-3 suggestions each tested to make the problem solvable), `check.py` the independent
 checker every schedule passes before it is returned, `samples.py` the dental group). Built-in operation
 `scheduling.build` (2 credits, worker `scheduling`) and REST paths `POST /v1/schedule/build`,
 `GET /v1/schedule/rules` (in `app/main.py`, onto the same execute path). `scripts/schedule_acceptance.py

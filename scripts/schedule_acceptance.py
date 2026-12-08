@@ -8,7 +8,9 @@ printed), with credits:
   2. POST /v1/schedule/build: the dental group for a whole month (app/scheduling/samples.py). The response
      must be a schedule, and this script re-checks it locally against every hard rule (app/scheduling/check.py)
      plus the acceptance points one by one; it costs 2 credits
-  3. a request with an unknown person: 400 with the reason, and free
+  3. the month with all 5 chairs on Saturdays: a conflict naming exactly the clashing rules, with suggestions
+     (the first, applied, gives a schedule)
+  4. a request with an unknown person: 400 with the reason, and free
 Prints PASS/FAIL per check; exit code 1 on any FAIL.
 """
 from __future__ import annotations
@@ -91,7 +93,8 @@ def main() -> int:
              {"customer_id": customer, "credits": 100, "payment_id": "staging-" + uuid.uuid4().hex,
               "purchased_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
     pk = {"X-API-Key": key}
-    before = http("GET", f"{base}/v1/account/credits", site)[1]["balance"]
+    credits = http("GET", f"{base}/v1/account/credits", site)[1]
+    before, billing_on = credits["balance"], credits.get("billing_mode") != "off"
 
     st, rules, _ = http("GET", f"{base}/v1/schedule/rules")
     ok("GET /v1/schedule/rules lists the 8 rule blocks", st == 200 and len(rules.get("rules", [])) == 8, f"HTTP {st}")
@@ -137,8 +140,31 @@ def main() -> int:
            f"{soft[0]['kept']} of {soft[0]['of']} patients; soft score {out['soft_score']['percent']}%")
         ok("every hard rule is reported met", all(r["met"] for r in out["rules_met"] if not r.get("soft")))
     after = http("GET", f"{base}/v1/account/credits", site)[1]["balance"]
-    ok("a build costs 2 credits", before - after == 2, f"{before} -> {after}")
+    if billing_on:
+        ok("a build costs 2 credits", before - after == 2, f"{before} -> {after}")
+    else:   # BILLING_MODE is the owner's setting on Railway: nothing is charged anywhere
+        print(f"[SKIP] a build costs 2 credits: billing is off on this server ({before} -> {after})")
 
+    # all 5 chairs on Saturdays: impossible. The answer must name exactly the clashing rules, in words, with
+    # suggestions; the first one, applied, must give a schedule
+    full = samples.month(2026, 3, saturday_chairs=5)
+    st, out, secs = http("POST", f"{base}/v1/schedule/build", pk, full)
+    report["conflict"] = out
+    c = (out or {}).get("conflicts") or {}
+    ok("full Saturdays: a conflict naming exactly the clashing rules",
+       st == 200 and out.get("status") == "conflict" and set(c.get("rules", [])) == {"cleaning-hygienist", "two-saturdays"}
+       and c.get("minimal") is True, f"{secs:.1f} s: " + "; ".join(c.get("words", [])))
+    sugs = (out or {}).get("suggestions") or []
+    ok("... with 2-3 suggested changes", 1 <= len(sugs) <= 3, " | ".join(x["words"] for x in sugs))
+    if sugs:
+        ch = sugs[0]["change"]
+        rules = [ch["replace_rule"] if r["id"] == ch.get("replace_rule", {}).get("id") else r
+                 for r in full["rules"] if r["id"] != ch.get("remove_rule")]
+        st, fixed, secs = http("POST", f"{base}/v1/schedule/build", pk, {**full, "rules": rules})
+        ok("... and the first suggestion, applied, gives a schedule",
+           st == 200 and fixed.get("status") in ("optimal", "feasible"), f"{fixed.get('status')}, {secs:.1f} s")
+
+    after = http("GET", f"{base}/v1/account/credits", site)[1]["balance"]
     bad = {**samples.dental_group(days=1), "rules": [{"rule": "available", "person": "dr-who"}]}
     st, body, _ = http("POST", f"{base}/v1/schedule/build", pk, bad)
     ok("an unknown person: 400 with the reason", st == 400 and "unknown person 'dr-who'" in (body or {}).get("message", ""),

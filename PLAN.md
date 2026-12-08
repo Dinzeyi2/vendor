@@ -1,6 +1,6 @@
 # PLAN: Cognex Scheduling module (milestone 1)
 
-Status: **approved** (answers in section 10). Milestone 1 built (see section 9); milestone 2 next. The import engine is frozen: this plan
+Status: **approved** (answers in section 10). Milestones 1-2 built (see section 9); milestone 3 (repair) next. The import engine is frozen: this plan
 covers only the scheduling module.
 
 Goal: native Cognex endpoints that build, repair and explain schedules from rule blocks on CP-SAT, plus a fast

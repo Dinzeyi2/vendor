@@ -241,3 +241,86 @@ def test_the_dental_group_week_builds_and_keeps_every_rule():
     for d in range(5):   # Tia's training mornings: Dr. Patel or Dr. Kim is downtown at the same time
         assert any(r["person"] in ("patel", "kim") and r.get("location") == "downtown" and r["start"][:10] == at(d, "09:00")[:10]
                    and r["start"][11:] < "12:00" for r in rows), d
+
+
+# -- milestone 2: the smallest conflicting set, in plain words, with tested suggestions ------------------------
+def apply(req, change):
+    rules = req["rules"]
+    if "replace_rule" in change:
+        rules = [change["replace_rule"] if r.get("id") == change["replace_rule"]["id"] else r for r in rules]
+    if "remove_rule" in change:
+        rules = [r for r in rules if r.get("id") != change["remove_rule"]]
+    return {**req, "rules": rules}
+
+
+def test_a_planted_clash_among_many_rules_is_found_exactly_and_each_suggestion_fixes_it():
+    people = [person(x, "nurse") for x in ("a", "b", "c", "d")]
+    days = [slot(f"d{d}", d, "09:00", "17:00", type="shift") for d in range(5)]
+    rules = [{"id": "two-nurses", "rule": "requires", "slot_type": "shift", "count": 2, "skill": "nurse"},
+             {"id": "a-mon-tue", "rule": "available", "person": "a", "days": ["MO", "TU"]},
+             {"id": "b-not-fri", "rule": "available", "person": "b", "days": ["MO", "TU", "WE", "TH"]},
+             {"id": "c-two-a-week", "rule": "max_per_period", "person": "c", "count": 2, "period": "week"},
+             {"id": "d-two-a-week", "rule": "max_per_period", "person": "d", "count": 2, "period": "week"},
+             {"id": "rest", "rule": "min_rest", "hours": 11},
+             {"id": "pair", "rule": "never_together", "people": ["a", "b"], "scope": "slot"},
+             {"id": "prefer-c", "rule": "prefer", "person": "c", "days": ["MO"], "weight": 3}]
+    req = {"people": people, "slots": days, "rules": rules, "deterministic": True}
+    # 10 nurse-days are needed. a and b may never share a shift, so together they give at most 5, and c and d
+    # at most 2 each: 9. That is the whole reason; a's and b's days don't matter (the smallest set)
+    out = build(req)
+    assert out["status"] == "conflict", out
+    ids = set(out["conflicts"]["rules"])
+    assert ids == {"two-nurses", "c-two-a-week", "d-two-a-week", "pair"}, ids
+    assert out["conflicts"]["minimal"] is True
+    assert 2 <= len(out["suggestions"]) <= 3, out["suggestions"]
+    for sug in out["suggestions"]:   # every suggestion, applied, gives a schedule
+        fixed = build(apply(req, sug["change"]))
+        assert fixed["status"] in ("optimal", "feasible"), (sug, fixed)
+        assert sug["words"].startswith(("Change \"", "Drop \"")), sug
+
+
+def test_a_small_clash_names_only_its_two_rules():
+    s = [slot("sat", 5, "09:00", "12:00")]
+    rules = [{"id": f"filler-{i}", "rule": "min_rest", "person": "b", "hours": 1 + i} for i in range(6)] + \
+            [{"id": "a-weekdays", "rule": "available", "person": "a", "days": ["MO", "TU", "WE", "TH", "FR"]},
+             {"id": "b-never-sat", "rule": "available", "person": "b", "days": ["MO", "SU"]},
+             {"id": "c-cap", "rule": "max_per_period", "person": "c", "count": 0, "period": "week"},
+             {"id": "noise", "rule": "buffer_after", "minutes": 10}]
+    out = build({"people": [person("a"), person("b"), person("c")], "slots": s, "rules": rules, "deterministic": True})
+    assert set(out["conflicts"]["rules"]) == {"a-weekdays", "b-never-sat", "c-cap"}, out["conflicts"]
+    assert out["conflicts"]["words"] == ["a works only Mon-Fri", "b works only Mon, Sun", "At most 0 slots per week for c"]
+    words = [x["words"] for x in out["suggestions"]]
+    assert words == ['Change "a works only Mon-Fri" to "a works only Mon-Sat"',
+                     'Change "b works only Mon, Sun" to "b works only Mon, Sat, Sun"',
+                     'Change "At most 0 slots per week for c" to "At most 1 slot per week for c"'], words
+
+
+def test_impossible_without_any_rule_names_the_data():
+    res = [{"id": "chair-1", "location": "x"}]
+    clash = [slot("a", 0, "09:00", "10:00", resource="chair-1"), slot("b", 0, "09:30", "10:30", resource="chair-1")]
+    out = build({"people": [person("p"), person("q")], "slots": clash, "resources": res, "rules": []})
+    assert out["conflicts"]["rules"] == [] and out["suggestions"] == []
+    assert out["conflicts"]["words"] == ["chair-1 has two required slots at once: a (Mon 2 Mar 09:00) and b (Mon 2 Mar 09:30)"]
+    crowd = [slot(f"s{i}", 0, "09:00", "10:00") for i in range(3)]
+    out = build({"people": [person("p"), person("q")], "slots": crowd, "rules": []})
+    assert out["conflicts"]["words"] == ["Mon 2 Mar 09:00 needs 3 people at once, and only 2 exist"]
+
+
+def test_the_dental_month_with_full_saturdays_explains_itself():
+    """All 5 chairs on Saturdays: 12 hygienist-Saturdays are needed, 3 hygienists at 2 each give 6."""
+    req = samples.month(saturday_chairs=5)
+    out = build(req)
+    assert out["status"] == "conflict"
+    assert set(out["conflicts"]["rules"]) == {"cleaning-hygienist", "two-saturdays"} and out["conflicts"]["minimal"]
+    assert out["conflicts"]["words"] == ["Every cleaning needs 1 hygienist", "At most 2 Sats per month for each person"]
+    first = out["suggestions"][0]
+    assert first["words"] == ('Change "At most 2 Sats per month for each person" to '
+                              '"At most 4 Sats per month for each person"'), out["suggestions"]
+    assert build(apply(req, first["change"]))["status"] in ("optimal", "feasible")
+
+
+def test_a_set_not_proven_smallest_in_time_says_so():
+    from app.scheduling import explain
+    p = parse(samples.month(saturday_chairs=5))
+    ids, proven = explain.smallest_conflict(p, budget=0.0)
+    assert ids and proven is False

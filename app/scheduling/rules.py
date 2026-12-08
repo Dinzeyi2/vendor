@@ -160,7 +160,7 @@ def words(r: Dict[str, Any], name: Callable[[str], str] = lambda x: x) -> str:
             f"{r['count']} " + ("person" if r["count"] == 1 else "people")
         return f"{(_slots(r) or 'every slot').capitalize()} needs {who}"
     if k == "max_per_period":
-        unit = "days" if r.get("unit") == "days" else "slots"
+        unit = ("day" if r.get("unit") == "days" else "slot") + ("" if r["count"] == 1 else "s")
         what = _slots({k2: v for k2, v in r.items() if k2 != "days"})
         if r.get("days") and unit == "days":
             unit = " or ".join(DAY_NAMES[d] + "s" for d in r["days"]) if len(r["days"]) < 3 else \

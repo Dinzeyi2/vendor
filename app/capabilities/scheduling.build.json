@@ -233,13 +233,47 @@
         }
       },
       "conflicts": {
-        "type": "object"
+        "type": "object",
+        "properties": {
+          "rules": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "words": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "minimal": {
+            "type": "boolean"
+          }
+        }
       },
       "solve_ms": {
         "type": "integer"
       },
       "size": {
         "type": "object"
+      },
+      "suggestions": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "change": {
+              "type": "object"
+            },
+            "rule": {
+              "type": "string"
+            },
+            "words": {
+              "type": "string"
+            }
+          }
+        }
       }
     }
   },
