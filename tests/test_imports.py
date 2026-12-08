@@ -1981,3 +1981,60 @@ def test_submodules_are_fetched_only_when_the_source_is_built(monkeypatch):
     assert imp["status"] == "ready", imp.get("failure")
     # (the fixture isn't on PyPI, so the build falls back to the source: only then are they fetched)
     assert fetched == [("build", "geodistsub--wheel")], fetched
+
+
+QUEUE_EXAMPLE = {
+    "operation": "agents needed for a queue",
+    "code": "from queueish import ErlangC\n"
+            "queue = ErlangC(transactions=100, aht=3, asa=20 / 60, interval=30, shrinkage=0.30)\n"
+            "result = queue.required_positions(service_level=0.80, max_occupancy=0.85)\n",
+    "check": "assert result['positions'] > result['raw_positions'] >= 10\n"}
+FORECAST_EXAMPLE = {
+    "operation": "forecast the next hours",
+    "code": "from queueish import Forecaster\n"
+            "counts = [2, 1, 1, 0, 5, 9, 14, 12, 3, 1, 0, 1, 6, 10, 13, 11]\n"
+            "f = Forecaster(season_length=8)\n"
+            "f.fit(counts)\n"
+            "result = f.predict(h=4)\n",
+    "check": "assert result == [3, 1, 0, 1]\n"}
+
+
+def test_values_that_build_the_object_a_generated_example_calls_are_inputs(fake_llm, monkeypatch):
+    """rodrigo-arenas/pyworkforce: ErlangC(transactions=100, aht=3, ...) then queue.required_positions(...)
+    exposed only service_level, so every call staffed the same 100 calls. The constructor's values are
+    inputs (optional, the example's values as defaults), and so is data fed in by fit(counts)."""
+    monkeypatch.syspath_prepend(str(FIXTURES / "queueish"))
+    from queueish import ErlangC, Forecaster
+    answers, _ = fake_llm
+    answers["examples"] = [QUEUE_EXAMPLE]
+    c = new_customer()
+    imp = ready(c, "queueish", goal="agents needed per interval with Erlang C")
+    assert imp["status"] == "ready", imp.get("failure")
+    props, required = imp["input_schema"]["properties"], imp["input_schema"]["required"]
+    assert {"transactions", "aht", "asa", "interval", "shrinkage", "service_level"} <= set(props), props
+    assert props["transactions"]["default"] == 100 and abs(props["asa"]["default"] - 1 / 3) < 1e-9, props
+    assert "transactions" not in required and "aht" not in required, required
+    key = key_for(c)
+    same = call(key, imp["operation"], {"service_level": 0.8})
+    assert same["output"]["result"] == ErlangC(100, 3, 20 / 60, 30, 0.3).required_positions(0.8, 0.85), same
+    mine = call(key, imp["operation"], {"service_level": 0.8, "transactions": 300, "aht": 4})
+    assert mine["status"] == "ok", mine
+    assert mine["output"]["result"] == ErlangC(300, 4, 20 / 60, 30, 0.3).required_positions(0.8, 0.85), mine
+    assert mine["output"]["result"]["positions"] > same["output"]["result"]["positions"]
+
+    answers["examples"] = [FORECAST_EXAMPLE]
+    imp = ready(c, "queueish--forecast", goal="forecast the next hours from past counts")
+    assert imp["status"] == "ready", imp.get("failure")
+    assert "counts" in imp["input_schema"]["properties"] and "season_length" in imp["input_schema"]["properties"], imp
+    out = call(key, imp["operation"], {"h": 3, "counts": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "season_length": 2})
+    assert out["output"]["result"] == Forecaster(2).fit([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]).predict(3) == [9, 10, 9], out
+
+
+def test_constant_arithmetic_is_a_value_only_where_it_builds_the_object():
+    import ast as _ast
+    from app.imports import runner
+    node = _ast.parse("20 / 60", mode="eval").body
+    assert runner._literal(node) == (False, None)                          # README literals stay as they were
+    assert runner._literal(node, fold=True) == (True, 20 / 60)
+    assert runner._literal(_ast.parse("x / 60", mode="eval").body, fold=True) == (False, None)
+    assert runner._literal(_ast.parse("1 / 0", mode="eval").body, fold=True) == (False, None)

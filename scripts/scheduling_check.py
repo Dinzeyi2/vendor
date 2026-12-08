@@ -32,14 +32,13 @@ REPOS = [
     ("vacanza/holidays", "public holidays for a country and year as a mapping of ISO date to holiday name"),
     ("scrapinghub/dateparser", "parse a date written in plain language, such as 'next Friday at 3pm' or "
                                "'in 2 weeks', into an ISO date-time"),
-    ("rodrigo-arenas/pyworkforce", "number of agents needed per interval with Erlang C: from transactions per "
-                                   "interval, interval length, average handling time, target service level and "
-                                   "answer time, return the positions needed and the service level achieved"),
+    ("rodrigo-arenas/pyworkforce", "agents needed per interval with Erlang C. Input: call volume (transactions per "
+                                   "interval), average handling time, interval length, target answer time, target "
+                                   "service level, shrinkage. Output: the positions needed and the service level "
+                                   "achieved"),
     ("daffidwilde/matching", "Pair two groups from their ranked preference lists so nobody would rather swap "
                              "(stable marriage). Input: two dicts of name -> ranked list of names from the other "
                              "group. Output: the pairs as {name: name}."),
-    ("Nixtla/statsforecast", "Forecast bookings per hour for the next 7 days from past hourly bookings. Input: a "
-                             "list of {timestamp, count}. Output: a forecast per hour with low/high range."),
     ("collective/icalendar", "create an iCalendar (.ics) event from a title, a start and an end date-time; "
                              "return the .ics text"),
 ]

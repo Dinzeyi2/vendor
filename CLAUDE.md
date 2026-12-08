@@ -80,6 +80,9 @@ is Ready, private to that customer.
   needs at least one data input, and run with changed data it must not return the very same result
   (`_insensitive`, at least two variations that ran). A repo stating an unsupported requirement gets
   no generated code unless the import has a goal.
+  In a generated example, the values that build or fill the object the call runs on are optional inputs with the
+  example's values as defaults (`runner._builds_receiver`): `queue = ErlangC(transactions=100, aht=3, asa=20 / 60)`
+  for `queue.required_positions(...)`, `counts = [...]` fed in by `f.fit(counts)`. Constant arithmetic counts as a value there.
 - **Pinned operations:** a repo that was Ready keeps its operation on re-import (`jobs._discover_pinned`,
   the first Ready import with no entry point and the same goal, made under `READY_RULES` or before
   generated examples). A different pick is shown as `suggested_operation`; if the pinned one no longer

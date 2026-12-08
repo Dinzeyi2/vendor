@@ -1035,7 +1035,33 @@ def _slice(units: List[dict], t: int, ns: Optional[dict] = None, given: frozense
     return sorted(keep)
 
 
-def _literal(node) -> Tuple[bool, Any]:
+FOLD_OPS = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod)
+
+
+def _folded(node) -> Optional[float]:
+    """Arithmetic on number constants (asa=20 / 60): its value, else None."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+        return node.value
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        v = _folded(node.operand)
+        return None if v is None else (-v if isinstance(node.op, ast.USub) else v)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, FOLD_OPS):
+        a, b = _folded(node.left), _folded(node.right)
+        if a is None or b is None:
+            return None
+        ops = {ast.Add: lambda: a + b, ast.Sub: lambda: a - b, ast.Mult: lambda: a * b, ast.Div: lambda: a / b,
+               ast.FloorDiv: lambda: a // b, ast.Mod: lambda: a % b}
+        try:
+            return ops[type(node.op)]()
+        except (ZeroDivisionError, OverflowError):
+            return None
+    return None
+
+
+def _literal(node, fold: bool = False) -> Tuple[bool, Any]:
+    if fold and isinstance(node, ast.BinOp):
+        v = _folded(node)
+        return (True, v) if v is not None else (False, None)
     if isinstance(node, (ast.Constant, ast.Tuple, ast.List, ast.Dict, ast.UnaryOp)):
         try:
             v = ast.literal_eval(node)
@@ -1059,6 +1085,7 @@ class _Params(ast.NodeTransformer):
         self.ns, self.pkg, self.params, self.rename = ns, pkg, {}, rename or {}
         self.in_target = False   # literals of the documented call itself are its required inputs
         self.setup_data = False  # a setup step that builds the object the call uses (G.add_edges_from([...]))
+        self.overridable = False  # a step building the object the call runs on (queue = ErlangC(transactions=100))
         self.defaulted = defaulted   # the call's parameters that have a default: values for them are settings
         self.sole = False            # the call takes exactly one parameter
 
@@ -1078,6 +1105,7 @@ class _Params(ast.NodeTransformer):
     def _add(self, base: str, value: Any, node, file: bool = False, imagey: bool = False):
         named = base in self.rename.values()
         setup = not (self.in_target or file or named) and self.setup_data and _dataset(value)
+        setup = setup or not (self.in_target or file or named) and self.overridable   # optional, example's value
         if len(self.params) >= MAX_PARAMS or not (self.in_target or file or named or setup):
             return node   # setup constants stay as documented
         name = self._name(base)
@@ -1090,7 +1118,7 @@ class _Params(ast.NodeTransformer):
 
     def visit_Assign(self, node):
         if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and not node.targets[0].id.startswith("_"):
-            ok, v = _literal(node.value)
+            ok, v = _literal(node.value, fold=self.overridable)
             if ok:
                 tid = node.targets[0].id
                 node.value = self._add(self.rename.get(tid, tid), v, node.value)
@@ -1126,7 +1154,7 @@ class _Params(ast.NodeTransformer):
             except (TypeError, ValueError):
                 labels = {}
         for i, a in enumerate(list(node.args)):
-            ok, v = _literal(a)
+            ok, v = _literal(a, fold=self.overridable and ours)
             if not ok:
                 continue
             file = name in READERS and isinstance(v, str) and (os.path.exists(v) or bool(FILE_EXT.search(v)))
@@ -1137,7 +1165,7 @@ class _Params(ast.NodeTransformer):
             node.args[i] = self._add(base, v, a, file=file, imagey=imagey)
         if ours:
             for kw in node.keywords:
-                ok, v = _literal(kw.value) if kw.arg else (False, None)
+                ok, v = _literal(kw.value, fold=self.overridable) if kw.arg else (False, None)
                 if ok:
                     kw.value = self._add(kw.arg, v, kw.value)
         return node
@@ -1350,6 +1378,31 @@ def _fed_by(units: List[dict], t: int, keep: List[int]) -> set:
     return out
 
 
+def _builds_receiver(units: List[dict], t: int, keep: List[int]) -> set:
+    """The setup statements that build or fill the object the documented call runs on, and what they are
+    made from: queue = ErlangC(transactions=100, aht=3) for queue.required_positions(...); sf =
+    StatsForecast(...), sf.fit(df), df = ..., counts = [...] for sf.predict(...). Imports never count."""
+    call = units[t].get("callee")
+    if call is None:
+        return set()
+    base = call.func
+    while isinstance(base, (ast.Attribute, ast.Call)):
+        base = base.value if isinstance(base, ast.Attribute) else base.func
+    if not isinstance(base, ast.Name) or base is call.func:
+        return set()   # a plain function call: nothing is built for it to run on
+    names, out = {base.id}, set()
+    for j in sorted((k for k in keep if k < t), reverse=True):
+        tree = units[j]["tree"]
+        if tree is None or not tree.body or isinstance(tree.body[0], (ast.Import, ast.ImportFrom)):
+            continue
+        st = tree.body[0]
+        fills = isinstance(st, ast.Expr) and isinstance(st.value, ast.Call) and isinstance(st.value.func, ast.Attribute)             and isinstance(st.value.func.value, ast.Name) and st.value.func.value.id in names   # sf.fit(df)
+        if _names(tree, ast.Store) & names or fills:
+            out.add(j)
+            names |= _names(tree, ast.Load) - _bound_here(tree)
+    return out
+
+
 def _use_case(units: List[dict], t: int, ns: dict, pkg: str) -> dict:
     """The workflow (spec) that replays use case `t` with its literal values as inputs."""
     import copy
@@ -1363,11 +1416,14 @@ def _use_case(units: List[dict], t: int, ns: dict, pkg: str) -> dict:
     trees = {j: copy.deepcopy(units[j]["tree"]) for j in keep}
     done: Dict[int, str] = {}
     feeds = _fed_by(units, t, keep)
+    builds = _builds_receiver(units, t, keep) if generated else set()
     for j in [t] + [k for k in keep if k != t]:   # the documented call names its inputs first
         tree = trees[j]
         tr.in_target = j == t or j in feeds
         # generated examples only: README/docs discovery stays as it was (their setup lists stay constants)
         tr.setup_data = generated and j != t and j not in feeds and _fills_object(tree)
+        # generated examples: the values that build the object the call runs on can be changed by the caller
+        tr.overridable = j in builds and j != t and j not in feeds
         if j == t and units[t].get("printed"):
             import textwrap
             body = ast.unparse(ast.fix_missing_locations(tr.visit(tree)))
