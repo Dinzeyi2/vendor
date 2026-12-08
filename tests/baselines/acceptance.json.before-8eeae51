@@ -1,0 +1,684 @@
+{
+ "sublee/trueskill": {
+  "id": "150fdbe1-32c2-4f05-abef-055e80ec9ff5",
+  "repo": "sublee/trueskill",
+  "url": "https://github.com/sublee/trueskill",
+  "commit": "3f91835df82ca2918da5559d3b8ada35f11e9a5c",
+  "status": "failed",
+  "stage": "failed",
+  "entry_point": null,
+  "goal": "rate a 1v1 match between two players",
+  "created_at": "2026-12-06T09:17:15.888152+00:00",
+  "updated_at": "2026-12-06T09:17:21.577569+00:00",
+  "ready_at": null,
+  "runtime": "python",
+  "failure": {
+   "code": "verification_failed",
+   "reason": "The test call through POST /v1/execute returned {\"result\": [{\"alice\": {\"exposure\": 0.21598502432822997, \"mu\": 25.064639263944404, \"sigma\": 8.282884746538725, \"pi\": 0.01457594642372584, \"tau\": 0.3653408390412687}, \"bob\": {\"exposure\": 0.21598502432822997, \"mu\": 25.064639263944404, \"sigma\": 8.282884746538725, \"pi\": 0.01457594642372584, \"tau\": 0.3653, not the expected {\"result\": [{\"alice\": {\"exposure\": -0.00248354316613586, \"mu\": 50.0000015638025, \"sigma\": 8.333747517828106, \"pi\": 0.014398568685096067, \"tau\": 0.719928456771321}, \"bob\": {\"exposure\": -0.00248354316613586, \"mu\": 50.0000015638025, \"sigma\": 8.333747517828106, \"pi\": 0.014398568685096067, \"tau\": 0.71992."
+  }
+ },
+ "rlabbe/filterpy": {
+  "id": "9fe83bd3-f0aa-430c-b217-1d753058632e",
+  "repo": "rlabbe/filterpy",
+  "url": "https://github.com/rlabbe/filterpy",
+  "commit": "5df4e095fac07684a05c495bd72d3424f7c68c9c",
+  "status": "failed",
+  "stage": "failed",
+  "entry_point": null,
+  "goal": "smooth a list of noisy GPS points with a Kalman filter",
+  "created_at": "2026-12-06T09:17:16.088184+00:00",
+  "updated_at": "2026-12-06T09:17:58.744974+00:00",
+  "ready_at": null,
+  "runtime": "python",
+  "failure": {
+   "code": "choose_operation",
+   "reason": "None of the documented examples ran and returned a result Cognex could check (no runnable example that calls the package was found in the README or docstrings), so Cognex can't tell which operation is intended. Choose one with entry_point: Q_discrete_white_noise, update, predict, order_by_derivative, Q_continuous_white_noise, van_loan_discretization, linear_ode_discretation, runge_kutta4, pretty_str, pprint. Generated examples and a generated wrapper were also tried: rts_smoother(): the documented example takes no inputs, so it would always return the same thing; smooth_gps_track(): `result = smooth_gps_track([[0.0, 0.0], [1.2, 0.9], [1.8, 2.2], [3.1, 2.9], [3.9,` raised ValueError: could not broadcast input array from s; smooth_gps_points(): `assert rough(result) < rough([[0.0, 0.0], [1.2, 0.8], [1.9, 2.3], [3.2, 2.8], [3` raised NameError: name 'np' is not defined",
+   "missing": [
+    {
+     "why": "the function, method (Class.method) or documented example to expose",
+     "field": "entry_point"
+    }
+   ],
+   "config_template": {
+    "entry_point": "Q_discrete_white_noise"
+   },
+   "details": {
+    "tried": [
+     "rts_smoother(): the documented example takes no inputs, so it would always return the same thing",
+     "smooth_gps_track(): `result = smooth_gps_track([[0.0, 0.0], [1.2, 0.9], [1.8, 2.2], [3.1, 2.9], [3.9,` raised ValueError: could not broadcast input array from shape (4,2) into shape (4,1)",
+     "smooth_gps_points(): `assert rough(result) < rough([[0.0, 0.0], [1.2, 0.8], [1.9, 2.3], [3.2, 2.8], [3` raised NameError: name 'np' is not defined"
+    ],
+    "ranking": [
+     {
+      "why": [
+       "has a docstring +1",
+       "called in the README +1"
+      ],
+      "name": "Q_discrete_white_noise",
+      "score": 2.0
+     },
+     {
+      "why": [
+       "has a docstring +1",
+       "called in the README +1"
+      ],
+      "name": "update",
+      "score": 2.0
+     },
+     {
+      "why": [
+       "has a docstring +1",
+       "called in the README +1"
+      ],
+      "name": "predict",
+      "score": 2.0
+     },
+     {
+      "why": [
+       "has a docstring +1"
+      ],
+      "name": "order_by_derivative",
+      "score": 1.0
+     },
+     {
+      "why": [
+       "has a docstring +1"
+      ],
+      "name": "Q_continuous_white_noise",
+      "score": 1.0
+     },
+     {
+      "why": [
+       "has a docstring +1"
+      ],
+      "name": "van_loan_discretization",
+      "score": 1.0
+     },
+     {
+      "why": [
+       "has a docstring +1"
+      ],
+      "name": "linear_ode_discretation",
+      "score": 1.0
+     },
+     {
+      "why": [
+       "has a docstring +1"
+      ],
+      "name": "runge_kutta4",
+      "score": 1.0
+     },
+     {
+      "why": [
+       "has a docstring +1"
+      ],
+      "name": "pretty_str",
+      "score": 1.0
+     },
+     {
+      "why": [
+       "has a docstring +1"
+      ],
+      "name": "pprint",
+      "score": 1.0
+     }
+    ],
+    "candidates": [
+     "Q_discrete_white_noise",
+     "update",
+     "predict",
+     "order_by_derivative",
+     "Q_continuous_white_noise",
+     "van_loan_discretization",
+     "linear_ode_discretation",
+     "runge_kutta4",
+     "pretty_str",
+     "pprint",
+     "reshape_z",
+     "inv_diagonal"
+    ],
+    "operations": [
+     {
+      "name": "Q_discrete_white_noise",
+      "summary": "Returns the Q matrix for the Discrete Constant White Noise",
+      "signature": "Q_discrete_white_noise(dim, dt=1.0, var=1.0, block_size=1, order_by_dim=True)"
+     },
+     {
+      "name": "update",
+      "summary": "Computes the posterior of a discrete random variable given a",
+      "signature": "update(likelihood, prior)"
+     },
+     {
+      "name": "predict",
+      "summary": "Performs the discrete Bayes filter prediction step, generating",
+      "signature": "predict(pdf, offset, kernel, mode='wrap', cval=0.0)"
+     },
+     {
+      "name": "order_by_derivative",
+      "summary": "Given a matrix Q, ordered assuming state space",
+      "signature": "order_by_derivative(Q, dim, block_size)"
+     },
+     {
+      "name": "Q_continuous_white_noise",
+      "summary": "Returns the Q matrix for the Discretized Continuous White Noise",
+      "signature": "Q_continuous_white_noise(dim, dt=1.0, spectral_density=1.0, block_size=1, order_by_dim=True)"
+     },
+     {
+      "name": "van_loan_discretization",
+      "summary": "Discretizes a linear differential equation which includes white noise",
+      "signature": "van_loan_discretization(F, G, dt)"
+     },
+     {
+      "name": "linear_ode_discretation",
+      "summary": "Not sure what this does, probably should be removed",
+      "signature": "linear_ode_discretation(F, L=None, Q=None, dt=1.0)"
+     },
+     {
+      "name": "runge_kutta4",
+      "summary": "computes 4th order Runge-Kutta for dy/dx.",
+      "signature": "runge_kutta4(y, x, dx, f)"
+     },
+     {
+      "name": "pretty_str",
+      "summary": "Generates a pretty printed NumPy array with an assignment. Optionally",
+      "signature": "pretty_str(label, arr)"
+     },
+     {
+      "name": "pprint",
+      "summary": "pretty prints an NumPy array using the function pretty_str. Keyword",
+      "signature": "pprint(label, arr, **kwargs)"
+     },
+     {
+      "name": "reshape_z",
+      "summary": "ensure z is a (dim_z, 1) shaped vector",
+      "signature": "reshape_z(z, dim_z, ndim)"
+     },
+     {
+      "name": "inv_diagonal",
+      "summary": "Computes the inverse of a diagonal NxN np.array S. In general this will",
+      "signature": "inv_diagonal(S)"
+     }
+    ]
+   }
+  }
+ },
+ "spotify/voyager": {
+  "id": "c5a785ef-ccd1-41e7-a62e-9a4e83a9f238",
+  "repo": "spotify/voyager",
+  "url": "https://github.com/spotify/voyager",
+  "commit": "8a95707b292459d9b5d7c3780cdfb534bb4e2868",
+  "status": "failed",
+  "stage": "failed",
+  "entry_point": null,
+  "goal": "nearest-neighbor search over a list of vectors",
+  "created_at": "2026-12-06T09:17:16.285099+00:00",
+  "updated_at": "2026-12-06T09:17:59.778861+00:00",
+  "ready_at": null,
+  "runtime": "python",
+  "failure": {
+   "code": "unsupported_build",
+   "reason": "The package contains compiled source (python/src/bindings.cpp); Cognex imports pure-Python packages."
+  }
+ },
+ "daffidwilde/matching": {
+  "id": "e4fa1ad2-4a28-483e-9573-99a2c3745d6f",
+  "repo": "daffidwilde/matching",
+  "url": "https://github.com/daffidwilde/matching",
+  "commit": "497602eb746fd21fb51e06b01ce9630499f393e3",
+  "status": "ready",
+  "stage": "ready",
+  "entry_point": null,
+  "goal": "stable marriage pairing from two preference lists",
+  "created_at": "2026-12-06T09:17:38.943643+00:00",
+  "updated_at": "2026-12-06T09:26:16.550627+00:00",
+  "ready_at": "2026-12-06T09:26:16.554765+00:00",
+  "runtime": "python",
+  "operation": "matching.stable_marriage",
+  "summary": "A package for solving matching games",
+  "function": "stable_marriage(suitor_preferences, reviewer_preferences)",
+  "input_schema": {
+   "type": "object",
+   "required": [
+    "suitor_preferences",
+    "reviewer_preferences"
+   ],
+   "properties": {
+    "suitor_preferences": {
+     "type": "object"
+    },
+    "reviewer_preferences": {
+     "type": "object"
+    }
+   }
+  },
+  "output_schema": {
+   "type": "object",
+   "properties": {
+    "result": {
+     "type": "object",
+     "properties": {
+      "A": {
+       "type": "string"
+      },
+      "B": {
+       "type": "string"
+      },
+      "C": {
+       "type": "string"
+      }
+     }
+    }
+   }
+  },
+  "worker_profile": "standard",
+  "package_source": "built from the repository",
+  "path": "auto_wrapper",
+  "auto_wrapped": true,
+  "wrapper_code": "from matching.games import StableMarriage\n\n\ndef stable_marriage(suitor_preferences, reviewer_preferences):\n    \"\"\"Solve the stable marriage problem from two preference dicts (suitor-optimal).\n\n    >>> result = stable_marriage({\"A\": [\"D\", \"E\", \"F\"], \"B\": [\"D\", \"F\", \"E\"], \"C\": [\"F\", \"D\", \"E\"]}, {\"D\": [\"B\", \"C\", \"A\"], \"E\": [\"A\", \"C\", \"B\"], \"F\": [\"C\", \"B\", \"A\"]})\n    >>> assert result == {\"A\": \"E\", \"B\": \"D\", \"C\": \"F\"}\n    \"\"\"\n    game = StableMarriage.create_from_dictionaries(\n        suitor_preferences, reviewer_preferences\n    )\n    solution = game.solve()\n    out = {}\n    for suitor, reviewer in solution.items():\n        name = str(suitor.name)\n        out[name] = None if reviewer is None else str(reviewer.name)\n    return out\n",
+  "license": {
+   "spdx": "MIT",
+   "copyright": "Copyright (c) 2018 Henry Wilde"
+  },
+  "example_request": {
+   "method": "POST",
+   "url": "https://vendor-production-41cd558f.up.railway.app/v1/execute",
+   "headers": {
+    "Content-Type": "application/json",
+    "X-API-Key": "<your Cognex API key>"
+   },
+   "body": {
+    "tasks": [
+     {
+      "id": "1",
+      "operation": "matching.stable_marriage",
+      "inputs": {
+       "suitor_preferences": {
+        "A": [
+         "D",
+         "E",
+         "F"
+        ],
+        "B": [
+         "D",
+         "F",
+         "E"
+        ],
+        "C": [
+         "F",
+         "D",
+         "E"
+        ]
+       },
+       "reviewer_preferences": {
+        "D": [
+         "B",
+         "C",
+         "A"
+        ],
+        "E": [
+         "A",
+         "C",
+         "B"
+        ],
+        "F": [
+         "C",
+         "B",
+         "A"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   "curl": "curl -sS https://vendor-production-41cd558f.up.railway.app/v1/execute \\\n  -H \"Content-Type: application/json\" \\\n  -H \"X-API-Key: $COGNEX_API_KEY\" \\\n  -d '{\"tasks\": [{\"id\": \"1\", \"operation\": \"matching.stable_marriage\", \"inputs\": {\"suitor_preferences\": {\"A\": [\"D\", \"E\", \"F\"], \"B\": [\"D\", \"F\", \"E\"], \"C\": [\"F\", \"D\", \"E\"]}, \"reviewer_preferences\": {\"D\": [\"B\", \"C\", \"A\"], \"E\": [\"A\", \"C\", \"B\"], \"F\": [\"C\", \"B\", \"A\"]}}}]}'"
+  },
+  "example_response": {
+   "results": [
+    {
+     "id": "1",
+     "output": {
+      "result": {
+       "A": "E",
+       "B": "D",
+       "C": "F"
+      }
+     },
+     "status": "ok",
+     "operation": "matching.stable_marriage",
+     "duration_ms": 116.7
+    }
+   ]
+  },
+  "plain_english_example": {
+   "tasks": [
+    {
+     "id": "1",
+     "request": "A package for solving matching games",
+     "data": {
+      "suitor_preferences": {
+       "A": [
+        "D",
+        "E",
+        "F"
+       ],
+       "B": [
+        "D",
+        "F",
+        "E"
+       ],
+       "C": [
+        "F",
+        "D",
+        "E"
+       ]
+      },
+      "reviewer_preferences": {
+       "D": [
+        "B",
+        "C",
+        "A"
+       ],
+       "E": [
+        "A",
+        "C",
+        "B"
+       ],
+       "F": [
+        "C",
+        "B",
+        "A"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "credits_per_call": 1,
+  "_verified": {
+   "status": "ok",
+   "matches": true,
+   "error": null,
+   "credits": "11 -> 10"
+  }
+ },
+ "networkx/networkx": {
+  "id": "a28401b1-4e2b-4c25-8e8c-d4e660c80846",
+  "repo": "networkx/networkx",
+  "url": "https://github.com/networkx/networkx",
+  "commit": "b09a78d3536eb08b0874abe621c22eb7771a5c7c",
+  "status": "ready",
+  "stage": "ready",
+  "entry_point": null,
+  "goal": "PageRank on an edge list",
+  "created_at": "2026-12-06T09:18:15.612865+00:00",
+  "updated_at": "2026-12-06T09:26:27.460327+00:00",
+  "ready_at": "2026-12-06T09:26:27.463778+00:00",
+  "runtime": "python",
+  "operation": "networkx.pagerank",
+  "summary": "Python package for creating and manipulating graphs and networks",
+  "function": "pagerank(max_iter, tol, weight, alpha)",
+  "input_schema": {
+   "type": "object",
+   "required": [
+    "alpha"
+   ],
+   "properties": {
+    "tol": {
+     "type": "number",
+     "default": 1e-06
+    },
+    "alpha": {
+     "type": "number"
+    },
+    "weight": {
+     "type": "string",
+     "default": "weight"
+    },
+    "max_iter": {
+     "type": "integer",
+     "default": 100
+    }
+   }
+  },
+  "output_schema": {
+   "type": "object",
+   "properties": {
+    "result": {
+     "type": "object",
+     "properties": {
+      "1": {
+       "type": "number"
+      },
+      "2": {
+       "type": "number"
+      },
+      "3": {
+       "type": "number"
+      },
+      "4": {
+       "type": "number"
+      },
+      "5": {
+       "type": "number"
+      }
+     }
+    }
+   }
+  },
+  "worker_profile": "standard",
+  "package_source": "built from the repository",
+  "path": "synthesized_example",
+  "license": {
+   "spdx": "BSD-2-Clause",
+   "copyright": "Copyright (c) 2004-2026, NetworkX Developers"
+  },
+  "example_request": {
+   "method": "POST",
+   "url": "https://vendor-production-41cd558f.up.railway.app/v1/execute",
+   "headers": {
+    "Content-Type": "application/json",
+    "X-API-Key": "<your Cognex API key>"
+   },
+   "body": {
+    "tasks": [
+     {
+      "id": "1",
+      "operation": "networkx.pagerank",
+      "inputs": {
+       "alpha": 0.85
+      }
+     }
+    ]
+   },
+   "curl": "curl -sS https://vendor-production-41cd558f.up.railway.app/v1/execute \\\n  -H \"Content-Type: application/json\" \\\n  -H \"X-API-Key: $COGNEX_API_KEY\" \\\n  -d '{\"tasks\": [{\"id\": \"1\", \"operation\": \"networkx.pagerank\", \"inputs\": {\"alpha\": 0.85}}]}'"
+  },
+  "example_response": {
+   "results": [
+    {
+     "id": "1",
+     "output": {
+      "result": {
+       "1": 0.3081290601321209,
+       "2": 0.2919111091412156,
+       "3": 0.3272098307266641,
+       "4": 0.04275000000000001,
+       "5": 0.030000000000000006
+      }
+     },
+     "status": "ok",
+     "operation": "networkx.pagerank",
+     "duration_ms": 467.5
+    }
+   ]
+  },
+  "plain_english_example": {
+   "tasks": [
+    {
+     "id": "1",
+     "request": "Python package for creating and manipulating graphs and networks",
+     "data": {
+      "alpha": 0.85
+     }
+    }
+   ]
+  },
+  "credits_per_call": 1,
+  "_verified": {
+   "status": "ok",
+   "matches": true,
+   "error": null,
+   "credits": "10 -> 9"
+  }
+ },
+ "fidelity/mabwiser": {
+  "id": "90baff42-75a6-4a6d-801b-2d702b30ef41",
+  "repo": "fidelity/mabwiser",
+  "url": "https://github.com/fidelity/mabwiser",
+  "commit": "b104071351d532aae977955d19b83872a9c1b1e3",
+  "status": "ready",
+  "stage": "ready",
+  "entry_point": null,
+  "created_at": "2026-12-06T09:18:15.948970+00:00",
+  "updated_at": "2026-12-06T09:27:18.304391+00:00",
+  "ready_at": "2026-12-06T09:27:18.308495+00:00",
+  "runtime": "python",
+  "operation": "mabwiser.predict_expectations",
+  "summary": "MABWiser: Parallelizable Contextual Multi-Armed Bandits Library",
+  "function": "predict_expectations(contexts)",
+  "input_schema": {
+   "type": "object",
+   "required": [
+    "contexts"
+   ],
+   "properties": {
+    "contexts": {
+     "type": "array",
+     "description": "data (shape [2, 3] in the documented example)"
+    }
+   }
+  },
+  "output_schema": {
+   "type": "object",
+   "properties": {
+    "result": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "1": {
+        "type": "number"
+       },
+       "2": {
+        "type": "number"
+       },
+       "3": {
+        "type": "number"
+       },
+       "4": {
+        "type": "number"
+       },
+       "5": {
+        "type": "number"
+       }
+      }
+     }
+    }
+   }
+  },
+  "worker_profile": "large",
+  "package_source": "built from the repository",
+  "path": "docs_example",
+  "license": {
+   "spdx": "Apache-2.0",
+   "copyright": "Copyright the fidelity/mabwiser authors"
+  },
+  "example_request": {
+   "method": "POST",
+   "url": "https://vendor-production-41cd558f.up.railway.app/v1/execute",
+   "headers": {
+    "Content-Type": "application/json",
+    "X-API-Key": "<your Cognex API key>"
+   },
+   "body": {
+    "tasks": [
+     {
+      "id": "1",
+      "operation": "mabwiser.predict_expectations",
+      "inputs": {
+       "contexts": [
+        [
+         0.16898074050902348,
+         0.19942763647701356,
+         -1.224744871391589
+        ],
+        [
+         1.2872356409363852,
+         0.5555484159002523,
+         0.816496580927726
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "curl": "curl -sS https://vendor-production-41cd558f.up.railway.app/v1/execute \\\n  -H \"Content-Type: application/json\" \\\n  -H \"X-API-Key: $COGNEX_API_KEY\" \\\n  -d '{\"tasks\": [{\"id\": \"1\", \"operation\": \"mabwiser.predict_expectations\", \"inputs\": {\"contexts\": [[0.16898074050902348, 0.19942763647701356, -1.224744871391589], [1.2872356409363852, 0.5555484159002523, 0.816496580927726]]}}]}'"
+  },
+  "example_response": {
+   "results": [
+    {
+     "id": "1",
+     "output": {
+      "result": [
+       {
+        "1": -1.3094012976959433,
+        "2": 0.10514406010286947,
+        "3": -1.912976763975226,
+        "4": -10.291130147595519,
+        "5": 9.66516106096636
+       },
+       {
+        "1": -4.524478702267455,
+        "2": 14.65289713446305,
+        "3": 4.52468441018687,
+        "4": -3.257354449781891,
+        "5": -8.684806295018186
+       }
+      ]
+     },
+     "status": "ok",
+     "operation": "mabwiser.predict_expectations",
+     "duration_ms": 2172.4
+    }
+   ]
+  },
+  "plain_english_example": {
+   "tasks": [
+    {
+     "id": "1",
+     "request": "MABWiser: Parallelizable Contextual Multi-Armed Bandits Library",
+     "data": {
+      "contexts": [
+       [
+        0.16898074050902348,
+        0.19942763647701356,
+        -1.224744871391589
+       ],
+       [
+        1.2872356409363852,
+        0.5555484159002523,
+        0.816496580927726
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  "credits_per_call": 1,
+  "_verified": {
+   "status": "ok",
+   "matches": true,
+   "error": null,
+   "credits": "9 -> 8"
+  }
+ }
+}

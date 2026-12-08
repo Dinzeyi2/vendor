@@ -1,0 +1,1335 @@
+{
+ "sublee/trueskill": {
+  "id": "66f04cfe-89c6-4f58-a61c-9ff04d927f54",
+  "repo": "sublee/trueskill",
+  "url": "https://github.com/sublee/trueskill",
+  "commit": "3f91835df82ca2918da5559d3b8ada35f11e9a5c",
+  "status": "ready",
+  "stage": "ready",
+  "entry_point": null,
+  "goal": "rate a 1v1 match between two players",
+  "created_at": "2026-12-08T14:25:26.401120+00:00",
+  "updated_at": "2026-12-08T14:25:39.063249+00:00",
+  "ready_at": "2026-12-08T14:25:39.071361+00:00",
+  "runtime": "python",
+  "operation": "trueskill.rate_1vs1",
+  "summary": "The video game rating system",
+  "function": "rate_1vs1(drawn, min_delta, mu, sigma, mu_2, sigma_2)",
+  "input_schema": {
+   "type": "object",
+   "required": [
+    "mu",
+    "sigma",
+    "mu_2",
+    "sigma_2"
+   ],
+   "properties": {
+    "mu": {
+     "type": "number"
+    },
+    "mu_2": {
+     "type": "number"
+    },
+    "drawn": {
+     "type": "boolean",
+     "default": false
+    },
+    "sigma": {
+     "type": "number"
+    },
+    "sigma_2": {
+     "type": "number"
+    },
+    "min_delta": {
+     "type": "number",
+     "default": 0.0001
+    }
+   }
+  },
+  "output_schema": {
+   "type": "object",
+   "properties": {
+    "result": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "mu": {
+        "type": "number"
+       },
+       "pi": {
+        "type": "number"
+       },
+       "tau": {
+        "type": "number"
+       },
+       "sigma": {
+        "type": "number"
+       },
+       "exposure": {
+        "type": "number"
+       }
+      }
+     }
+    }
+   }
+  },
+  "worker_profile": "standard",
+  "package_source": "built from the repository",
+  "path": "synthesized_example",
+  "generated_attempts": [
+   {
+    "code": "from trueskill import Rating, rate_1vs1\n\nalice = Rating(mu=25.0, sigma=8.333)\nbob = Rating(mu=30.0, sigma=6.0)\nresult = rate_1vs1(alice, bob)",
+    "kind": "example",
+    "check": "new_alice, new_bob = result\nassert new_alice.mu > 25.0 and new_bob.mu < 30.0\nassert new_alice.sigma < 8.333 and new_bob.sigma < 6.0",
+    "round": 1,
+    "outcome": "became the operation",
+    "operation": "rate a 1v1 match between two players (winner first)"
+   }
+  ],
+  "license": {
+   "spdx": "BSD-2-Clause",
+   "copyright": "Copyright (c) 2012-2016 by Heungsub Lee. All rights reserved."
+  },
+  "example_request": {
+   "method": "POST",
+   "url": "https://vendor-staging-2e2b7d16.up.railway.app/v1/execute",
+   "headers": {
+    "Content-Type": "application/json",
+    "X-API-Key": "<your Cognex API key>"
+   },
+   "body": {
+    "tasks": [
+     {
+      "id": "1",
+      "operation": "trueskill.rate_1vs1",
+      "inputs": {
+       "mu": 25.0,
+       "mu_2": 30.0,
+       "sigma": 8.333,
+       "sigma_2": 6.0
+      }
+     }
+    ]
+   },
+   "curl": "curl -sS https://vendor-staging-2e2b7d16.up.railway.app/v1/execute \\\n  -H \"Content-Type: application/json\" \\\n  -H \"X-API-Key: $COGNEX_API_KEY\" \\\n  -d '{\"tasks\": [{\"id\": \"1\", \"operation\": \"trueskill.rate_1vs1\", \"inputs\": {\"mu\": 25.0, \"mu_2\": 30.0, \"sigma\": 8.333, \"sigma_2\": 6.0}}]}'"
+  },
+  "example_response": {
+   "results": [
+    {
+     "id": "1",
+     "output": {
+      "result": [
+       {
+        "mu": 31.628208456000117,
+        "pi": 0.02254129859148619,
+        "tau": 0.7129408907204671,
+        "sigma": 6.660556766540489,
+        "exposure": 11.64653815637865
+       },
+       {
+        "mu": 26.563342654209503,
+        "pi": 0.03417180318780584,
+        "tau": 0.9077173171898951,
+        "sigma": 5.409611190375716,
+        "exposure": 10.334509083082356
+       }
+      ]
+     },
+     "status": "ok",
+     "operation": "trueskill.rate_1vs1",
+     "duration_ms": 167.2
+    }
+   ]
+  },
+  "plain_english_example": {
+   "tasks": [
+    {
+     "id": "1",
+     "request": "The video game rating system",
+     "data": {
+      "mu": 25.0,
+      "mu_2": 30.0,
+      "sigma": 8.333,
+      "sigma_2": 6.0
+     }
+    }
+   ]
+  },
+  "credits_per_call": 1,
+  "_verified": {
+   "status": "ok",
+   "matches": true,
+   "error": null,
+   "credits": "11 -> 11"
+  }
+ },
+ "rlabbe/filterpy": {
+  "id": "32244f4d-017e-4fd3-a061-bef592befd0c",
+  "repo": "rlabbe/filterpy",
+  "url": "https://github.com/rlabbe/filterpy",
+  "commit": "5df4e095fac07684a05c495bd72d3424f7c68c9c",
+  "status": "ready",
+  "stage": "ready",
+  "entry_point": null,
+  "goal": "smooth a list of noisy GPS points with a Kalman filter",
+  "created_at": "2026-12-08T14:25:58.308568+00:00",
+  "updated_at": "2026-12-08T14:26:36.868546+00:00",
+  "ready_at": "2026-12-08T14:26:36.877081+00:00",
+  "runtime": "python",
+  "operation": "filterpy.rts_smoother",
+  "summary": "Kalman filtering and optimal estimation library",
+  "function": "rts_smoother(dim_x, dim_z)",
+  "input_schema": {
+   "type": "object",
+   "required": [],
+   "properties": {
+    "dim_x": {
+     "type": "integer",
+     "default": 2
+    },
+    "dim_z": {
+     "type": "integer",
+     "default": 1
+    }
+   }
+  },
+  "output_schema": {
+   "type": "object",
+   "properties": {
+    "result": {
+     "type": "array",
+     "items": {
+      "type": "array",
+      "items": {
+       "type": "array",
+       "items": {
+        "type": "array",
+        "items": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "worker_profile": "large",
+  "package_source": "built from the repository",
+  "path": "synthesized_example",
+  "pinned_from": "89c911db-3098-457a-b0ca-3a5e81988ff0",
+  "suggested_operation": {
+   "path": "synthesized_example",
+   "function": "batch_filter(update_first, zs, dim_x, dim_z)"
+  },
+  "license": {
+   "spdx": "MIT",
+   "copyright": "Copyright (c) 2015 Roger R. Labbe Jr"
+  },
+  "example_request": {
+   "method": "POST",
+   "url": "https://vendor-staging-2e2b7d16.up.railway.app/v1/execute",
+   "headers": {
+    "Content-Type": "application/json",
+    "X-API-Key": "<your Cognex API key>"
+   },
+   "body": {
+    "tasks": [
+     {
+      "id": "1",
+      "operation": "filterpy.rts_smoother",
+      "inputs": {
+       "dim_x": 2,
+       "dim_z": 1
+      }
+     }
+    ]
+   },
+   "curl": "curl -sS https://vendor-staging-2e2b7d16.up.railway.app/v1/execute \\\n  -H \"Content-Type: application/json\" \\\n  -H \"X-API-Key: $COGNEX_API_KEY\" \\\n  -d '{\"tasks\": [{\"id\": \"1\", \"operation\": \"filterpy.rts_smoother\", \"inputs\": {\"dim_x\": 2, \"dim_z\": 1}}]}'"
+  },
+  "example_response": {
+   "results": [
+    {
+     "id": "1",
+     "output": {
+      "result": [
+       [
+        [
+         [
+          1.042481442073494
+         ],
+         [
+          0.9909821841746205
+         ]
+        ],
+        [
+         [
+          2.034207242162329
+         ],
+         [
+          0.99246941600305
+         ]
+        ],
+        [
+         [
+          3.027298432812218
+         ],
+         [
+          0.9937129652967278
+         ]
+        ],
+        [
+         [
+          4.021703803113536
+         ],
+         [
+          0.9950977753059074
+         ]
+        ],
+        [
+         [
+          5.017819602602156
+         ],
+         [
+          0.9971338236713314
+         ]
+        ],
+        [
+         [
+          6.016099452605743
+         ],
+         [
+          0.9994258763358431
+         ]
+        ],
+        [
+         [
+          7.017129762147346
+         ],
+         [
+          1.0026347427473634
+         ]
+        ],
+        [
+         [
+          8.020661198900209
+         ],
+         [
+          1.0044281307583613
+         ]
+        ]
+       ],
+       [
+        [
+         [
+          0.21957060077607887,
+          -0.05700821349180643
+         ],
+         [
+          -0.05700821349180671,
+          0.03378059884256768
+         ]
+        ],
+        [
+         [
+          0.13489495144491326,
+          -0.029809969715474838
+         ],
+         [
+          -0.029809969715474893,
+          0.02521046333810517
+         ]
+        ],
+        [
+         [
+          0.09332751740293799,
+          -0.013228428725044095
+         ],
+         [
+          -0.013228428725044067,
+          0.01932660574392636
+         ]
+        ],
+        [
+         [
+          0.07727293390766954,
+          -0.0035421070652311704
+         ],
+         [
+          -0.003542107065231198,
+          0.01646279656389861
+         ]
+        ],
+        [
+         [
+          0.07761321965187068,
+          0.003909290304606447
+         ],
+         [
+          0.003909290304606433,
+          0.016570386544594473
+         ]
+        ],
+        [
+         [
+          0.09469346585439872,
+          0.013944874264247217
+         ],
+         [
+          0.013944874264247231,
+          0.01966606000989681
+         ]
+        ],
+        [
+         [
+          0.13834840786435515,
+          0.031247329800641967
+         ],
+         [
+          0.031247329800641974,
+          0.025815108229627827
+         ]
+        ],
+        [
+         [
+          0.22689604286553983,
+          0.059509584875095625
+         ],
+         [
+          0.059509584875095625,
+          0.034652226927839355
+         ]
+        ]
+       ],
+       [
+        [
+         [
+          0.9942974654218667,
+          -0.9930589899180999
+         ],
+         [
+          0.011405069156263655,
+          0.9861179798362033
+         ]
+        ],
+        [
+         [
+          0.9800003112504617,
+          -0.9631005088752908
+         ],
+         [
+          0.03999937749907242,
+          0.9262010177505867
+         ]
+        ],
+        [
+         [
+          0.9621481764499844,
+          -0.9055310505263641
+         ],
+         [
+          0.07570364710003212,
+          0.8110621010527264
+         ]
+        ],
+        [
+         [
+          0.9492138149034896,
+          -0.8422755877753237
+         ],
+         [
+          0.1015723701930213,
+          0.6845511755506458
+         ]
+        ],
+        [
+         [
+          0.9444983091393505,
+          -0.7987896167398665
+         ],
+         [
+          0.1110033817213,
+          0.5975792334797299
+         ]
+        ],
+        [
+         [
+          0.9447390092132351,
+          -0.7784691226240399
+         ],
+         [
+          0.11052198157352933,
+          0.5569382452480817
+         ]
+        ],
+        [
+         [
+          0.9461885425620458,
+          -0.7718833601735877
+         ],
+         [
+          0.10762291487590843,
+          0.5437667203471741
+         ]
+        ],
+        [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          0.0,
+          0.0
+         ]
+        ]
+       ],
+       [
+        [
+         [
+          6.10596299231801,
+          5.376661992439946
+         ],
+         [
+          5.376661992439946,
+          5.1376673576393115
+         ]
+        ],
+        [
+         [
+          2.0401120415311333,
+          1.1735014366041183
+         ],
+         [
+          1.1735014366041183,
+          0.7715462357732633
+         ]
+        ],
+        [
+         [
+          1.0954697880846065,
+          0.4653966130450238
+         ],
+         [
+          0.4653966130450238,
+          0.2394025825815579
+         ]
+        ],
+        [
+         [
+          0.7411520861461516,
+          0.2544963488245814
+         ],
+         [
+          0.2544963488245814,
+          0.11364695182542488
+         ]
+        ],
+        [
+         [
+          0.5675855841951212,
+          0.16898710235544656
+         ],
+         [
+          0.16898710235544656,
+          0.07146286231053506
+         ]
+        ],
+        [
+         [
+          0.471329836884615,
+          0.12885857769236583
+         ],
+         [
+          0.12885857769236583,
+          0.054714055296603975
+         ]
+        ],
+        [
+         [
+          0.415402334785339,
+          0.10895042587353765
+         ],
+         [
+          0.10895042587353765,
+          0.04761941615923756
+         ]
+        ],
+        [
+         [
+          0.22689604286553983,
+          0.059509584875095625
+         ],
+         [
+          0.059509584875095625,
+          0.034652226927839355
+         ]
+        ]
+       ]
+      ]
+     },
+     "status": "ok",
+     "operation": "filterpy.rts_smoother",
+     "duration_ms": 727.2
+    }
+   ]
+  },
+  "plain_english_example": {
+   "tasks": [
+    {
+     "id": "1",
+     "request": "Kalman filtering and optimal estimation library",
+     "data": {
+      "dim_x": 2,
+      "dim_z": 1
+     }
+    }
+   ]
+  },
+  "credits_per_call": 1,
+  "_verified": {
+   "status": "ok",
+   "matches": true,
+   "error": null,
+   "credits": "11 -> 11"
+  }
+ },
+ "spotify/voyager": {
+  "id": "1a335a5b-ed0b-4c0b-aa6d-5d14a692ec14",
+  "repo": "spotify/voyager",
+  "url": "https://github.com/spotify/voyager",
+  "commit": "8a95707b292459d9b5d7c3780cdfb534bb4e2868",
+  "status": "ready",
+  "stage": "ready",
+  "entry_point": null,
+  "goal": "nearest-neighbor search over a list of vectors",
+  "created_at": "2026-12-08T14:26:51.329115+00:00",
+  "updated_at": "2026-12-08T14:27:12.831558+00:00",
+  "ready_at": "2026-12-08T14:27:12.838804+00:00",
+  "runtime": "python",
+  "operation": "voyager.query",
+  "summary": "Easy-to-use, fast, simple multi-platform approximate nearest-neighbor search library.",
+  "function": "query(k, num_dimensions)",
+  "input_schema": {
+   "type": "object",
+   "required": [
+    "k"
+   ],
+   "properties": {
+    "k": {
+     "type": "integer"
+    },
+    "num_dimensions": {
+     "type": "integer",
+     "default": 2
+    }
+   }
+  },
+  "output_schema": {
+   "type": "object",
+   "properties": {
+    "result": {
+     "type": "array",
+     "items": {
+      "type": "array",
+      "items": {
+       "type": "integer"
+      }
+     }
+    }
+   }
+  },
+  "worker_profile": "standard",
+  "package_source": "released wheel (PyPI)",
+  "path": "synthesized_example",
+  "pinned_from": "1f32b499-a216-4750-a6ec-89f32170d514",
+  "suggested_operation": {
+   "path": "synthesized_example",
+   "function": "query(k, num_dimensions, ids)"
+  },
+  "license": {
+   "spdx": "Apache-2.0",
+   "copyright": "Copyright 2023 Spotify AB"
+  },
+  "example_request": {
+   "method": "POST",
+   "url": "https://vendor-staging-2e2b7d16.up.railway.app/v1/execute",
+   "headers": {
+    "Content-Type": "application/json",
+    "X-API-Key": "<your Cognex API key>"
+   },
+   "body": {
+    "tasks": [
+     {
+      "id": "1",
+      "operation": "voyager.query",
+      "inputs": {
+       "k": 2,
+       "num_dimensions": 2
+      }
+     }
+    ]
+   },
+   "curl": "curl -sS https://vendor-staging-2e2b7d16.up.railway.app/v1/execute \\\n  -H \"Content-Type: application/json\" \\\n  -H \"X-API-Key: $COGNEX_API_KEY\" \\\n  -d '{\"tasks\": [{\"id\": \"1\", \"operation\": \"voyager.query\", \"inputs\": {\"k\": 2, \"num_dimensions\": 2}}]}'"
+  },
+  "example_response": {
+   "results": [
+    {
+     "id": "1",
+     "output": {
+      "result": [
+       [
+        0,
+        1
+       ],
+       [
+        0.020000001415610313,
+        0.8199999332427979
+       ]
+      ]
+     },
+     "status": "ok",
+     "operation": "voyager.query",
+     "duration_ms": 167.4
+    }
+   ]
+  },
+  "plain_english_example": {
+   "tasks": [
+    {
+     "id": "1",
+     "request": "Easy-to-use, fast, simple multi-platform approximate nearest-neighbor search library",
+     "data": {
+      "k": 2,
+      "num_dimensions": 2
+     }
+    }
+   ]
+  },
+  "credits_per_call": 1,
+  "_verified": {
+   "status": "ok",
+   "matches": true,
+   "error": null,
+   "credits": "11 -> 11"
+  }
+ },
+ "daffidwilde/matching": {
+  "id": "510f2f42-28b1-405b-b7a4-8da4199304ce",
+  "repo": "daffidwilde/matching",
+  "url": "https://github.com/daffidwilde/matching",
+  "commit": "497602eb746fd21fb51e06b01ce9630499f393e3",
+  "status": "ready",
+  "stage": "ready",
+  "entry_point": null,
+  "goal": "stable marriage pairing from two preference lists",
+  "created_at": "2026-12-08T14:27:33.599130+00:00",
+  "updated_at": "2026-12-08T14:29:16.118121+00:00",
+  "ready_at": "2026-12-08T14:29:16.125452+00:00",
+  "runtime": "python",
+  "operation": "matching.solve",
+  "summary": "A package for solving matching games",
+  "function": "solve(optimal, suitor_preferences, reviewer_preferences)",
+  "input_schema": {
+   "type": "object",
+   "required": [],
+   "properties": {
+    "optimal": {
+     "type": "string",
+     "default": "suitor"
+    },
+    "suitor_preferences": {
+     "type": "object",
+     "default": {
+      "A": [
+       "D",
+       "E",
+       "F"
+      ],
+      "B": [
+       "D",
+       "F",
+       "E"
+      ],
+      "C": [
+       "F",
+       "D",
+       "E"
+      ]
+     }
+    },
+    "reviewer_preferences": {
+     "type": "object",
+     "default": {
+      "D": [
+       "B",
+       "C",
+       "A"
+      ],
+      "E": [
+       "A",
+       "C",
+       "B"
+      ],
+      "F": [
+       "C",
+       "B",
+       "A"
+      ]
+     }
+    }
+   }
+  },
+  "output_schema": {
+   "type": "object",
+   "properties": {
+    "result": {
+     "type": "object",
+     "properties": {
+      "{'name': 'A'}": {
+       "type": "object",
+       "properties": {
+        "name": {
+         "type": "string"
+        }
+       }
+      },
+      "{'name': 'B'}": {
+       "type": "object",
+       "properties": {
+        "name": {
+         "type": "string"
+        }
+       }
+      },
+      "{'name': 'C'}": {
+       "type": "object",
+       "properties": {
+        "name": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "worker_profile": "standard",
+  "package_source": "built from the repository",
+  "path": "synthesized_example",
+  "generated_attempts": [
+   {
+    "code": "from matching.games import StableMarriage\n\nsuitor_preferences = {\"A\": [\"D\", \"E\", \"F\"], \"B\": [\"D\", \"F\", \"E\"], \"C\": [\"F\", \"D\", \"E\"]}\nreviewer_preferences = {\"D\": [\"B\", \"C\", \"A\"], \"E\": [\"A\", \"C\", \"B\"], \"F\": [\"C\", \"B\", \"A\"]}\ngame = StableMarriage.create_from_dictionaries(suitor_preferences, reviewer_preferences)\nresult = game.solve()",
+    "kind": "example",
+    "check": "m = {str(k): str(v) for k, v in result.items()}\nassert m == {'A': 'E', 'B': 'D', 'C': 'F'}\nassert game.check_stability()",
+    "round": 1,
+    "outcome": "became the operation",
+    "operation": "stable marriage pairing from two preference lists"
+   }
+  ],
+  "license": {
+   "spdx": "MIT",
+   "copyright": "Copyright (c) 2018 Henry Wilde"
+  },
+  "example_request": {
+   "method": "POST",
+   "url": "https://vendor-staging-2e2b7d16.up.railway.app/v1/execute",
+   "headers": {
+    "Content-Type": "application/json",
+    "X-API-Key": "<your Cognex API key>"
+   },
+   "body": {
+    "tasks": [
+     {
+      "id": "1",
+      "operation": "matching.solve",
+      "inputs": {
+       "suitor_preferences": {
+        "A": [
+         "D",
+         "E",
+         "F"
+        ],
+        "B": [
+         "D",
+         "F",
+         "E"
+        ],
+        "C": [
+         "F",
+         "D",
+         "E"
+        ]
+       },
+       "reviewer_preferences": {
+        "D": [
+         "B",
+         "C",
+         "A"
+        ],
+        "E": [
+         "A",
+         "C",
+         "B"
+        ],
+        "F": [
+         "C",
+         "B",
+         "A"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   "curl": "curl -sS https://vendor-staging-2e2b7d16.up.railway.app/v1/execute \\\n  -H \"Content-Type: application/json\" \\\n  -H \"X-API-Key: $COGNEX_API_KEY\" \\\n  -d '{\"tasks\": [{\"id\": \"1\", \"operation\": \"matching.solve\", \"inputs\": {\"suitor_preferences\": {\"A\": [\"D\", \"E\", \"F\"], \"B\": [\"D\", \"F\", \"E\"], \"C\": [\"F\", \"D\", \"E\"]}, \"reviewer_preferences\": {\"D\": [\"B\", \"C\", \"A\"], \"E\": [\"A\", \"C\", \"B\"], \"F\": [\"C\", \"B\", \"A\"]}}}]}'"
+  },
+  "example_response": {
+   "results": [
+    {
+     "id": "1",
+     "output": {
+      "result": {
+       "{'name': 'A'}": {
+        "name": "E"
+       },
+       "{'name': 'B'}": {
+        "name": "D"
+       },
+       "{'name': 'C'}": {
+        "name": "F"
+       }
+      }
+     },
+     "status": "ok",
+     "operation": "matching.solve",
+     "duration_ms": 117.1
+    }
+   ]
+  },
+  "plain_english_example": {
+   "tasks": [
+    {
+     "id": "1",
+     "request": "A package for solving matching games",
+     "data": {
+      "suitor_preferences": {
+       "A": [
+        "D",
+        "E",
+        "F"
+       ],
+       "B": [
+        "D",
+        "F",
+        "E"
+       ],
+       "C": [
+        "F",
+        "D",
+        "E"
+       ]
+      },
+      "reviewer_preferences": {
+       "D": [
+        "B",
+        "C",
+        "A"
+       ],
+       "E": [
+        "A",
+        "C",
+        "B"
+       ],
+       "F": [
+        "C",
+        "B",
+        "A"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "credits_per_call": 1,
+  "_verified": {
+   "status": "ok",
+   "matches": true,
+   "error": null,
+   "credits": "11 -> 11"
+  },
+  "known_issue": "clean-dict-keys fix pending: the pairs come back with object-text keys; accepted for the 61fc324 and translator merges"
+ },
+ "networkx/networkx": {
+  "id": "dbef6c7c-7ef6-439a-863e-44fee1315ea5",
+  "repo": "networkx/networkx",
+  "url": "https://github.com/networkx/networkx",
+  "commit": "124a3b54a9ef716d22e9ddc25ea9294d96982b51",
+  "status": "ready",
+  "stage": "ready",
+  "entry_point": null,
+  "goal": "PageRank on an edge list",
+  "created_at": "2026-12-08T14:29:27.534212+00:00",
+  "updated_at": "2026-12-08T14:29:42.468190+00:00",
+  "ready_at": "2026-12-08T14:29:42.475058+00:00",
+  "runtime": "python",
+  "operation": "networkx.pagerank",
+  "summary": "Python package for creating and manipulating graphs and networks",
+  "function": "pagerank(max_iter, tol, weight, alpha, ebunch_to_add)",
+  "input_schema": {
+   "type": "object",
+   "required": [],
+   "properties": {
+    "tol": {
+     "type": "number",
+     "default": 1e-06
+    },
+    "alpha": {
+     "type": "number",
+     "default": 0.85
+    },
+    "weight": {
+     "type": "string",
+     "default": "weight"
+    },
+    "max_iter": {
+     "type": "integer",
+     "default": 100
+    },
+    "ebunch_to_add": {
+     "type": "array",
+     "items": {
+      "type": "array"
+     },
+     "default": [
+      [
+       "A",
+       "B"
+      ],
+      [
+       "B",
+       "C"
+      ],
+      [
+       "C",
+       "A"
+      ],
+      [
+       "D",
+       "C"
+      ],
+      [
+       "E",
+       "C"
+      ],
+      [
+       "C",
+       "B"
+      ]
+     ]
+    }
+   }
+  },
+  "output_schema": {
+   "type": "object",
+   "properties": {
+    "result": {
+     "type": "object",
+     "properties": {
+      "A": {
+       "type": "number"
+      },
+      "B": {
+       "type": "number"
+      },
+      "C": {
+       "type": "number"
+      },
+      "D": {
+       "type": "number"
+      },
+      "E": {
+       "type": "number"
+      }
+     }
+    }
+   }
+  },
+  "worker_profile": "standard",
+  "package_source": "built from the repository",
+  "path": "synthesized_example",
+  "generated_attempts": [
+   {
+    "code": "import networkx as nx\n\nG = nx.DiGraph()\nG.add_edges_from([(\"A\", \"B\"), (\"B\", \"C\"), (\"C\", \"A\"), (\"D\", \"C\"), (\"E\", \"C\"), (\"C\", \"B\")])\nresult = nx.pagerank(G, alpha=0.85)",
+    "kind": "example",
+    "check": "assert abs(sum(result.values()) - 1.0) < 1e-6\nassert max(result, key=result.get) in (\"B\", \"C\")\nassert result[\"C\"] > result[\"D\"] and result[\"C\"] > result[\"E\"]",
+    "round": 1,
+    "outcome": "became the operation",
+    "operation": "PageRank on an edge list"
+   }
+  ],
+  "license": {
+   "spdx": "BSD-2-Clause",
+   "copyright": "Copyright (c) 2004-2026, NetworkX Developers"
+  },
+  "example_request": {
+   "method": "POST",
+   "url": "https://vendor-staging-2e2b7d16.up.railway.app/v1/execute",
+   "headers": {
+    "Content-Type": "application/json",
+    "X-API-Key": "<your Cognex API key>"
+   },
+   "body": {
+    "tasks": [
+     {
+      "id": "1",
+      "operation": "networkx.pagerank",
+      "inputs": {
+       "alpha": 0.85,
+       "ebunch_to_add": [
+        [
+         "A",
+         "B"
+        ],
+        [
+         "B",
+         "C"
+        ],
+        [
+         "C",
+         "A"
+        ],
+        [
+         "D",
+         "C"
+        ],
+        [
+         "E",
+         "C"
+        ],
+        [
+         "C",
+         "B"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "curl": "curl -sS https://vendor-staging-2e2b7d16.up.railway.app/v1/execute \\\n  -H \"Content-Type: application/json\" \\\n  -H \"X-API-Key: $COGNEX_API_KEY\" \\\n  -d '{\"tasks\": [{\"id\": \"1\", \"operation\": \"networkx.pagerank\", \"inputs\": {\"alpha\": 0.85, \"ebunch_to_add\": [[\"A\", \"B\"], [\"B\", \"C\"], [\"C\", \"A\"], [\"D\", \"C\"], [\"E\", \"C\"], [\"C\", \"B\"]]}}]}'"
+  },
+  "example_response": {
+   "results": [
+    {
+     "id": "1",
+     "output": {
+      "result": {
+       "A": 0.19423405900746676,
+       "B": 0.3593338489006227,
+       "C": 0.386432092091911,
+       "D": 0.030000000000000006,
+       "E": 0.030000000000000006
+      }
+     },
+     "status": "ok",
+     "operation": "networkx.pagerank",
+     "duration_ms": 468.5
+    }
+   ]
+  },
+  "plain_english_example": {
+   "tasks": [
+    {
+     "id": "1",
+     "request": "Python package for creating and manipulating graphs and networks",
+     "data": {
+      "alpha": 0.85,
+      "ebunch_to_add": [
+       [
+        "A",
+        "B"
+       ],
+       [
+        "B",
+        "C"
+       ],
+       [
+        "C",
+        "A"
+       ],
+       [
+        "D",
+        "C"
+       ],
+       [
+        "E",
+        "C"
+       ],
+       [
+        "C",
+        "B"
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  "credits_per_call": 1,
+  "_verified": {
+   "status": "ok",
+   "matches": true,
+   "error": null,
+   "credits": "11 -> 11"
+  }
+ },
+ "fidelity/mabwiser": {
+  "id": "c0b27e0c-e953-48ba-b67c-57335193e996",
+  "repo": "fidelity/mabwiser",
+  "url": "https://github.com/fidelity/mabwiser",
+  "commit": "b104071351d532aae977955d19b83872a9c1b1e3",
+  "status": "ready",
+  "stage": "ready",
+  "entry_point": null,
+  "created_at": "2026-12-08T14:29:59.704128+00:00",
+  "updated_at": "2026-12-08T14:33:23.310714+00:00",
+  "ready_at": "2026-12-08T14:33:23.318520+00:00",
+  "runtime": "python",
+  "operation": "mabwiser.predict_expectations",
+  "summary": "MABWiser: Parallelizable Contextual Multi-Armed Bandits Library",
+  "function": "predict_expectations(contexts)",
+  "input_schema": {
+   "type": "object",
+   "required": [
+    "contexts"
+   ],
+   "properties": {
+    "contexts": {
+     "type": "array",
+     "description": "data (shape [2, 3] in the documented example)"
+    }
+   }
+  },
+  "output_schema": {
+   "type": "object",
+   "properties": {
+    "result": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "1": {
+        "type": "number"
+       },
+       "2": {
+        "type": "number"
+       },
+       "3": {
+        "type": "number"
+       },
+       "4": {
+        "type": "number"
+       },
+       "5": {
+        "type": "number"
+       }
+      }
+     }
+    }
+   }
+  },
+  "worker_profile": "large",
+  "package_source": "built from the repository",
+  "path": "docs_example",
+  "license": {
+   "spdx": "Apache-2.0",
+   "copyright": "Copyright the fidelity/mabwiser authors"
+  },
+  "example_request": {
+   "method": "POST",
+   "url": "https://vendor-staging-2e2b7d16.up.railway.app/v1/execute",
+   "headers": {
+    "Content-Type": "application/json",
+    "X-API-Key": "<your Cognex API key>"
+   },
+   "body": {
+    "tasks": [
+     {
+      "id": "1",
+      "operation": "mabwiser.predict_expectations",
+      "inputs": {
+       "contexts": [
+        [
+         0.16898074050902348,
+         0.19942763647701356,
+         -1.224744871391589
+        ],
+        [
+         1.2872356409363852,
+         0.5555484159002523,
+         0.816496580927726
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "curl": "curl -sS https://vendor-staging-2e2b7d16.up.railway.app/v1/execute \\\n  -H \"Content-Type: application/json\" \\\n  -H \"X-API-Key: $COGNEX_API_KEY\" \\\n  -d '{\"tasks\": [{\"id\": \"1\", \"operation\": \"mabwiser.predict_expectations\", \"inputs\": {\"contexts\": [[0.16898074050902348, 0.19942763647701356, -1.224744871391589], [1.2872356409363852, 0.5555484159002523, 0.816496580927726]]}}]}'"
+  },
+  "example_response": {
+   "results": [
+    {
+     "id": "1",
+     "output": {
+      "result": [
+       {
+        "1": -1.3094012976959433,
+        "2": 0.10514406010286947,
+        "3": -1.912976763975226,
+        "4": -10.291130147595519,
+        "5": 9.66516106096636
+       },
+       {
+        "1": -4.524478702267455,
+        "2": 14.65289713446305,
+        "3": 4.52468441018687,
+        "4": -3.257354449781891,
+        "5": -8.684806295018186
+       }
+      ]
+     },
+     "status": "ok",
+     "operation": "mabwiser.predict_expectations",
+     "duration_ms": 7982.8
+    }
+   ]
+  },
+  "plain_english_example": {
+   "tasks": [
+    {
+     "id": "1",
+     "request": "MABWiser: Parallelizable Contextual Multi-Armed Bandits Library",
+     "data": {
+      "contexts": [
+       [
+        0.16898074050902348,
+        0.19942763647701356,
+        -1.224744871391589
+       ],
+       [
+        1.2872356409363852,
+        0.5555484159002523,
+        0.816496580927726
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  "credits_per_call": 1,
+  "_verified": {
+   "status": "ok",
+   "matches": true,
+   "error": null,
+   "credits": "11 -> 11"
+  }
+ }
+}
