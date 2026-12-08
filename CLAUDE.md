@@ -174,7 +174,7 @@ manifest needs `when_to_use` and the real `example.output`; `verify_capabilities
   (`GET /v1/operations?collection=scheduling`). Items are `{"operation": NAME}` or `{"repo": "owner/repo"}`
   (the caller's newest Ready import of it, or its published import). Set with the operator key:
   `PUT /v1/admin/collections/{name}`. It only narrows that listing: nothing is deleted or blocked.
-  `scripts/scheduling_check.py` imports the scheduling product's 5 repos on staging and sets its collection.
+  `scripts/scheduling_check.py` imports the scheduling product's 4 repos on staging and sets its collection.
 - `app/ratelimit.py`: per-customer-key limit on `/v1/execute` (`RATE_LIMIT_PER_MINUTE`, default 120;
   in memory, one API process). Over it: 429 `rate_limited` + `Retry-After`, nothing runs or is charged.
 - `.github/workflows/uptime.yml`: every 5 min checks https://api.cognex.dev/health (and one real call if

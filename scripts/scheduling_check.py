@@ -1,12 +1,12 @@
 """The scheduling product on a Cognex server (default: STAGING_BASE from .env).
 
-    python scripts/scheduling_check.py                 # import the 5 repos (one at a time), set the collection
+    python scripts/scheduling_check.py                 # import the 4 repos (one at a time), set the collection
     python scripts/scheduling_check.py --list-only     # just show what the collection lists for the product key
 
 Steps, as the scheduling product's customer account (SCHEDULING_CUSTOMER, default "scheduling-product"):
   1. an API key for that customer (printed only as its prefix) and credits
   2. each repo imported with a plain-English goal, one at a time, waiting for Ready or a failure
-  3. the `scheduling` collection (operator key): exactly these 5 repos, in this order
+  3. the `scheduling` collection (operator key): exactly these 4 repos, in this order
   4. GET /v1/operations?collection=scheduling with the product's key: the operations it lists
 Secrets come from .env and are never printed. Writes a JSON report (--report).
 """
@@ -29,8 +29,6 @@ REPOS = [
                         "with bounds, linear constraints and an objective; return the status and the values"),
     ("dateutil/dateutil", "list the dates of a recurring event with rrule (frequency, start date, count or until, "
                           "weekdays) as ISO date-times"),
-    ("PyVRP/PyVRP", "solve a capacitated vehicle routing problem: from depot and client coordinates, client "
-                    "demands, vehicle count and capacity, return each vehicle's route and the total distance"),
     ("vacanza/holidays", "public holidays for a country and year as a mapping of ISO date to holiday name"),
     ("collective/icalendar", "create an iCalendar (.ics) event from a title, a start and an end date-time; "
                              "return the .ics text"),
@@ -65,7 +63,7 @@ def http(method, url, headers=None, body=None, timeout=120):
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--list-only", action="store_true")
-    ap.add_argument("--only", action="append", help="owner/repo to (re)import; default all 5")
+    ap.add_argument("--only", action="append", help="owner/repo to (re)import; default all 4")
     ap.add_argument("--retry", action="store_true", help="retry a failed import of the same commit")
     ap.add_argument("--report", default=str(ROOT / ".staging-runs" / "scheduling.json"))
     a = ap.parse_args()
