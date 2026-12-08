@@ -53,7 +53,41 @@ def _exc_text(exc: BaseException, limit: int = 160) -> str:
             names = []
         if names:
             text += f" (a {type(obj).__name__} has: {', '.join(names)})"
+    elif isinstance(exc, TypeError):
+        sig = _called_signature(exc)
+        if sig:
+            text += f" (its signature: {sig})"
     return text
+
+
+ARG_ERROR = re.compile(r"^([A-Za-z_][\w.]*)\(\) (?:got an unexpected keyword|got multiple values|missing \d+ required|"
+                       r"takes (?:from )?\d+|takes no )")
+
+
+def _called_signature(exc: TypeError) -> Optional[str]:
+    """The real signature of the function a TypeError says was called wrongly ("Model.add_depot() got an
+    unexpected keyword argument 'x'"), looked up in the namespaces of the frames the error went through."""
+    m = ARG_ERROR.match(str(exc))
+    if not m:
+        return None
+    first, *rest = m.group(1).split(".")
+    tb, frames = exc.__traceback__, []
+    while tb is not None:
+        frames.append(tb.tb_frame)
+        tb = tb.tb_next
+    for frame in reversed(frames):
+        for space in (frame.f_locals, frame.f_globals):
+            obj = space.get(first) if isinstance(space, dict) else None
+            if obj is None:
+                continue
+            try:
+                for part in rest:
+                    obj = getattr(obj, part)
+                return f"{m.group(1)}{inspect.signature(obj)}"[:400]
+            except Exception:  # noqa: BLE001 - compiled functions may have no signature
+                doc = (getattr(obj, "__doc__", None) or "").strip().splitlines()
+                return doc[0][:400] if doc and "(" in doc[0] else None
+    return None
 
 
 # -- JSON conversion ---------------------------------------------------------------------------------

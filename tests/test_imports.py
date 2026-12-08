@@ -1920,3 +1920,24 @@ def test_a_fallback_that_missed_its_goal_reruns_on_retry_and_is_never_pinned(mon
     assert not jobs.goal_unmet({"path": "synthesized_example", "generated": [{}]}, goal)
     assert not jobs.goal_unmet({"path": "docs_example", "generated": [{}]}, None)
     assert not jobs.goal_unmet({"path": "docs_example"}, goal)
+
+
+class _Model:
+    def add_depot(self, location, name: str = ""):
+        return location
+
+
+def test_a_call_with_wrong_arguments_in_generated_code_shows_the_real_signature():
+    """PyVRP: generated code called Model.add_depot(x=0, y=0); the next attempt needs add_depot(location, ...)."""
+    from app.imports import runner
+    ns = {"_Model": _Model}
+    try:
+        exec("m = _Model()\nm.add_depot(x=0, y=0)", ns)  # noqa: S102 - test code
+    except TypeError as exc:
+        text = runner._exc_text(exc)
+    assert "unexpected keyword argument 'x'" in text
+    assert "(its signature: _Model.add_depot(self, location, name: str = ''))" in text, text
+    try:
+        raise TypeError("unsupported operand type(s) for +: 'int' and 'str'")
+    except TypeError as exc:
+        assert runner._exc_text(exc) == "TypeError: unsupported operand type(s) for +: 'int' and 'str'"
