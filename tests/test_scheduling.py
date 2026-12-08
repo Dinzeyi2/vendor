@@ -574,3 +574,56 @@ def test_ics_export_has_each_persons_slots():
         assert sorted(e.decoded("dtstart").isoformat(timespec="minutes") for e in events) == sorted(r["start"] for r in mine)
         assert all(str(e.get("summary")).split(" (")[0] in ("Exam", "Cleaning", "Training") for e in events)
     assert "ics" not in build({**req, "deterministic": True})
+
+
+
+# -- time of day in preferences, group labels (milestone 6 step 3) ------------------------------------
+def _day(rules, **extra):
+    """Two people, a morning and an afternoon slot, each needing one person."""
+    return {"people": [{"id": "ivy", "name": "Ivy"}, {"id": "jon", "name": "Jon"}],
+            "slots": [{"id": "am", "start": "2026-03-02T09:00", "end": "2026-03-02T10:00"},
+                      {"id": "pm", "start": "2026-03-02T14:00", "end": "2026-03-02T15:00"}],
+            "rules": [{"rule": "requires", "count": 1}, {"rule": "max_per_period", "count": 1, "period": "day"},
+                      *rules], **extra}
+
+
+def _who(out):
+    return {r["slot"]: r["person"] for r in out["schedule"]}
+
+
+@pytest.mark.parametrize("pref, want", [
+    ({"rule": "prefer", "person": "ivy", "to": "12:00", "mode": "only"}, {"am": "ivy", "pm": "jon"}),
+    ({"rule": "prefer", "person": "ivy", "from": "12:00"}, {"am": "jon", "pm": "ivy"}),
+    ({"rule": "prefer", "person": "ivy", "to": "12:00", "mode": "avoid"}, {"am": "jon", "pm": "ivy"}),
+])
+def test_a_preference_can_name_a_time_of_day(pref, want):
+    out = build(_day([pref]))
+    assert out["status"] == "optimal" and _who(out) == want
+    assert out["soft_score"]["percent"] == 100.0
+
+
+def test_a_hard_time_of_day_limit_holds_and_reads_well():
+    out = build(_day([{"rule": "available", "person": "ivy", "to": "12:00"}]))
+    assert _who(out) == {"am": "ivy", "pm": "jon"}
+    assert R.words({"rule": "available", "person": "ivy", "to": "12:00"}) == "ivy works only before 12:00"
+    assert R.words({"rule": "available", "person": "ivy", "from": "17:00"}) == "ivy works only from 17:00"
+    assert R.words({"rule": "available", "person": "ivy", "from": "09:00", "to": "17:00"}) == \
+        "ivy works only 09:00-17:00"
+    assert R.words({"rule": "prefer", "person": "ivy", "to": "12:00", "mode": "only"}) == \
+        "Prefer that ivy works only slots before 12:00 (weight 10)"
+
+
+def test_time_of_day_is_only_for_a_persons_preference():
+    with pytest.raises(OperationError, match="from/to are for a person's preference"):
+        parse(_day([{"rule": "prefer", "all_groups": True, "same_person": True, "to": "12:00"}]))
+    with pytest.raises(OperationError, match="'from' must be before 'to'"):
+        parse(_day([{"rule": "prefer", "person": "ivy", "from": "14:00", "to": "12:00"}]))
+
+
+def test_a_group_label_names_the_groups_in_the_words():
+    d = samples.dental_group()
+    out = build({**d, "group_label": "patient", "time_limit_s": 5})
+    words = [r["words"] for r in out["rules_met"] if r["rule"] == "prefer"]
+    assert words and words[0].startswith("Prefer that each patient keeps the same hygienist")
+    with pytest.raises(OperationError, match="group_label"):
+        parse({**d, "group_label": 3})

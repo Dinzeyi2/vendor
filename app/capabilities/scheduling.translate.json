@@ -93,6 +93,14 @@
             "items": {
               "type": "string"
             }
+          },
+          "group_label": {
+            "type": "string",
+            "description": "what a slot group is, such as \"patient\" (for the plain words)"
+          },
+          "day_parts": {
+            "type": "object",
+            "description": "names for times of day, e.g. {\"morning\": {\"from\": \"07:00\", \"to\": \"12:00\"}}; default morning before 12:00, afternoon 12:00-17:00, evening from 17:00"
           }
         }
       },

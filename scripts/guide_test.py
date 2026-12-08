@@ -19,6 +19,8 @@ from pathlib import Path
 
 GUIDE = Path(__file__).resolve().parent.parent / "docs" / "cognex-api-guide.md"
 RAILWAY = "https://vendor-production-41cd558f.up.railway.app"
+# The one place a provider's name may appear in public text: the privacy sentence of scheduling.translate.
+PRIVACY = "Your text and the names you send are processed by Claude, an AI model by Anthropic."
 
 
 def ball_y(o):
@@ -89,8 +91,9 @@ def main() -> None:
     if not os.environ.get("COGNEX_API_KEY"):
         sys.exit("set COGNEX_API_KEY")
     text = GUIDE.read_text(encoding="utf-8").replace(RAILWAY, base)
+    assert PRIVACY in text, "the translator's privacy sentence is missing"
     named = re.findall(r"(?i)rapidfuzz|hnswlib|xgboost|dowhy|kornia|paddle|pysr|timefold|rapier|github|\bscs\b|"
-                       r"or-?tools|cp-sat|dateutil|icalendar|python-holidays|anthropic", text)
+                       r"or-?tools|cp-sat|dateutil|icalendar|python-holidays|anthropic", text.replace(PRIVACY, ""))
     assert not named, f"the guide must show only Cognex names; found {sorted(set(named))}"
     bash = shutil.which("bash") or sys.exit("bash is required to run the curl examples")
     results_ok = []

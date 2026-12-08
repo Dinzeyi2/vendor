@@ -298,3 +298,39 @@ def test_buffer_words_name_the_slot_type():
         "10 minutes free after every cleaning"
     assert R.words({"rule": "buffer_after", "minutes": 15, "resource_type": "chair"}) == \
         "15 minutes free after every booking on every chair"
+
+
+
+def test_a_group_label_and_day_parts_reach_the_prompt_and_the_words():
+    ctx = small_context(groups=["p1", "p2"], group_label="patient",
+                        day_parts={"morning": {"from": "07:00", "to": "12:00"}})
+    fake = Fake(answer(add=[{"rule": "prefer", "all_groups": True, "same_person": True, "skill": "hygienist",
+                             "quote": "Patients keep the same hygienist"},
+                            {"rule": "prefer", "person": "hana", "from": "07:00", "to": "12:00", "mode": "only",
+                             "quote": "Hana would like mornings only"}]))
+    out = T.translate({"text": "Patients keep the same hygienist. Hana would like mornings only.", "context": ctx},
+                      ask=fake)
+    msg = fake.calls[0]["messages"][0]["content"]
+    assert "(each group is a patient)" in msg and "Day parts: morning = 07:00-12:00" in msg
+    assert [w["words"] for w in out["words"]] == [
+        "Prefer that each patient keeps the same hygienist (weight 10)",
+        "Prefer that Hana works only slots 07:00-12:00 (weight 10)"]
+
+
+def test_bad_day_parts_are_refused():
+    with pytest.raises(OperationError, match="day_parts.morning"):
+        T.precheck({"text": "x", "context": small_context(day_parts={"morning": {"from": "7am"}})})
+
+
+def test_the_evaluation_sets_expected_blocks_are_valid():
+    import json
+    from pathlib import Path
+    data = json.loads((Path(__file__).parent / "translator_eval.json").read_text(encoding="utf-8"))
+    assert len(data["cases"]) >= 40
+    for c in data["cases"]:
+        ctx = data["contexts"][c["context"]]
+        T.precheck({"text": c["text"], "context": ctx, **{k: c[k] for k in ("rules", "answers") if k in c}})
+        n = T.vocabulary(ctx)
+        for want in c["expect"].get("add_one_of") or [c["expect"].get("add", [])]:
+            for i, b in enumerate(want):
+                P.check_rule(b, i, n)

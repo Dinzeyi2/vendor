@@ -67,6 +67,7 @@ class Problem:
     rules: List[Dict[str, Any]]     # validated, each with an "id"
     person: Dict[str, Person] = field(default_factory=dict)
     slot: Dict[str, Slot] = field(default_factory=dict)
+    group_label: str = ""           # what a slot group is ("patient"), for the plain words
 
     def name(self, pid: str) -> str:
         p = self.person.get(pid)
@@ -79,7 +80,7 @@ class Problem:
         return [r for r in self.rules if r["rule"] in R.SOFT]
 
     def words(self, r: Dict[str, Any]) -> str:
-        return R.words(r, self.name)
+        return R.words(r, self.name, self.group_label)
 
 
 # -- which slots and people a rule is about (shared by the model and the checker) ------------------------
@@ -102,8 +103,18 @@ def rule_slots(p: Problem, r: Dict[str, Any]) -> List[Slot]:
             continue
         if r.get("days") and s.weekday not in r["days"]:
             continue
+        if r.get("rule") == "prefer" and (r.get("from") or r.get("to")) and not within_hours(r, s):
+            continue
         out.append(s)
     return out
+
+
+def within_hours(r: Dict[str, Any], s: Slot) -> bool:
+    """The slot starts at or after the rule's `from` and ends by its `to` (time of day)."""
+    day0 = datetime(s.start.year, s.start.month, s.start.day)
+    start = int((s.start - day0).total_seconds() // 60)
+    end = int((s.end - day0).total_seconds() // 60)
+    return not (r.get("from") and start < _minutes(r["from"])) and not (r.get("to") and end > _minutes(r["to"]))
 
 
 def rule_people(p: Problem, r: Dict[str, Any]) -> List[str]:
@@ -120,12 +131,7 @@ def allows(r: Dict[str, Any], s: Slot) -> bool:
     on one of its dates and not on an excluded date."""
     if r.get("days") and s.weekday not in r["days"]:
         return False
-    day0 = datetime(s.start.year, s.start.month, s.start.day)
-    start = int((s.start - day0).total_seconds() // 60)
-    end = int((s.end - day0).total_seconds() // 60)
-    if r.get("from") and start < _minutes(r["from"]):
-        return False
-    if r.get("to") and end > _minutes(r["to"]):
+    if not within_hours(r, s):
         return False
     if r.get("locations") and s.location not in r["locations"]:
         return False
@@ -240,6 +246,13 @@ def with_templates(inputs: Dict[str, Any]) -> List[Dict[str, Any]]:
     return out
 
 
+def group_label(inputs: Dict[str, Any]) -> str:
+    v = inputs.get("group_label", "")
+    if not isinstance(v, str) or len(v) > 40:
+        raise OperationError('input \'group_label\' must be a short word for a slot group, such as "patient"')
+    return v.strip()
+
+
 def parse_people(inputs: Dict[str, Any]) -> List[Person]:
     people: List[Person] = []
     for i, item in enumerate(_list(inputs, "people", MAX_PEOPLE)):
@@ -301,7 +314,8 @@ def parse(inputs: Dict[str, Any], internal: bool = False) -> Problem:
     if len(people) * len(slots) > MAX_PAIRS:
         raise OperationError(f"{len(people)} people x {len(slots)} slots is more than {MAX_PAIRS} combinations; "
                              f"split the schedule (by location or week)")
-    p = Problem(people, resources, slots, [], {x.id: x for x in people}, {s.id: s for s in slots})
+    p = Problem(people, resources, slots, [], {x.id: x for x in people}, {s.id: s for s in slots},
+                group_label=group_label(inputs))
     names = Names.of(p)
     p.rules = [check_rule(r, i, names, internal) for i, r in enumerate(_list(inputs, "rules", MAX_RULES, required=False))]
     if len({r["id"] for r in p.rules}) != len(p.rules):
@@ -384,6 +398,8 @@ def check_rule(r: Dict[str, Any], i: int, n: Names, internal: bool = False) -> D
         if end <= start:
             raise OperationError(f"{where}: 'to' must be after 'from'")
         r = {**r, "from": start.isoformat(timespec="minutes"), "to": end.isoformat(timespec="minutes")}
-    if kind == "available" and r.get("from") and r.get("to") and r["from"] >= r["to"]:
+    if kind == "prefer" and (r.get("from") or r.get("to")) and r.get("same_person"):
+        raise OperationError(f"{where}: from/to are for a person's preference, not for same_person")
+    if kind in ("available", "prefer") and r.get("from") and r.get("to") and r["from"] >= r["to"]:
         raise OperationError(f"{where}: 'from' must be before 'to'")
     return r

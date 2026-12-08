@@ -90,9 +90,12 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
          "slot_type": SLOT_FILTERS["slot_type"]},
         ["hours"], {"rule": "min_rest", "hours": 11, "between": "days"}),
     "prefer": _rule(
-        "prefer", "prefer [person] gets/avoids [slots]; or: each [group] keeps the same person",
+        "prefer", "prefer [person] gets/avoids [slots] or works only [slots]; or: each [group] keeps the same person",
         {"person": ID, "slots": IDS, **{k: v for k, v in SLOT_FILTERS.items()},
-         "mode": {"enum": ["get", "avoid"], "default": "get"},
+         "from": {**TIME, "description": "only slots that start at or after this time of day"},
+         "to": {**TIME, "description": "only slots that end by this time of day"},
+         "mode": {"enum": ["get", "avoid", "only"], "default": "get",
+                  "description": "get: these slots; avoid: not these slots; only: none but these slots"},
          "group": {**ID, "description": "the slots of this group (a patient, a project) keep the same person"},
          "all_groups": {"type": "boolean", "description": "every group keeps the same person"},
          "same_person": {"const": True},
@@ -146,15 +149,26 @@ def _slots(r: Dict[str, Any]) -> str:
     return " ".join(parts)
 
 
-def words(r: Dict[str, Any], name: Callable[[str], str] = lambda x: x) -> str:
-    """The rule in plain English; `name` turns ids into display names."""
+def _hours(r: Dict[str, Any]) -> str:
+    """A time-of-day window in words: 09:00-12:00, before 12:00, from 17:00."""
+    a, b = r.get("from"), r.get("to")
+    if a and b and a != "00:00":
+        return f"{a}-{b}" if b != "24:00" else f"from {a}"
+    if b:
+        return f"before {b}" if b != "24:00" else ""
+    return f"from {a}" if a and a != "00:00" else ""
+
+
+def words(r: Dict[str, Any], name: Callable[[str], str] = lambda x: x, group_label: str = "") -> str:
+    """The rule in plain English; `name` turns ids into display names; `group_label` names a slot group
+    ("patient": "each patient keeps the same hygienist")."""
     k = r["rule"]
     if k == "available":
         bits = []
         if r.get("days"):
             bits.append(_days(r["days"]))
-        if r.get("from") or r.get("to"):
-            bits.append(f"{r.get('from', '00:00')}-{r.get('to', '24:00')}")
+        if _hours(r):
+            bits.append(_hours(r))
         if r.get("locations"):
             bits.append("at " + " or ".join(r["locations"]))
         if r.get("dates"):
@@ -197,9 +211,12 @@ def words(r: Dict[str, Any], name: Callable[[str], str] = lambda x: x) -> str:
     if k == "prefer":
         if r.get("same_person"):
             whom = f"the same {r['skill']}" if r.get("skill") else "the same person"
-            groups = f"group {r['group']}" if r.get("group") else "each group"
+            label = group_label or "group"
+            groups = f"{label} {r['group']}" if r.get("group") else f"each {label}"
             return f"Prefer that {groups} keeps {whom} (weight {r.get('weight', 10)})"
-        verb = "avoids" if r.get("mode") == "avoid" else "gets"
+        verb = {"avoid": "avoids", "only": "works only"}.get(r.get("mode") or "", "gets")
         what = ("slots " + ", ".join(r["slots"][:5])) if r.get("slots") else (_slots(r) or "slots")
+        if _hours(r):
+            what = what + " " + _hours(r)
         return f"Prefer that {name(r['person'])} {verb} {what} (weight {r.get('weight', 10)})"
     return k

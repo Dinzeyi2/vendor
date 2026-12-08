@@ -270,7 +270,7 @@ manifest needs `when_to_use` and the real `example.output`; `verify_capabilities
   Scripts read keys from `.env` without printing them.
 - Never trust a customer ID from a browser: website-backend auth uses `WEBSITE_BACKEND_SECRET`
   + `X-Customer-Id`. Credit grants use their own `CREDITS_GRANT_SECRET`.
-- Public names, catalog, guide and examples never mention library or GitHub project names; old
+- Public names, catalog, guide and examples never mention library or GitHub project names (one exception: the privacy sentence of `scheduling.translate` names its model provider, "Your text and the names you send are processed by Claude, an AI model by Anthropic."); old
   names stay working as aliases. Attribution lives only on the open-source page.
 - Commit and push only when the user explicitly asks; branch off `main` only if asked.
 - Production `BILLING_MODE` is the user's decision; don't change Railway variables.

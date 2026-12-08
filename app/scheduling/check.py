@@ -149,6 +149,12 @@ def check(p: Problem, assign: Dict[str, List[str]]) -> Dict[str, Any]:
                         for s in ss]
                 if set.intersection(*sets):
                     kept += 1
+        elif r.get("mode") == "only":
+            inside = {s.id for s in rule_slots(p, r)}
+            for s in p.slots:
+                if s.id not in inside:
+                    units += 1
+                    kept += r["person"] not in assign.get(s.id, [])
         else:
             for s in rule_slots(p, r):
                 units += 1

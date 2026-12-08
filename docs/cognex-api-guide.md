@@ -1056,7 +1056,7 @@ Three operations build schedules for any business from **rule blocks**: small JS
 | `always_with` | [person] always works with one of [people] | `person`, `with`, `scope` (`location`: same place and time, default; `slot`: same slot) |
 | `never_together` | [people] never work together | `people`, `scope` (`location`, `slot` or `time`) |
 | `min_rest` | at least [hours] between slots or working days | `hours`, `between` (`slots` or `days`), `person` (default everyone) |
-| `prefer` (soft) | prefer [person] gets or avoids [slots]; or each group keeps the same person | `person` + slot filters + `mode`, or `all_groups`/`group` + `same_person` + `skill`; `weight` 1-100 |
+| `prefer` (soft) | prefer [person] gets, avoids or works only [slots]; or each group keeps the same person | `person` + slot filters + `from`/`to` (time of day) + `mode` (`get`, `avoid`, `only`), or `all_groups`/`group` + `same_person` + `skill`; `weight` 1-100 |
 
 `GET /v1/schedule/rules` returns each rule block's JSON schema and an example (free, no key needed), so a form can show them as fill-in-the-blanks and an AI can only write valid blocks.
 
@@ -1333,7 +1333,7 @@ Turns rules written in plain English into rule blocks, and says them back in pla
 | Input | Type | Description |
 |---|---|---|
 | `text` | string, required | The rules in plain English, up to 4,000 characters |
-| `context` | object, required | The names rules may use: `people` (`id`, `name`, `skills`), and `resources`, `slots` or `slot_templates` (as for `scheduling.build`), or plain lists of `slot_types`, `locations` and `groups` when there are no slots yet |
+| `context` | object, required | The names rules may use: `people` (`id`, `name`, `skills`), and `resources`, `slots` or `slot_templates` (as for `scheduling.build`), or plain lists of `slot_types`, `locations` and `groups` when there are no slots yet. Optional: `group_label` (what a group is, such as `"patient"`) and `day_parts` (`{"morning": {"from": "07:00", "to": "12:00"}}`; by default morning is before 12:00, afternoon 12:00-17:00, evening from 17:00) |
 | `rules` | list | The rules so far (rule blocks with ids). The text adds to them, or changes or drops them |
 | `answers` | list | The user's answers to the previous round's questions: `{"question", "about", "answer"}` |
 
@@ -1347,7 +1347,7 @@ Output:
 - `not_rules`: sentences that aren't scheduling rules. `unsupported`: rules no rule block can express, with the reason.
 - `warnings`: for example, two availability rules for one person.
 
-Every block is checked like a `scheduling.build` request before it is returned, and the plain words are Cognex's own, so what the user confirms is exactly what will be built. The text and the names in `context` are sent to an AI model (Claude) to write the blocks; nothing else is sent. If the model can't answer, the call returns `503` `translator_unavailable` and is not charged.
+Every block is checked like a `scheduling.build` request before it is returned, and the plain words are Cognex's own, so what the user confirms is exactly what will be built. Your text and the names you send are processed by Claude, an AI model by Anthropic. Nothing else is sent. If the model can't answer, the call returns `503` `translator_unavailable` and is not charged.
 
 ```bash
 curl -sS https://vendor-production-41cd558f.up.railway.app/v1/execute \

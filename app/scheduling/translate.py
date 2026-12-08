@@ -40,6 +40,7 @@ TIMEOUT_S = 30.0
 MAX_SLOT_ENUM = 300            # more slot ids than this: the slot blanks are plain strings (checked afterwards)
 INPUT_KEYS = {"text", "context", "rules", "answers"}
 CONTEXT_KEYS = {"people", "resources", "slots", "slot_templates", "slot_types", "locations", "groups",
+                "group_label", "day_parts",
                 "closed_on_holidays", "closed_dates"}
 TITLES = {"dr", "doctor", "mr", "mrs", "ms", "miss", "mx", "prof", "nurse"}
 
@@ -95,9 +96,24 @@ def vocabulary(context: Any) -> P.Names:
                                 (P._opt_str(item, "group", where), groups)):
                 if value:
                     into.add(value)
+    P.group_label(context)
+    _day_parts(context)
     return P.Names({x.id: x for x in people}, frozenset(slot_ids), resources,
                    frozenset(r.type for r in resources.values() if r.type), frozenset(locations),
                    frozenset(types), frozenset(k for x in people for k in x.skills), frozenset(groups))
+
+
+def _day_parts(context: Dict[str, Any]) -> Dict[str, Dict[str, str]]:
+    """Optional names for times of day: {"morning": {"from": "07:00", "to": "12:00"}, ...}."""
+    v = context.get("day_parts") or {}
+    if not isinstance(v, dict) or len(v) > 20:
+        raise OperationError('context.day_parts must be an object like {"morning": {"from": "07:00", "to": "12:00"}}')
+    hhmm = re.compile(R.TIME["pattern"])
+    for k, w in v.items():
+        if not (isinstance(w, dict) and w and set(w) <= {"from", "to"} and
+                all(isinstance(t, str) and hhmm.match(t) for t in w.values())):
+            raise OperationError(f'context.day_parts.{k} must be {{"from": "HH:MM", "to": "HH:MM"}}')
+    return v
 
 
 def _existing(inputs: Dict[str, Any], n: P.Names) -> List[Dict[str, Any]]:
@@ -269,16 +285,23 @@ resource_type, location, days) narrow a block to some slots; several filters mus
 - Ask a question (and write no block for that rule) when:
   - a name matches several people, or nobody in the list;
   - a rule needs a number, a period or a time the text leaves out ("not too many Saturdays", "a short break");
-  - a phrase could mean different blocks or values ("nights", "the usual hours", "part-time", "mornings" when
-    no slot type or time says what a morning is);
-  - you are not sure the rule is meant as hard or as a preference.
+  - a phrase could mean different blocks or values ("nights", "the usual hours", "part-time");
+  - the words don't say whether the rule is hard or a preference. Words like "only", "must", "always",
+    "never", "can't", "doesn't work" make it hard; "prefers", "would like", "would rather", "if possible",
+    "ideally", "when possible" make it a preference (prefer). Don't ask when the words already say which.
   Each question names what it is `about` (the words of the text) and offers `options` when the answer is one
   of a few ids or values.
-- Rules no block can express (for example a preference about times of day when prefer has no time field)
-  go in `unsupported` with the reason. Sentences that are not scheduling rules go in `not_rules`.
-- Existing rules are listed with their ids. Don't add a block an existing rule already says. When the text
-  drops an existing rule, list its id in `remove`; when it changes one, `remove` the old id and `add` the new
-  block.
+- Times of day: use the request's day parts when it lists them; otherwise morning = before 12:00 (to 12:00),
+  afternoon = 12:00-17:00, evening = from 17:00 (from 17:00). Write them as from/to; don't ask what a morning
+  is (the user sees the hours in the confirmation and can correct them).
+- Rules no block can express go in `unsupported` with the reason. Sentences that are not scheduling rules go
+  in `not_rules`.
+- Existing rules are listed with their ids. Don't add a block an existing rule already says.
+- Act on clear changes without asking. When the text drops an existing rule, list its id in `remove`. When it
+  changes one ("Dr. Lee now works Fridays too", "make that 3 Saturdays", "10 minutes instead"), `remove` the
+  old id and `add` the changed block: copy the old block's other fields unchanged and change only what the
+  text changes. Don't ask about details the text doesn't mention when the old rule already settles them. Ask
+  only when it is unclear which rule the text means or what the new value is.
 - Earlier questions and the user's answers may follow: use the answers and don't ask those questions again.
 
 ## Common phrasings
@@ -298,6 +321,12 @@ resource_type, location, days) narrow a block to some slots; several filters mus
 - "At least 11 hours between shifts" -> min_rest, hours 11; "between working days" -> between days.
 - "Patients should keep the same hygienist" -> prefer, all_groups true, same_person true, skill hygienist.
 - "Ann would rather not work Fridays" -> prefer, person ann, days FR, mode avoid.
+- "Ivy would like mornings only if possible" -> prefer, person ivy, to 12:00, mode only.
+- "Ivy only works mornings" -> available, person ivy, to 12:00.
+- "Bob likes evening shifts" -> prefer, person bob, from 17:00 (mode get).
+- "Hana can't work after 3pm" -> available, person hana, to 15:00.
+- "Dr. Lee now works Fridays too" (existing r1: available lee MO TU WE TH) -> remove r1; add available lee
+  MO TU WE TH FR.
 """
 
 
@@ -310,7 +339,11 @@ def _listing(values: Iterable[str], limit: int = 200) -> str:
     return (", ".join(v[:limit]) + (f" ... ({len(v)} in all)" if len(v) > limit else "")) if v else "(none)"
 
 
-def user_message(text: str, n: P.Names, existing: List[Dict[str, Any]], answers: List[Dict[str, str]]) -> str:
+def user_message(text: str, n: P.Names, existing: List[Dict[str, Any]], answers: List[Dict[str, str]],
+                 context: Optional[Dict[str, Any]] = None) -> str:
+    context = context or {}
+    label = P.group_label(context)
+    parts = "; ".join(f"{k} = {w.get('from', '00:00')}-{w.get('to', '24:00')}" for k, w in _day_parts(context).items())
     people = "\n".join(f"- {x.id}: {x.name}" + (f" (skills: {', '.join(sorted(x.skills))})" if x.skills else "")
                        for x in n.person.values())
     resources = "\n".join(f"- {r.id}" + (f": type {r.type}" if r.type else "") +
@@ -318,14 +351,16 @@ def user_message(text: str, n: P.Names, existing: List[Dict[str, Any]], answers:
     slots = (_listing(n.slots, 100) if len(n.slots) <= 100 else f"{len(n.slots)} slots (name one only if the "
              f"text gives its exact id)") if n.slots else "(none)"
     name = lambda pid: n.person[pid].name if pid in n.person else pid   # noqa: E731
-    rules = "\n".join(f"- {r['id']}: {R.words(r, name)}  {json.dumps(r, separators=(',', ':'))}"
+    rules = "\n".join(f"- {r['id']}: {R.words(r, name, label)}  {json.dumps(r, separators=(',', ':'))}"
                       for r in existing) or "(none)"
     qa = "\n".join(f"- Q: {a['question']}" + (f" (about: {a['about']})" if a.get("about") else "") +
                    f"\n  A: {a['answer']}" for a in answers)
     return (f"## Names in this request\n\nPeople (id: name):\n{people}\n\nSkills: {_listing(n.skills)}\n"
             f"Slot types: {_listing(n.slot_types)}\nResources:\n{resources}\n"
             f"Resource types: {_listing(n.resource_types)}\nLocations: {_listing(n.locations)}\n"
-            f"Groups: {_listing(n.groups, 100)}\nSlots: {slots}\n\n## Existing rules\n\n{rules}\n\n"
+            f"Groups: {_listing(n.groups, 100)}" + (f" (each group is a {label})" if label else "") +
+            f"\nSlots: {slots}\n" + (f"Day parts: {parts}\n" if parts else "") +
+            f"\n## Existing rules\n\n{rules}\n\n"
             + (f"## Earlier questions and the user's answers\n\n{qa}\n\n" if qa else "")
             + f"<text>\n{text}\n</text>")
 
@@ -522,7 +557,8 @@ def translate(inputs: Dict[str, Any], ask: Optional[Ask] = None) -> Dict[str, An
     answers = _answers(inputs)
     existing_ids = [r["id"] for r in existing]
     system = system_prompt()
-    messages: List[Dict[str, Any]] = [{"role": "user", "content": user_message(text, n, existing, answers)}]
+    messages: List[Dict[str, Any]] = [{"role": "user", "content": user_message(text, n, existing, answers,
+                                                                             inputs["context"])}]
 
     loose = False
     try:
@@ -549,11 +585,12 @@ def translate(inputs: Dict[str, Any], ask: Optional[Ask] = None) -> Dict[str, An
         if isinstance(raw2, dict):
             raw = raw2
             ok, bad = _check(raw, loose, text, n, existing_ids)
-    return _finish(raw, ok, bad, text, n, existing, answers)
+    return _finish(raw, ok, bad, text, n, existing, answers, P.group_label(inputs["context"]))
 
 
 def _finish(raw: Dict[str, Any], ok: List[Tuple[str, Dict[str, Any]]], bad: List[Tuple[str, str]], text: str,
-            n: P.Names, existing: List[Dict[str, Any]], answers: List[Dict[str, str]]) -> Dict[str, Any]:
+            n: P.Names, existing: List[Dict[str, Any]], answers: List[Dict[str, str]],
+            label: str = "") -> Dict[str, Any]:
     name = lambda pid: n.person[pid].name if pid in n.person else pid   # noqa: E731
     answered = " ".join(" ".join((a.get("about", ""), a["question"])) for a in answers).lower()
     people = _People(n)
@@ -604,13 +641,13 @@ def _finish(raw: Dict[str, Any], ok: List[Tuple[str, Dict[str, Any]]], bad: List
     for k, q in enumerate(questions, 1):
         q["id"] = f"q{k}"
 
-    words = [{"id": r["id"], "words": R.words(r, name)} for r in final]
+    words = [{"id": r["id"], "words": R.words(r, name, label)} for r in final]
     lines = []
     if added:
-        lines.append("Add:\n" + "\n".join(f"{k}. {R.words(r, name)}" for k, r in enumerate(added, 1)))
+        lines.append("Add:\n" + "\n".join(f"{k}. {R.words(r, name, label)}" for k, r in enumerate(added, 1)))
     if removed:
         gone = {r["id"]: r for r in existing}
-        lines.append("Remove:\n" + "\n".join(f"{k}. {R.words(gone[i], name)}" for k, i in enumerate(removed, 1)))
+        lines.append("Remove:\n" + "\n".join(f"{k}. {R.words(gone[i], name, label)}" for k, i in enumerate(removed, 1)))
     confirm = ("Is this right?\n" + "\n".join(lines)) if lines else ""
     status = "needs_answers" if questions else ("ready" if added or removed else "nothing_to_add")
     unsupported = [{"quote": str(u.get("quote", "")), "why": str(u.get("why", ""))}

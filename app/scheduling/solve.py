@@ -226,6 +226,12 @@ class Model:
     def _prefer(self, r: Dict[str, Any]) -> None:
         w = int(r.get("weight", 10))
         if not r.get("same_person"):
+            if r.get("mode") == "only":          # every slot outside the rule's slots counts against it
+                inside = {s.index for s in rule_slots(self.p, r)}
+                for s in self.p.slots:
+                    if s.index not in inside:
+                        self.soft.append((w, self.x[r["person"], s.index].Not(), r["id"]))
+                return
             for s in rule_slots(self.p, r):
                 lit = self.x[r["person"], s.index]
                 self.soft.append((w, lit.Not() if r.get("mode") == "avoid" else lit, r["id"]))

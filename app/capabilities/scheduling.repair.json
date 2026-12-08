@@ -160,6 +160,10 @@
           "constraints"
         ]
       },
+      "group_label": {
+        "type": "string",
+        "description": "what a slot group is, such as \"patient\", for the plain words (\"each patient keeps the same hygienist\")"
+      },
       "time_limit_s": {
         "type": "number",
         "exclusiveMinimum": 0,
