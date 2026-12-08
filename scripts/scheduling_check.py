@@ -44,6 +44,9 @@ REPOS = [
 ]
 
 
+NATIVE = ["scheduling.build", "scheduling.repair", "scheduling.free_slots"]   # the scheduling module itself
+
+
 def env() -> dict:
     out = {}
     p = ROOT / ".env"
@@ -124,7 +127,7 @@ def main() -> int:
                   f"{body.get('function') or (f.get('reason') or '')[:300]}  ({round(time.monotonic() - t0)} s)")
             report["imports"][repo] = body
 
-        items = [{"repo": r} for r, _ in REPOS]
+        items = [{"repo": r} for r, _ in REPOS] + [{"operation": o} for o in NATIVE]
         st, body = http("PUT", f"{base}/v1/admin/collections/scheduling", op_hdr,
                         {"title": "Scheduling", "items": items})
         print(f"collection scheduling: HTTP {st}")

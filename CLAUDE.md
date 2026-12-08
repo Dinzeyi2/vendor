@@ -9,7 +9,8 @@ customer API keys and prepaid credits. Deployed on Railway from `main` of github
 
 Changes go to a branch, then to the `staging` branch (a Railway environment deploys it; its URL is
 `STAGING_BASE` in `.env`). `scripts/staging_check.py` runs the acceptance and regression imports one at
-a time plus the built-ins against staging and compares them with `tests/baselines/`. Merge into `main`
+a time, the built-ins (`scripts/smoke_test.py`) and the scheduling acceptance (`scripts/schedule_acceptance.py`)
+against staging, and compares the imports with `tests/baselines/`. Merge into `main`
 only when it says CLEAN; `--save-baseline` then records the run as the new baseline.
 
 ## Scheduling product (the current direction)
@@ -245,7 +246,8 @@ manifest needs `when_to_use` and the real `example.output`; `verify_capabilities
   (`GET /v1/operations?collection=scheduling`). Items are `{"operation": NAME}` or `{"repo": "owner/repo"}`
   (the caller's newest Ready import of it, or its published import). Set with the operator key:
   `PUT /v1/admin/collections/{name}`. It only narrows that listing: nothing is deleted or blocked.
-  `scripts/scheduling_check.py` imports the scheduling product's repos on staging and sets its collection.
+  `scripts/scheduling_check.py` imports the scheduling product's repos on staging and sets its collection
+  (those repos plus the native `scheduling.build`, `scheduling.repair` and `scheduling.free_slots`).
 - `app/ratelimit.py`: per-customer-key limit on `/v1/execute` (`RATE_LIMIT_PER_MINUTE`, default 120;
   in memory, one API process). Over it: 429 `rate_limited` + `Retry-After`, nothing runs or is charged.
 - `.github/workflows/uptime.yml`: every 5 min checks https://api.cognex.dev/health (and one real call if

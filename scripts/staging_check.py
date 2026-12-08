@@ -6,6 +6,8 @@ Runs against the staging server, one import at a time:
   1. the acceptance repos      tests/import_acceptance.json
   2. the regression repos      tests/import_regression.json
   3. the built-in operations   scripts/smoke_test.py
+  4. the scheduling acceptance scripts/schedule_acceptance.py (the dental group: build, repair, conflict,
+     free slots, templates, .ics)
 and compares each import with the saved baseline (tests/baselines/*.json): a repo that was Ready and
 isn't any more, or is Ready with a different operation, is worse. Exit code 0 only when nothing is worse
 and the expectations and built-ins pass. --save-baseline then stores this run's reports as the baseline.
@@ -88,6 +90,11 @@ def main() -> int:
         code = subprocess.run([sys.executable, str(ROOT / "scripts" / "smoke_test.py"), base], env=child,
                               cwd=ROOT).returncode
         print(f"== built-ins: {'clean' if code == 0 else 'FAILED'}\n", flush=True)
+        ok = ok and code == 0
+        print("== scheduling acceptance ==", flush=True)
+        code = subprocess.run([sys.executable, str(ROOT / "scripts" / "schedule_acceptance.py"), base,
+                               "--report", str(out / "scheduling.json")], env=child, cwd=ROOT).returncode
+        print(f"== scheduling: {'clean' if code == 0 else 'FAILED'}\n", flush=True)
         ok = ok and code == 0
 
     print(f"staging check on {commit}: " + ("CLEAN, safe to merge into main" if ok else "NOT clean, don't merge"))

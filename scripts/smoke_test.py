@@ -61,6 +61,18 @@ text_img = Image.new("RGB", (520, 120), "white")
 ImageDraw.Draw(text_img).text((30, 30), "Drift Protein", fill="black", font=font(56))
 x_sr = np.linspace(-2, 2, 40)
 
+SCHEDULE = {
+    "people": [{"id": "lee", "name": "Dr. Lee", "skills": ["dentist"]}, {"id": "kim", "name": "Dr. Kim", "skills": ["dentist"]},
+               {"id": "ana", "name": "Ana", "skills": ["hygienist"]}],
+    "resources": [{"id": "chair-1", "type": "chair", "location": "downtown"}],
+    "slots": [{"id": "mon", "start": "2026-03-02T09:00", "end": "2026-03-02T09:45", "resource": "chair-1", "type": "visit"},
+              {"id": "fri", "start": "2026-03-06T09:00", "end": "2026-03-06T09:45", "resource": "chair-1", "type": "visit"}],
+    "rules": [{"rule": "requires", "slot_type": "visit", "count": 1, "skill": "dentist"},
+              {"rule": "requires", "slot_type": "visit", "count": 1, "skill": "hygienist"},
+              {"rule": "available", "person": "lee", "days": ["MO", "TU", "WE", "TH"]},
+              {"rule": "prefer", "person": "lee", "slot_type": "visit", "weight": 5}],
+}
+
 CASES = {
     "text.similarity": (
         {"a": "Drift Protein", "b": "Drift Proteins"},
@@ -112,6 +124,23 @@ CASES = {
          "steps": 240},
         lambda o: abs(next(b for b in o["bodies"] if b["id"] == "ball")["position"][1] - 0.6) < 0.05,
         "ball dropped from y=5 rests on ground at y~0.6"),
+    "scheduling.build": (
+        dict(SCHEDULE, deterministic=True),
+        lambda o: o["status"] == "optimal" and all(r["met"] for r in o["rules_met"] if not r.get("soft"))
+        and [r["person"] for r in o["schedule"] if r["slot"] == "fri"] == ["ana", "kim"],
+        "Dr. Lee (Mon-Thu only) is off Friday: Dr. Kim takes it; every hard rule met"),
+    "scheduling.repair": (
+        dict(SCHEDULE, current_schedule=[{"slot": "mon", "person": "ana"}, {"slot": "mon", "person": "lee"},
+                                         {"slot": "fri", "person": "ana"}, {"slot": "fri", "person": "kim"}],
+             change={"person_unavailable": {"person": "lee", "from": "2026-03-02T08:00", "to": "2026-03-02T12:00"}}),
+        lambda o: [(c["slot"], c["removed"], c["added"]) for c in o["changes"]] == [("mon", ["lee"], ["kim"])],
+        "Dr. Lee away Monday morning: only Monday changes, to Dr. Kim"),
+    "scheduling.free_slots": (
+        {"resources": ["chair-1"], "slot_length": 30, "buffer_after": 15, "step": 15,
+         "bookings": [{"resource": "chair-1", "start": "2026-03-02T10:00", "end": "2026-03-02T10:30"}],
+         "window": {"start": "2026-03-02T09:00", "end": "2026-03-02T12:00"}},
+        lambda o: [f["start"][11:] for f in o["free"]] == ["09:00", "09:15", "10:45", "11:00", "11:15", "11:30"],
+        "open 30-min slots around a 10:00 booking with a 15-min buffer"),
 }
 
 
@@ -141,6 +170,9 @@ def summarize(op, out):
     if op == "image.extract_text": return f"text={out['text']!r} conf={[round(l['confidence'], 3) for l in out['lines']]}"
     if op == "math.discover_equation": return f"best={out['best']['equation']!r} loss={out['best']['loss']:.2e}"
     if op == "scheduling.school_timetable": return f"score={out['score']} feasible={out['feasible']}"
+    if op == "scheduling.build": return f"status={out['status']} rows={[(r['slot'], r['person']) for r in out['schedule']]}"
+    if op == "scheduling.repair": return f"changes={[c['words'] for c in out['changes']]}"
+    if op == "scheduling.free_slots": return f"free={[f['start'][11:] for f in out['free']]} search={out['search_ms']} ms"
     if op == "physics.simulate_rigid_bodies":
         ball = next(b for b in out["bodies"] if b["id"] == "ball")
         return f"ball y={ball['position'][1]:.4f} after {out['simulated_time']:.1f}s"
@@ -159,7 +191,7 @@ def main() -> None:
         detail = summarize(op, res["output"]) if res["status"] == "ok" else f"{res['error_type']}: {res['error']}"
         print(f"[{'PASS' if ok else 'FAIL'}] {op:30s} {secs:6.2f}s  expect: {expect}\n         got: {detail}")
 
-    print("\n== one request calling all 10 operations")
+    print(f"\n== one request calling all {len(CASES)} operations")
     results, secs = post([{"id": op, "operation": op, "inputs": inp} for op, (inp, _, _) in CASES.items()])
     for r in results:
         ok = r["status"] == "ok" and bool(CASES[r["operation"]][1](r["output"]))

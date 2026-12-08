@@ -2,8 +2,9 @@
 
     python scripts/schedule_acceptance.py [BASE] [--report FILE]
 
-As the customer SCHEDULE_CUSTOMER (default "schedule-acceptance"; its key is kept in .staging-runs/, never
-printed), with credits:
+As the customer SCHEDULE_CUSTOMER (default "schedule-acceptance"; one key per server, kept in .staging-runs/,
+never printed), with credits (a grant of 100 to that test customer when its balance is under 10). Works on
+staging and on production; the credit checks run only where billing is on:
   1. GET /v1/schedule/rules: the 8 rule blocks
   2. POST /v1/schedule/build: the dental group for a whole month (app/scheduling/samples.py). The response
      must be a schedule, and this script re-checks it locally against every hard rule (app/scheduling/check.py)
@@ -24,6 +25,7 @@ import os
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from collections import defaultdict
@@ -80,7 +82,8 @@ def main() -> int:
 
     st, health, _ = http("GET", f"{base}/health")
     print(f"{base}  commit {health.get('commit') if isinstance(health, dict) else health}")
-    key_file = ROOT / ".staging-runs" / f"{customer}.key"
+    host = urllib.parse.urlparse(base).hostname or "server"
+    key_file = ROOT / ".staging-runs" / f"{customer}@{host}.key"   # one key per server (gitignored, never printed)
     key = key_file.read_text().strip() if key_file.is_file() else None
     if key is None:
         st, body, _ = http("POST", f"{base}/v1/account/keys", site, {"name": "schedule acceptance"})
@@ -93,7 +96,7 @@ def main() -> int:
     st, bal, _ = http("GET", f"{base}/v1/account/credits", site)
     if st == 200 and bal["balance"] < 10:
         http("POST", f"{base}/v1/credits/grant", {"Authorization": f"Bearer {e['CREDITS_GRANT_SECRET']}"},
-             {"customer_id": customer, "credits": 100, "payment_id": "staging-" + uuid.uuid4().hex,
+             {"customer_id": customer, "credits": 100, "payment_id": "acceptance-" + uuid.uuid4().hex,
               "purchased_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
     pk = {"X-API-Key": key}
     credits = http("GET", f"{base}/v1/account/credits", site)[1]
