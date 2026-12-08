@@ -178,7 +178,8 @@ def words(r: Dict[str, Any], name: Callable[[str], str] = lambda x: x) -> str:
         who = name(r["person"]) if r.get("person") else "each person"
         return f"At most {r['count']} {unit}{(' of ' + what) if what else ''} per {r['period']} for {who}"
     if k == "buffer_after":
-        return f"{r['minutes']} minutes free after every booking{(' ' + _slots(r)) if _slots(r) else ''}"
+        where = _slots({k2: v for k2, v in r.items() if k2 != "slot_type"})
+        return f"{r['minutes']} minutes free after every {r.get('slot_type') or 'booking'}{(' ' + where) if where else ''}"
     if k == "always_with":
         others = " or ".join(name(p) for p in r["with"])
         where = "in the same slot" if r.get("scope") == "slot" else "at the same location and time"

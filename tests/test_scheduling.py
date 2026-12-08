@@ -212,7 +212,7 @@ def test_rules_in_plain_words():
     assert say({"rule": "max_per_period", "count": 2, "period": "month", "unit": "days", "days": ["SA"]}) == \
         "At most 2 Sats per month for each person"
     assert say({"rule": "buffer_after", "minutes": 15, "slot_type": "appointment"}) == \
-        "15 minutes free after every booking every appointment"
+        "15 minutes free after every appointment"
 
 
 # -- the checker is independent: it catches what the model must never return ------------------------------

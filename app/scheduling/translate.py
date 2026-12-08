@@ -288,8 +288,9 @@ resource_type, location, days) narrow a block to some slots; several filters mus
 - "Every cleaning needs a hygienist" -> requires, slot_type cleaning, count 1, skill hygienist.
 - "Nobody works more than 2 Saturdays a month" -> max_per_period, count 2, period month, unit days, days SA.
 - "At most 5 shifts a week for Bob" -> max_per_period, person bob, count 5, period week.
-- "Keep 15 minutes free after every appointment" -> buffer_after, minutes 15 (plus slot_type appointment if
-  that is a slot type; "on each chair" -> resource_type chair).
+- "Keep 15 minutes free after every appointment" -> buffer_after, minutes 15, plus slot_type appointment if
+  "appointment" is a slot type; otherwise "appointment", "booking", "shift" or "slot" means every slot: leave
+  the filter out (don't ask). "on each chair" -> resource_type chair.
 - "The trainee always works with Dr. Patel or Dr. Kim" -> always_with, person <the trainee's id>,
   with [patel, kim]. "in the same appointment/slot" -> scope slot.
 - "Ann and Bob never work together" -> never_together, people [ann, bob]; "never at the same time" -> scope
@@ -564,6 +565,9 @@ def _finish(raw: Dict[str, Any], ok: List[Tuple[str, Dict[str, Any]]], bad: List
         about = _norm(q.get("about") or q.get("question") or "")
         if about and any(_norm(x["about"]) == about for x in questions):
             return
+        opts = sorted(str(o) for o in q.get("options") or [])
+        if len(opts) > 1 and any(sorted(x["options"]) == opts for x in questions):
+            return                                       # the same choice asked again (e.g. "which Dr. Kim")
         questions.append({"about": str(q.get("about") or ""), "question": str(q.get("question") or ""),
                           "options": [str(o) for o in q.get("options") or []]})
 

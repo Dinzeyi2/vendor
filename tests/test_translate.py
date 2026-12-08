@@ -279,3 +279,22 @@ def test_build_now_checks_the_locations_of_an_availability_rule():
     ctx = dental_context()
     with pytest.raises(OperationError, match="unknown location 'uptown'"):
         P.parse({**ctx, "rules": [{"rule": "available", "person": "lee", "locations": ["uptown"]}]})
+
+
+def test_the_same_choice_is_asked_once():
+    guess = answer(add=[{"rule": "always_with", "person": "hana", "with": ["joon-kim"],
+                         "quote": "Hana always works with Dr. Kim"}],
+                   questions=[{"about": "Dr. Kim never works Fridays", "question": "Which Dr. Kim never works Fridays?",
+                               "options": ["sara-kim", "joon-kim"]}])
+    out = T.translate({"text": "Hana always works with Dr. Kim. Dr. Kim never works Fridays.",
+                       "context": small_context()}, ask=Fake(guess))
+    assert out["status"] == "needs_answers" and len(out["questions"]) == 1
+    assert out["questions"][0]["about"] == "Dr. Kim"
+
+
+def test_buffer_words_name_the_slot_type():
+    from app.scheduling import rules as R
+    assert R.words({"rule": "buffer_after", "minutes": 10, "slot_type": "cleaning"}) == \
+        "10 minutes free after every cleaning"
+    assert R.words({"rule": "buffer_after", "minutes": 15, "resource_type": "chair"}) == \
+        "15 minutes free after every booking on every chair"
