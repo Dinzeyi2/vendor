@@ -1,6 +1,6 @@
 # PLAN: Cognex Scheduling module (milestone 1)
 
-Status: **approved** (answers in section 10). Milestones 1-2 built (see section 9); milestone 3 (repair) next. The import engine is frozen: this plan
+Status: **approved** (answers in section 10). Milestones 1-3 built (see section 9); milestone 4 (free_slots) next. The import engine is frozen: this plan
 covers only the scheduling module.
 
 Goal: native Cognex endpoints that build, repair and explain schedules from rule blocks on CP-SAT, plus a fast
@@ -147,6 +147,10 @@ or 1 hygienist; patients are slot groups.
 5. The remaining endpoints and manifests, docs; the full dental acceptance test (build, conflict, repair) on
    staging; the `scheduling` collection
 6. Later: the LLM translator (plain English -> rule blocks, confirm, ask when unclear)
+
+Future (not scheduled): conflict suggestions that change resources or staffing, not only rules, e.g. "close 1
+chair on Saturdays" or "add 1 hygienist on Saturdays". Each would be tested like the rule suggestions (re-solve
+with the change, offer it only if the problem becomes solvable).
 
 ## 10. Decisions (answered)
 

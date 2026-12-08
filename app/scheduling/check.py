@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any, Dict, List
 
-from app.scheduling.problem import (Problem, Slot, allows, group_slots, period_key, rule_people,
+from app.scheduling.problem import (Problem, Slot, allows, away, group_slots, period_key, rule_people,
                                     rule_slots)
 
 
@@ -72,6 +72,10 @@ def check(p: Problem, assign: Dict[str, List[str]]) -> Dict[str, Any]:
             for s in worked.get(r["person"], []):
                 if not any(allows(x, s) for x in own):
                     bad(rid, f"{p.name(r['person'])} works {s.id} outside their availability")
+        elif kind == "unavailable":
+            for s in worked.get(r["person"], []):
+                if away(r, s):
+                    bad(rid, f"{p.name(r['person'])} works {s.id} while away")
         elif kind == "requires":
             for s in rule_slots(p, r):
                 if s.id not in used:

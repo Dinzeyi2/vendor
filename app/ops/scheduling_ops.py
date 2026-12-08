@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
+from app.scheduling import repair as repair_mod
 from app.scheduling import solve
 
 
@@ -11,4 +12,8 @@ def build(inputs: Dict[str, Any]) -> Dict[str, Any]:
     return solve.build(inputs)
 
 
-OPERATIONS = {"cognex_scheduling.build": build}
+def repair(inputs: Dict[str, Any]) -> Dict[str, Any]:
+    return repair_mod.repair(inputs)
+
+
+OPERATIONS = {"cognex_scheduling.build": build, "cognex_scheduling.repair": repair}

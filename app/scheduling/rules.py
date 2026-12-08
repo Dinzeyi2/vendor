@@ -103,6 +103,14 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
 }
 SOFT = {name for name, s in SCHEMAS.items() if s["x-soft"]}
 
+# Rules Cognex writes itself (never listed in GET /v1/schedule/rules): repair's "person_unavailable" change.
+DATETIME = {"type": "string", "minLength": 10, "maxLength": 40, "description": "local ISO date-time"}
+INTERNAL: Dict[str, Dict[str, Any]] = {
+    "unavailable": _rule("unavailable", "[person] is away from [from] to [to]",
+                         {"person": ID, "from": DATETIME, "to": DATETIME}, ["person", "from", "to"],
+                         {"rule": "unavailable", "person": "lee", "from": "2026-03-03T00:00", "to": "2026-03-04T00:00"}),
+}
+
 
 def catalog() -> Dict[str, Any]:
     """GET /v1/schedule/rules: every rule block's schema and an example."""
@@ -183,6 +191,8 @@ def words(r: Dict[str, Any], name: Callable[[str], str] = lambda x: x) -> str:
         who = name(r["person"]) if r.get("person") else "everyone"
         between = "working days" if r.get("between") == "days" else (r.get("slot_type") or "slot") + "s"
         return f"At least {r['hours']:g} hours between {between} for {who}"
+    if k == "unavailable":
+        return f"{name(r['person'])} is away from {r['from'].replace('T', ' ')} to {r['to'].replace('T', ' ')}"
     if k == "prefer":
         if r.get("same_person"):
             whom = f"the same {r['skill']}" if r.get("skill") else "the same person"

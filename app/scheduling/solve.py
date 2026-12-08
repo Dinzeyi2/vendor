@@ -17,7 +17,7 @@ from ortools.sat.python import cp_model
 
 from app.errors import OperationError
 from app.scheduling import check as checker
-from app.scheduling.problem import (Problem, Slot, allows, group_slots, parse, period_key, rule_people,
+from app.scheduling.problem import (Problem, Slot, allows, away, group_slots, parse, period_key, rule_people,
                                     rule_slots)
 
 DEFAULT_LIMIT_S, MAX_LIMIT_S = 10.0, 60.0
@@ -126,6 +126,12 @@ class Model:
         for s in self.p.slots:
             if not any(allows(x, s) for x in own):
                 self.m.AddBoolOr([self.x[r["person"], s.index].Not()] + [self.lit[x["id"]].Not() for x in own])
+
+    def _unavailable(self, r: Dict[str, Any]) -> None:
+        on = self.lit[r["id"]]
+        for s in self.p.slots:
+            if away(r, s):
+                self.m.AddImplication(on, self.x[r["person"], s.index].Not())
 
     def _requires(self, r: Dict[str, Any]) -> None:
         pass   # in _structure: the staff a slot gets
@@ -256,24 +262,30 @@ def conflict(p: Problem, limit: float) -> Dict[str, Any]:
     return explain.explain(p)
 
 
-def build(inputs: Dict[str, Any]) -> Dict[str, Any]:
-    started = time.monotonic()
-    p = parse(inputs)
+def options(inputs: Dict[str, Any]) -> Tuple[float, bool]:
+    """time_limit_s (default 10, at most 60) and deterministic (one search thread)."""
     limit = inputs.get("time_limit_s", DEFAULT_LIMIT_S)
     if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not 0 < limit <= MAX_LIMIT_S:
         raise OperationError(f"input 'time_limit_s' must be a number of seconds, more than 0 and at most {MAX_LIMIT_S:g}")
     deterministic = inputs.get("deterministic", False)
     if not isinstance(deterministic, bool):
         raise OperationError("input 'deterministic' must be true or false")
+    return float(limit), deterministic
+
+
+def build(inputs: Dict[str, Any]) -> Dict[str, Any]:
+    started = time.monotonic()
+    p = parse(inputs)
+    limit, deterministic = options(inputs)
     model = Model(p)
     for lit in model.lit.values():
         model.m.Add(lit == 1)
     if model.soft:
         model.m.Maximize(sum(w * lit for w, lit, _ in model.soft))
-    solver = _solver(float(limit), deterministic)
+    solver = _solver(limit, deterministic)
     status = solver.Solve(model.m)
     if status == cp_model.INFEASIBLE:
-        out = conflict(p, float(limit))
+        out = conflict(p, limit)
     elif status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         assign: Dict[str, List[str]] = defaultdict(list)
         for (pid, si), v in model.x.items():

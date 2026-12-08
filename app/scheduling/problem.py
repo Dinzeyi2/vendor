@@ -15,7 +15,7 @@ from app.errors import OperationError
 from app.scheduling import rules as R
 
 MAX_PEOPLE, MAX_SLOTS, MAX_RULES, MAX_PAIRS = 300, 5000, 300, 500_000
-VALIDATORS = {name: Draft202012Validator(schema) for name, schema in R.SCHEMAS.items()}
+VALIDATORS = {name: Draft202012Validator(schema) for name, schema in {**R.SCHEMAS, **R.INTERNAL}.items()}
 
 
 @dataclass(frozen=True)
@@ -135,6 +135,11 @@ def allows(r: Dict[str, Any], s: Slot) -> bool:
     return True
 
 
+def away(r: Dict[str, Any], s: Slot) -> bool:
+    """An `unavailable` rule covers this slot (they overlap in time)."""
+    return s.start < datetime.fromisoformat(r["to"]) and datetime.fromisoformat(r["from"]) < s.end
+
+
 def period_key(s: Slot, period: str) -> Tuple:
     if period == "day":
         return (s.day,)
@@ -204,7 +209,7 @@ def precheck(inputs: Dict[str, Any]) -> None:
     parse(inputs)
 
 
-def parse(inputs: Dict[str, Any]) -> Problem:
+def parse(inputs: Dict[str, Any], internal: bool = False) -> Problem:
     if not isinstance(inputs, dict):
         raise OperationError("inputs must be an object with people, slots and rules")
     people: List[Person] = []
@@ -256,16 +261,16 @@ def parse(inputs: Dict[str, Any]) -> Problem:
         raise OperationError(f"{len(people)} people x {len(slots)} slots is more than {MAX_PAIRS} combinations; "
                              f"split the schedule (by location or week)")
     p = Problem(people, resources, slots, [], {x.id: x for x in people}, {s.id: s for s in slots})
-    p.rules = [_rule(p, r, i) for i, r in enumerate(_list(inputs, "rules", MAX_RULES, required=False))]
+    p.rules = [_rule(p, r, i, internal) for i, r in enumerate(_list(inputs, "rules", MAX_RULES, required=False))]
     if len({r["id"] for r in p.rules}) != len(p.rules):
         raise OperationError("rules: two rules have the same id")
     return p
 
 
-def _rule(p: Problem, r: Dict[str, Any], i: int) -> Dict[str, Any]:
+def _rule(p: Problem, r: Dict[str, Any], i: int, internal: bool = False) -> Dict[str, Any]:
     where = f"rules[{i}]"
     kind = r.get("rule")
-    if kind not in R.SCHEMAS:
+    if kind not in R.SCHEMAS and not (internal and kind in R.INTERNAL):
         raise OperationError(f"{where}.rule must be one of: {', '.join(R.SCHEMAS)} (got {kind!r})")
     errors = sorted(VALIDATORS[kind].iter_errors(r), key=lambda e: list(e.absolute_path))
     if errors:
@@ -307,6 +312,11 @@ def _rule(p: Problem, r: Dict[str, Any], i: int) -> Dict[str, Any]:
             raise OperationError(f"{where}: give either group or all_groups: true")
         if r.get("group") and r["group"] not in {s.group for s in p.slots}:
             raise _unknown("group", r["group"], {s.group for s in p.slots if s.group}, where)
+    if kind == "unavailable":
+        start, end = _when(r["from"], f"{where}.from"), _when(r["to"], f"{where}.to")
+        if end <= start:
+            raise OperationError(f"{where}: 'to' must be after 'from'")
+        r = {**r, "from": start.isoformat(timespec="minutes"), "to": end.isoformat(timespec="minutes")}
     if kind == "available" and r.get("from") and r.get("to") and r["from"] >= r["to"]:
         raise OperationError(f"{where}: 'from' must be before 'to'")
     return r

@@ -10,7 +10,8 @@ printed), with credits:
      plus the acceptance points one by one; it costs 2 credits
   3. the month with all 5 chairs on Saturdays: a conflict naming exactly the clashing rules, with suggestions
      (the first, applied, gives a schedule)
-  4. a request with an unknown person: 400 with the reason, and free
+  4. repair: Dr. Patel away for a day; only Dr. Patel's slots that day change (re-checked locally)
+  5. a request with an unknown person: 400 with the reason, and free
 Prints PASS/FAIL per check; exit code 1 on any FAIL.
 """
 from __future__ import annotations
@@ -144,6 +145,33 @@ def main() -> int:
         ok("a build costs 2 credits", before - after == 2, f"{before} -> {after}")
     else:   # BILLING_MODE is the owner's setting on Railway: nothing is charged anywhere
         print(f"[SKIP] a build costs 2 credits: billing is off on this server ({before} -> {after})")
+
+    # repair: Dr. Patel is away on the first Tuesday; only that day changes, as little as possible
+    if report.get("build", {}).get("schedule"):
+        day = "2026-03-03"
+        away = {"person_unavailable": {"person": "patel", "from": f"{day}T00:00", "to": "2026-03-04T00:00"}}
+        had = [r for r in report["build"]["schedule"] if r["person"] == "patel" and r["start"].startswith(day)]
+        st, rep, secs = http("POST", f"{base}/v1/schedule/repair", pk,
+                             {**req, "current_schedule": report["build"]["schedule"], "change": away})
+        report["repair"] = rep
+        good = st == 200 and rep.get("status") in ("optimal", "feasible")
+        ok("repair: Dr. Patel away on Tue 3 Mar", good, f"HTTP {st}, {rep.get('status') if isinstance(rep, dict) else rep}, "
+           f"{secs:.1f} s, {rep.get('changed_assignments') if isinstance(rep, dict) else '?'} changed assignments")
+        if good:
+            from app.scheduling.repair import apply_changes
+            p2 = parse(apply_changes({**req, "change": away})[0], internal=True)
+            a2 = defaultdict(list)
+            for row in rep["schedule"]:
+                a2[row["slot"]].append(row["person"])
+            local = checker.check(p2, a2)
+            ok("... independent re-check: no hard rule broken", not local["violations"],
+               "; ".join(v["words"] for v in local["violations"][:3]))
+            ok("... Dr. Patel isn't scheduled that day",
+               not [r for r in rep["schedule"] if r["person"] == "patel" and r["start"].startswith(day)])
+            ok("... only that day changes, and only Dr. Patel's slots",
+               all(c["start"].startswith(day) for c in rep["changes"])
+               and rep["changed_assignments"] == 2 * len(had) and rep.get("fewest_changes_proven") is True,
+               f"{len(had)} of Dr. Patel's slots; " + " | ".join(c["words"] for c in rep["changes"][:4]))
 
     # all 5 chairs on Saturdays: impossible. The answer must name exactly the clashing rules, in words, with
     # suggestions; the first one, applied, must give a schedule

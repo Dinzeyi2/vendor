@@ -536,6 +536,14 @@ async def schedule_build(response: Response, body: Dict[str, Any] = Body(...), c
     return await _schedule("scheduling.build", body, response, caller)
 
 
+@app.post("/v1/schedule/repair", tags=["scheduling"], responses={402: {"description": "insufficient_credits"}})
+async def schedule_repair(response: Response, body: Dict[str, Any] = Body(...), caller: Caller = Depends(require_api_key)):
+    """Repair a schedule after a change, moving as few people as possible:
+    {people, resources, slots, rules, current_schedule, change} -> {status, schedule, changes, ...}.
+    The same as POST /v1/execute with operation scheduling.repair (2 credits)."""
+    return await _schedule("scheduling.repair", body, response, caller)
+
+
 @app.get("/v1/schedule/rules", tags=["scheduling"])
 def schedule_rules() -> Dict[str, Any]:
     """The rule blocks: a JSON schema and an example for each (free, no key needed)."""

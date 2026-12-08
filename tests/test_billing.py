@@ -619,3 +619,21 @@ def test_a_reservation_charges_each_started_operation_its_own_credits(database_u
     res.mark_started(0)        # a free operation
     assert billing.settle(res) == 0 and balance(c) == 5
     assert_ledger_consistent(database_url)
+
+
+def test_schedule_repair_costs_two_credits_and_a_bad_change_is_free(database_url):
+    c = new_customer()
+    key = new_key(c)["secret"]
+    pay(c, 5)
+    current = [{"slot": "s", "person": "b"}]
+    away = {"person_unavailable": {"person": "b", "from": "2026-03-02T08:00", "to": "2026-03-02T12:00"}}
+    r = client.post("/v1/schedule/repair", headers={"X-API-Key": key},
+                    json={**SCHEDULE, "rules": [], "current_schedule": current, "change": away})
+    assert r.status_code == 200, r.text
+    assert [x["person"] for x in r.json()["schedule"]] == ["a"] and r.json()["changed_assignments"] == 2
+    assert balance(c) == 3
+    r = client.post("/v1/schedule/repair", headers={"X-API-Key": key},
+                    json={**SCHEDULE, "current_schedule": current, "change": {"remove_rule": "nope"}})
+    assert r.status_code == 400 and "no rule with id 'nope'" in r.json()["message"], r.text
+    assert balance(c) == 3
+    assert_ledger_consistent(database_url)

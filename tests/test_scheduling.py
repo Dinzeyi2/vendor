@@ -324,3 +324,106 @@ def test_a_set_not_proven_smallest_in_time_says_so():
     p = parse(samples.month(saturday_chairs=5))
     ids, proven = explain.smallest_conflict(p, budget=0.0)
     assert ids and proven is False
+
+
+# -- milestone 3: repair with as few changed assignments as possible -------------------------------------------
+from app.scheduling.repair import repair  # noqa: E402
+
+
+def test_someone_away_moves_only_their_slots():
+    req = samples.dental_group(days=6)
+    first = build({**req, "deterministic": True})
+    tuesday = "2026-03-03"
+    had = [r for r in first["schedule"] if r["person"] == "patel" and r["start"].startswith(tuesday)]
+    assert had
+    out = repair({**req, "current_schedule": first["schedule"], "deterministic": True,
+                  "change": {"person_unavailable": {"person": "patel", "from": f"{tuesday}T00:00", "to": "2026-03-04T00:00"}}})
+    assert out["status"] == "optimal" and out["fewest_changes_proven"], out
+    assert not [r for r in out["schedule"] if r["person"] == "patel" and r["start"].startswith(tuesday)]
+    assert all(c["start"].startswith(tuesday) for c in out["changes"]), out["changes"]
+    assert out["changed_assignments"] == 2 * len(had)            # each of Patel's slots: one out, one in
+    assert {c["slot"] for c in out["changes"]} == {r["slot"] for r in had}
+    assert all(" instead of Dr. Patel" in c["words"] for c in out["changes"]), out["changes"]
+    assert out["applied"] == ["Dr. Patel is away from 2026-03-03 00:00 to 2026-03-04 00:00"]
+    assert all(r["met"] for r in out["rules_met"] if not r.get("soft"))
+
+
+def test_the_fewest_changes_match_brute_force():
+    """Every possible schedule of a small case, counted: repair's number of changes is the minimum."""
+    import itertools
+    people = [person("a", "x"), person("b", "x"), person("c", "y"), person("d", "x", "y")]
+    slots = [slot("s1", 0, "09:00", "10:00"), slot("s2", 0, "09:30", "10:30"), slot("s3", 0, "11:00", "12:00"),
+             slot("s4", 1, "09:00", "10:00")]
+    rules = [{"id": "s1x", "rule": "requires", "slot": "s1", "count": 1, "skill": "x"},
+             {"id": "s3y", "rule": "requires", "slot": "s3", "count": 1, "skill": "y"},
+             {"id": "apart", "rule": "never_together", "people": ["a", "d"], "scope": "time"},
+             {"id": "rest", "rule": "min_rest", "person": "c", "hours": 20}]
+    current = [{"slot": "s1", "person": "a"}, {"slot": "s2", "person": "c"}, {"slot": "s3", "person": "d"},
+               {"slot": "s4", "person": "c"}]
+    change = {"person_unavailable": {"person": "d", "from": "2026-03-02T10:45", "to": "2026-03-02T12:00"}}
+    req = {"people": people, "slots": slots, "rules": rules}
+    out = repair({**req, "current_schedule": current, "change": change, "deterministic": True})
+    from app.scheduling.repair import apply_changes
+    p = parse(apply_changes({**req, "change": change})[0], internal=True)
+    before = {(r["person"], r["slot"]) for r in current}
+    best = None
+    for pick in itertools.product([q["id"] for q in people], repeat=len(slots)):   # one person per slot
+        assign = {s["id"]: [q] for s, q in zip(slots, pick)}
+        if checker.check(p, assign)["violations"]:
+            continue
+        after = {(q, sid) for sid, qs in assign.items() for q in qs}
+        n = len(before ^ after)
+        best = n if best is None else min(best, n)
+    assert out["changed_assignments"] == best, (out["changes"], best)
+
+
+def test_removing_a_slot_changes_nothing_else_and_adding_one_staffs_only_it():
+    req = samples.dental_group(days=2)
+    first = build({**req, "deterministic": True})
+    gone = first["schedule"][0]["slot"]
+    out = repair({**req, "current_schedule": first["schedule"], "change": {"remove_slot": gone}})
+    assert out["changed_assignments"] == 0 and gone not in {r["slot"] for r in out["schedule"]}
+    assert out["applied"] == [f"Removed slot {gone}"]
+    extra = {"id": "extra-exam", "start": "2026-03-02T16:00", "end": "2026-03-02T16:45", "resource": "downtown-1",
+             "type": "exam"}
+    out = repair({**req, "current_schedule": first["schedule"], "change": {"add_slot": extra}})
+    assert [c["slot"] for c in out["changes"]] == ["extra-exam"] and out["changed_assignments"] == 1, out["changes"]
+    assert out["changes"][0]["words"].startswith("Mon 2 Mar 16:00 exam (downtown-1): now Dr.")
+
+
+def test_a_change_that_breaks_the_rules_is_explained_like_build():
+    s = [slot("s", 0, "09:00", "10:00")]
+    req = {"people": [person("a"), person("b")], "slots": s, "rules": [{"id": "b-off", "rule": "available", "person": "b", "days": ["TU"]}]}
+    current = [{"slot": "s", "person": "a"}]
+    out = repair({**req, "current_schedule": current,
+                  "change": {"person_unavailable": {"person": "a", "from": "2026-03-02T08:00", "to": "2026-03-02T18:00"}}})
+    assert out["status"] == "conflict" and set(out["conflicts"]["rules"]) == {"b-off", "change-1"}, out
+    assert "a is away from 2026-03-02 08:00 to 2026-03-02 18:00" in out["conflicts"]["words"]
+    fix = [x for x in out["suggestions"] if x["rule"] == "b-off"][0]
+    assert fix["words"] == 'Change "b works only Tue" to "b works only Mon, Tue"'
+    # a suggestion's change goes straight back into repair
+    both = [{"person_unavailable": {"person": "a", "from": "2026-03-02T08:00", "to": "2026-03-02T18:00"}}, fix["change"]]
+    out = repair({**req, "current_schedule": current, "change": both})
+    assert out["status"] == "optimal" and [r["person"] for r in out["schedule"]] == ["b"], out
+
+
+def test_bad_changes_say_what_to_fix():
+    from app.scheduling.repair import precheck
+    req = {"people": [person("a")], "slots": [slot("s", 0, "09:00", "10:00"), slot("t", 1, "09:00", "10:00")], "rules": [],
+           "current_schedule": [{"slot": "s", "person": "a"}]}
+    cases = [({"change": {"teleport": 1}}, "unknown change 'teleport'"),
+             ({"change": {"remove_rule": "r9"}}, "no rule with id 'r9'"),
+             ({"change": {"remove_slot": "zz"}}, "unknown slot 'zz'"),
+             ({"change": {"person_unavailable": {"person": "zed", "from": "2026-03-02T08:00", "to": "2026-03-02T09:00"}}},
+              "unknown person 'zed'"),
+             ({"change": {"person_unavailable": {"person": "a", "from": "2026-03-02T10:00", "to": "2026-03-02T09:00"}}},
+              "'to' must be after 'from'"),
+             ({"change": {"remove_slot": "s"}, "current_schedule": [{"slot": "q", "person": "a"}]}, "unknown slot 'q'"),
+             ({"change": {"add_rule": {"rule": "teleport"}}}, "rule must be one of"),
+             ({}, "input 'change' must be one change object")]
+    for extra, msg in cases:
+        with pytest.raises(OperationError, match=msg):
+            body = {**req, **extra}
+            if "change" not in extra:
+                body.pop("change", None)
+            precheck(body)
