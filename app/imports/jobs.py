@@ -112,6 +112,7 @@ def public_view(row: Dict[str, Any], base_url: str) -> Dict[str, Any]:
                                            "pinned_from", "suggested_operation", "operation_changed")
                if (row.get("spec") or {}).get(k)},
             **({"generated_attempts": row["spec"]["generated"]} if (row.get("spec") or {}).get("generated") else {}),
+            **({"goal_unmet": True} if goal_unmet(row.get("spec"), row.get("goal")) else {}),
             # how the operation was found; an auto-wrapped one shows the generated code it runs
             **({"auto_wrapped": True, "wrapper_code": row["spec"]["wrapper"]}
                if (row.get("spec") or {}).get("wrapper") else {}),
@@ -175,7 +176,9 @@ def submit(customer_id: str, url: str, entry_point: Optional[str] = None,
                                                                                  row["entry_point"])
                                                           or (goal and goal != row.get("goal")))
             new_goal = row["status"] == "ready" and goal and goal != row.get("goal")   # a different operation wanted
-            if rerun_failed or new_goal:
+            # Ready with a documented example only because nothing generated for its goal worked: retry tries again
+            unmet = row["status"] == "ready" and retry and goal_unmet(row.get("spec"), row.get("goal"))
+            if rerun_failed or new_goal or unmet:
                 fresh = conn.execute(
                     f"UPDATE github_imports SET status = 'queued', stage = 'queued', failure_code = NULL, "
                     f"failure_reason = NULL, failure_details = NULL, operation = NULL, manifest = NULL, spec = NULL, "
@@ -560,6 +563,13 @@ READY_RULES = 4
 PORTABLE_SPEC = ("kind", "module", "function", "program", "params", "init", "wrapper", "path", "package_source")
 
 
+def goal_unmet(spec: Optional[Dict[str, Any]], goal: Optional[str]) -> bool:
+    """Ready with a README/docs example although the import has a goal and generated examples and wrappers
+    were tried: none of them did the goal, so the documented use case was kept as a fallback."""
+    spec = spec or {}
+    return bool(goal) and spec.get("path") in ("readme_example", "docs_example") and bool(spec.get("generated"))
+
+
 def _pinned(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """This repo's latest Ready import whose operation is a documented (or generated, tested) use case
     that discovery chose: no entry point, same goal. Never an old import from before use cases were
@@ -571,6 +581,8 @@ def _pinned(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             "SELECT id, spec, manifest, example_response FROM github_imports WHERE repo_full_name = %s "
             "AND status = 'ready' AND entry_point IS NULL AND COALESCE(goal, '') = %s AND id <> %s "
             "AND spec->>'kind' = 'workflow' "
+            "AND NOT (COALESCE(goal, '') <> '' AND spec->>'path' IN ('readme_example', 'docs_example') "
+            "AND spec ? 'generated') "   # a fallback that didn't meet its goal is never kept (goal_unmet)
             "AND ((spec->>'ready_rules')::int >= %s OR spec->>'path' IS NULL) ORDER BY ready_at DESC NULLS LAST LIMIT 1",
             (row["repo_full_name"], row.get("goal") or "", row["id"], READY_RULES)).fetchone()
     if r is None or not r[1] or not r[2]:

@@ -83,6 +83,8 @@ is Ready, private to that customer.
   the first Ready import with no entry point and the same goal, made under `READY_RULES` or before
   generated examples). A different pick is shown as `suggested_operation`; if the pinned one no longer
   returns its saved result, the new one is used and `operation_changed` says why.
+  A README/docs fallback kept because nothing generated met the import's goal is marked `goal_unmet`
+  (`jobs.goal_unmet`): it is never pinned, and resubmitting with `retry` runs the import again.
 - **Pre-check** (`precheck.py`, right after detection, before any build; a few seconds): a repo that needs
   a GPU (README says so, or CUDA builds such as torch+cu121, cupy-cuda, flash-attn), only conda/pixi or
   only Docker, a model download whose smallest variant is over 100 MB, or has no pip-installable package

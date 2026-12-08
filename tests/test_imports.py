@@ -1895,3 +1895,28 @@ def test_an_attribute_error_from_generated_code_lists_what_the_object_has():
     except ValueError as exc:
         assert runner._exc_text(exc) == "ValueError: bad"
     assert "has:" in runner._run_check("x = result.nope", {"result": Route()})
+
+
+def test_a_fallback_that_missed_its_goal_reruns_on_retry_and_is_never_pinned(monkeypatch):
+    """PyVRP: goal "solve a vehicle routing problem", nothing generated worked, so the docs example
+    penalised_cost() was kept. A retry must try the goal again, and that fallback must not be pinned."""
+    customer = new_customer()
+    first = ready(customer, "geodist")
+    assert first["status"] == "ready" and not first.get("goal_unmet")
+    goal = "distance between two points in kilometres"
+    with jobs.db.pool().connection() as conn:
+        conn.execute("UPDATE github_imports SET goal = %s, spec = spec || %s::jsonb WHERE id = %s",
+                     (goal, json.dumps({"path": "docs_example", "generated": [{"kind": "example", "code": "x",
+                                                                                "outcome": "failed"}]}),
+                      first["id"]))
+    shown = status_of(customer, first["id"])
+    assert shown["goal_unmet"] is True, shown
+    row = {"id": str(uuid.uuid4()), "entry_point": None, "goal": goal, "repo_full_name": shown["repo"]}
+    assert jobs._pinned(row) is None                                   # the fallback is never kept as the pin
+    same = submit(customer, "geodist", goal=goal)
+    assert same.status_code == 200 and same.json()["status"] == "ready"   # no retry: shown as it is
+    again = submit(customer, "geodist", goal=goal, retry=True)
+    assert again.status_code == 202 and again.json()["status"] == "queued", again.json()
+    assert not jobs.goal_unmet({"path": "synthesized_example", "generated": [{}]}, goal)
+    assert not jobs.goal_unmet({"path": "docs_example", "generated": [{}]}, None)
+    assert not jobs.goal_unmet({"path": "docs_example"}, goal)
