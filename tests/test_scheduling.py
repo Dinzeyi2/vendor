@@ -427,3 +427,150 @@ def test_bad_changes_say_what_to_fix():
             if "change" not in extra:
                 body.pop("change", None)
             precheck(body)
+
+
+# -- milestone 4: free slots, recurring slot templates, holidays, .ics ---------------------------------------
+from app.scheduling.free_slots import free_slots  # noqa: E402
+
+
+def _brute_free(req):
+    """Every grid start, checked one by one (the definition in free_slots.py)."""
+    w0, w1 = datetime.fromisoformat(req["window"]["start"]), datetime.fromisoformat(req["window"]["end"])
+    origin = datetime(w0.year, w0.month, w0.day)
+    length, step, buf = req["slot_length"], req.get("step", req["slot_length"]), req.get("buffer_after", 0)
+    hours = req.get("open_hours") or [{"from": "00:00", "to": "24:00"}]
+    out = []
+    t = origin
+    while t < w1:
+        end = t + timedelta(minutes=length)
+        if t >= w0 and end <= w1:
+            day0 = datetime(t.year, t.month, t.day)
+            in_hours = any(R.DAYS[t.weekday()] in (h.get("days") or R.DAYS)
+                           and day0 + timedelta(minutes=int(h["from"][:2]) * 60 + int(h["from"][3:])) <= t
+                           and end <= day0 + timedelta(minutes=int(h["to"][:2]) * 60 + int(h["to"][3:]))
+                           for h in hours)
+            if in_hours and t.date().isoformat() not in req.get("closed_dates", []):
+                for res in req["resources"]:
+                    clash = any(datetime.fromisoformat(b["start"]) < end + timedelta(minutes=buf)
+                                and t < datetime.fromisoformat(b["end"]) + timedelta(minutes=buf)
+                                for b in req["bookings"] if b["resource"] == res)
+                    if not clash:
+                        out.append({"resource": res, "start": t.isoformat(timespec="minutes"),
+                                    "end": end.isoformat(timespec="minutes")})
+        t += timedelta(minutes=step)
+    return sorted(out, key=lambda x: (x["start"], req["resources"].index(x["resource"])))
+
+
+def test_free_slots_match_brute_force_on_random_cases():
+    import random
+    rnd = random.Random(7)
+    for case in range(40):
+        resources = [f"r{i}" for i in range(rnd.randint(1, 3))]
+        bookings = []
+        for _ in range(rnd.randint(0, 12)):
+            d, h, m = rnd.randint(0, 2), rnd.randint(7, 18), rnd.choice([0, 10, 15, 30, 45])
+            start = datetime(2026, 3, 2 + d, h, m)
+            end = start + timedelta(minutes=rnd.choice([15, 30, 45, 60, 90]))
+            bookings.append({"resource": rnd.choice(resources), "start": start.isoformat(timespec="minutes"),
+                             "end": end.isoformat(timespec="minutes")})
+        req = {"resources": resources, "bookings": bookings, "slot_length": rnd.choice([15, 30, 45, 60]),
+               "step": rnd.choice([5, 15, 30]), "buffer_after": rnd.choice([0, 10, 15]),
+               "window": {"start": "2026-03-02T08:00", "end": "2026-03-05T12:00"},
+               "open_hours": [{"days": ["MO", "TU", "WE", "TH"], "from": "09:00", "to": "17:00"},
+                              {"days": ["TH"], "from": "18:00", "to": "20:00"}],
+               "closed_dates": rnd.choice([[], ["2026-03-03"]]), "limit": 10000}
+        assert free_slots(req)["free"] == _brute_free(req), case
+
+
+def test_free_slots_keep_the_buffer_on_both_sides_and_respect_hours_and_holidays():
+    req = {"resources": ["chair"], "slot_length": 30, "step": 15, "buffer_after": 15,
+           "bookings": [{"resource": "chair", "start": "2026-03-02T10:00", "end": "2026-03-02T10:30"}],
+           "window": {"start": "2026-03-02T09:00", "end": "2026-03-02T12:00"},
+           "open_hours": [{"from": "09:00", "to": "12:00"}]}
+    starts = [x["start"][11:] for x in free_slots(req)["free"]]
+    # 09:15 ends 09:45, plus its 15-minute buffer = 10:00: fine; 09:30 is not; after the booking: 10:45 on
+    assert starts == ["09:00", "09:15", "10:45", "11:00", "11:15", "11:30"], starts
+    xmas = {"resources": ["chair"], "slot_length": 60, "window": {"start": "2026-12-24T00:00", "end": "2026-12-27T00:00"},
+            "open_hours": [{"from": "09:00", "to": "11:00"}], "closed_on_holidays": "US"}
+    out = free_slots(xmas)
+    assert {x["start"][:10] for x in out["free"]} == {"2026-12-24", "2026-12-26"}
+    assert out["closed"] == [{"date": "2026-12-25", "why": "Christmas Day"}]
+    out = free_slots({**xmas, "closed_on_holidays": None, "limit": 3})
+    assert out["count"] == 3 and out["truncated"] is True
+
+
+def test_free_slots_are_fast_for_live_booking():
+    """10,000 bookings on 20 chairs over a month: the first 1,000 open slots in about 25 ms on a developer
+    laptop at full clock. A laptop's power saving can double that mid-run, so this guards the algorithm
+    (a quadratic search takes seconds) with a 150 ms ceiling; the 50 ms target itself is checked on the
+    server by scripts/schedule_acceptance.py (the search time the server measures)."""
+    import random
+    import time as _t
+    rnd = random.Random(1)
+    bookings = []
+    for i in range(10_000):
+        start = datetime(2026, 3, 1) + timedelta(days=rnd.randint(0, 30), minutes=rnd.randint(8 * 4, 17 * 4) * 15)
+        bookings.append({"resource": f"chair-{i % 20}", "start": start.isoformat(timespec="minutes"),
+                         "end": (start + timedelta(minutes=30)).isoformat(timespec="minutes")})
+    req = {"resources": [f"chair-{i}" for i in range(20)], "bookings": bookings, "slot_length": 30, "step": 15,
+           "buffer_after": 10, "window": {"start": "2026-03-01T00:00", "end": "2026-04-01T00:00"},
+           "open_hours": [{"days": ["MO", "TU", "WE", "TH", "FR"], "from": "08:00", "to": "18:00"}]}
+    free_slots(req)   # warm-up (imports)
+    times = []
+    for _ in range(5):   # the best of 5: a busy test machine shouldn't decide it
+        t0 = _t.perf_counter()
+        out = free_slots(req)
+        times.append((_t.perf_counter() - t0) * 1000)
+    assert out["count"] == 1000 and min(times) < 150, times
+
+
+def test_bad_free_slot_requests_say_what_to_fix():
+    from app.scheduling.free_slots import precheck
+    base = {"resources": ["a"], "slot_length": 30, "window": {"start": "2026-03-02T09:00", "end": "2026-03-02T17:00"}}
+    cases = [({"bookings": [{"resource": "b", "start": "2026-03-02T09:00", "end": "2026-03-02T10:00"}]},
+              "unknown resource 'b'; resources are: a"),
+             ({"window": {"start": "2026-03-02T09:00", "end": "2026-03-02T08:00"}}, "window.end must be after"),
+             ({"slot_length": 0}, "slot_length' must be a whole number"),
+             ({"closed_on_holidays": "XX"}, "no public holidays are known for country 'XX'"),
+             ({"open_hours": [{"days": ["MON"], "from": "09:00", "to": "17:00"}]}, "must use MO TU")]
+    for extra, msg in cases:
+        with pytest.raises(OperationError, match=msg):
+            precheck({**base, **extra})
+
+
+def test_slot_templates_repeat_and_skip_closed_days():
+    templates = [{"id": "exam", "repeat": "FREQ=WEEKLY;BYDAY=MO,WE,FR", "from": "2026-11-23", "until": "2026-12-04",
+                  "start": "09:00", "end": "09:45", "type": "exam"},
+                 {"id": "night", "repeat": "FREQ=DAILY", "from": "2026-11-30", "count": 2, "start": "22:00",
+                  "end": "06:00"}]
+    p = parse({"people": [person("a"), person("b")], "slot_templates": templates, "closed_on_holidays": "US",
+               "closed_dates": ["2026-12-02"]})
+    ids = [s.id for s in p.slots]
+    # Thanksgiving (Thu 26 Nov) is not a template day; Wed 2 Dec is closed; Fri 27 Nov is not a US holiday
+    assert ids == ["exam-2026-11-23T0900", "exam-2026-11-25T0900", "exam-2026-11-27T0900", "exam-2026-11-30T0900",
+                   "exam-2026-12-04T0900", "night-2026-11-30T2200", "night-2026-12-01T2200"], ids
+    assert p.slot["night-2026-11-30T2200"].end.isoformat() == "2026-12-01T06:00:00"   # ends the next morning
+    out = build({"people": [person("a"), person("b")], "rules": [], "deterministic": True,
+                 "slot_templates": [{"id": "x", "repeat": "FREQ=DAILY", "from": "2026-12-24", "until": "2026-12-26",
+                                     "start": "09:00", "end": "10:00"}], "closed_on_holidays": {"country": "US"}})
+    assert [r["slot"] for r in out["schedule"]] == ["x-2026-12-24T0900", "x-2026-12-26T0900"]
+    for bad, msg in [({"repeat": "WEEKLY"}, "must be an RRULE"), ({"until": None}, "give until"),
+                     ({"start": "9am"}, "must be a time like 09:00"), ({"colour": "red"}, "unknown field")]:
+        t = {k: v for k, v in {**templates[0], **bad}.items() if v is not None}
+        with pytest.raises(OperationError, match=msg):
+            parse({"people": [person("a")], "slot_templates": [t]})
+
+
+def test_ics_export_has_each_persons_slots():
+    from icalendar import Calendar
+    req = samples.dental_group(days=1)
+    out = build({**req, "ics": True, "deterministic": True})
+    cal = out["ics"]
+    assert set(cal) == {r["person"] for r in out["schedule"]}
+    for pid, text in cal.items():
+        events = list(Calendar.from_ical(text).walk("VEVENT"))
+        mine = [r for r in out["schedule"] if r["person"] == pid]
+        assert len(events) == len(mine)
+        assert sorted(e.decoded("dtstart").isoformat(timespec="minutes") for e in events) == sorted(r["start"] for r in mine)
+        assert all(str(e.get("summary")).split(" (")[0] in ("Exam", "Cleaning", "Training") for e in events)
+    assert "ics" not in build({**req, "deterministic": True})

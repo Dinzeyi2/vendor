@@ -1,0 +1,360 @@
+{
+  "name": "scheduling.free_slots",
+  "summary": "Find the open time slots for booking on chairs, rooms or staff, given existing bookings, opening hours, buffers and closed days.",
+  "when_to_use": "Use when someone is booking live and you need the free times: the slots of a given length that fit between existing bookings (with a buffer after each), inside opening hours, skipping public holidays and closed dates. Fast: thousands of bookings in milliseconds. To assign people to slots under rules, use scheduling.build.",
+  "intents": [
+    "find open appointment times",
+    "when is the next free slot",
+    "show available booking slots",
+    "free times for a 45 minute appointment",
+    "which rooms are free this week",
+    "open slots between bookings"
+  ],
+  "clarify": "Which resources, how long is a booking, and for which window? Send {\"resources\": [...], \"bookings\": [...], \"slot_length\": 45, \"window\": {\"start\": ..., \"end\": ...}}.",
+  "credits": 1,
+  "precheck": "app.scheduling.free_slots:precheck",
+  "runtime": {
+    "kind": "inline",
+    "module": "app.ops.booking_ops",
+    "internal": "cognex_booking.free_slots"
+  },
+  "timeouts": {
+    "default": 10,
+    "max": 30
+  },
+  "input_schema": {
+    "type": "object",
+    "required": [
+      "resources",
+      "slot_length",
+      "window"
+    ],
+    "properties": {
+      "resources": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 1000,
+        "items": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "object",
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                }
+              }
+            }
+          ]
+        },
+        "description": "the resources to search (ids)",
+        "x-aliases": [
+          "rooms",
+          "chairs",
+          "calendars"
+        ]
+      },
+      "bookings": {
+        "type": "array",
+        "maxItems": 100000,
+        "items": {
+          "type": "object",
+          "required": [
+            "resource",
+            "start",
+            "end"
+          ],
+          "properties": {
+            "resource": {
+              "type": "string"
+            },
+            "start": {
+              "type": "string"
+            },
+            "end": {
+              "type": "string"
+            }
+          }
+        },
+        "description": "existing bookings (local ISO date-times)",
+        "x-aliases": [
+          "appointments",
+          "busy"
+        ]
+      },
+      "slot_length": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1440,
+        "description": "minutes",
+        "x-aliases": [
+          "duration",
+          "length"
+        ]
+      },
+      "window": {
+        "type": "object",
+        "required": [
+          "start",
+          "end"
+        ],
+        "properties": {
+          "start": {
+            "type": "string"
+          },
+          "end": {
+            "type": "string"
+          }
+        }
+      },
+      "step": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1440,
+        "description": "start times every N minutes from midnight (default: slot_length)"
+      },
+      "buffer_after": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 1440,
+        "default": 0,
+        "description": "minutes kept free after each booking (and after the new one)"
+      },
+      "open_hours": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "days": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "MO",
+                  "TU",
+                  "WE",
+                  "TH",
+                  "FR",
+                  "SA",
+                  "SU"
+                ]
+              }
+            },
+            "from": {
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            }
+          }
+        },
+        "description": "default: open all day"
+      },
+      "closed_on_holidays": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "object",
+            "required": [
+              "country"
+            ],
+            "properties": {
+              "country": {
+                "type": "string"
+              },
+              "subdiv": {
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "description": "skip public holidays: a country code like US, or {country, subdiv}"
+      },
+      "closed_dates": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "dates that are closed (YYYY-MM-DD)"
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 10000,
+        "default": 1000
+      }
+    }
+  },
+  "output_schema": {
+    "type": "object",
+    "properties": {
+      "free": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "resource": {
+              "type": "string"
+            },
+            "start": {
+              "type": "string"
+            },
+            "end": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "count": {
+        "type": "integer"
+      },
+      "truncated": {
+        "type": "boolean"
+      },
+      "closed": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "date": {
+              "type": "string"
+            },
+            "why": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "search_ms": {
+        "type": "number"
+      }
+    }
+  },
+  "example": {
+    "request": "Find open appointment times",
+    "data": {
+      "resources": [
+        "chair-1",
+        "chair-2"
+      ],
+      "slot_length": 45,
+      "step": 15,
+      "buffer_after": 15,
+      "bookings": [
+        {
+          "resource": "chair-1",
+          "start": "2026-12-24T09:00",
+          "end": "2026-12-24T09:45"
+        },
+        {
+          "resource": "chair-2",
+          "start": "2026-12-24T10:00",
+          "end": "2026-12-24T11:00"
+        }
+      ],
+      "window": {
+        "start": "2026-12-24T09:00",
+        "end": "2026-12-26T00:00"
+      },
+      "open_hours": [
+        {
+          "days": [
+            "MO",
+            "TU",
+            "WE",
+            "TH",
+            "FR"
+          ],
+          "from": "09:00",
+          "to": "11:00"
+        }
+      ],
+      "closed_on_holidays": "US"
+    },
+    "inputs": {
+      "resources": [
+        "chair-1",
+        "chair-2"
+      ],
+      "slot_length": 45,
+      "step": 15,
+      "buffer_after": 15,
+      "bookings": [
+        {
+          "resource": "chair-1",
+          "start": "2026-12-24T09:00",
+          "end": "2026-12-24T09:45"
+        },
+        {
+          "resource": "chair-2",
+          "start": "2026-12-24T10:00",
+          "end": "2026-12-24T11:00"
+        }
+      ],
+      "window": {
+        "start": "2026-12-24T09:00",
+        "end": "2026-12-26T00:00"
+      },
+      "open_hours": [
+        {
+          "days": [
+            "MO",
+            "TU",
+            "WE",
+            "TH",
+            "FR"
+          ],
+          "from": "09:00",
+          "to": "11:00"
+        }
+      ],
+      "closed_on_holidays": "US"
+    },
+    "output": {
+      "free": [
+        {
+          "resource": "chair-2",
+          "start": "2026-12-24T09:00",
+          "end": "2026-12-24T09:45"
+        },
+        {
+          "resource": "chair-1",
+          "start": "2026-12-24T10:00",
+          "end": "2026-12-24T10:45"
+        },
+        {
+          "resource": "chair-1",
+          "start": "2026-12-24T10:15",
+          "end": "2026-12-24T11:00"
+        }
+      ],
+      "count": 3,
+      "truncated": false,
+      "closed": [
+        {
+          "date": "2026-12-25",
+          "why": "Christmas Day"
+        }
+      ],
+      "search_ms": 297.0
+    }
+  },
+  "built_on": {
+    "project": "python-holidays",
+    "license": "MIT",
+    "copyright": "Copyright (c) Vacanza Team and individual contributors; Copyright (c) dr-prodigy, 2017-2023; Copyright (c) ryanss, 2014-2017",
+    "source": "https://github.com/vacanza/holidays",
+    "license_file": "licenses/holidays-MIT.txt",
+    "dependency": {
+      "manager": "pip",
+      "name": "holidays",
+      "version": "0.109"
+    }
+  }
+}

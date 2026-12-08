@@ -305,8 +305,8 @@ def admin_delete_collection(name: str):
 @app.get("/v1/open-source")
 def open_source() -> Dict[str, Any]:
     """Public: the open-source projects behind the operations, with their licenses (attribution page)."""
-    projects = [{"operation": e.name, "project": e.built_on.project, "license": e.built_on.license,
-                 "copyright": e.built_on.copyright, "source": e.built_on.source} for e in catalog.ENTRIES]
+    projects = [{"operation": e.name, "project": b.project, "license": b.license, "copyright": b.copyright,
+                 "source": b.source} for e in catalog.ENTRIES for b in e.projects]
     published = _published_safe()
     projects += [{"operation": name, "project": cap.built_on.project, "license": cap.built_on.license,
                   "copyright": cap.built_on.copyright, "source": cap.built_on.source}
@@ -542,6 +542,13 @@ async def schedule_repair(response: Response, body: Dict[str, Any] = Body(...), 
     {people, resources, slots, rules, current_schedule, change} -> {status, schedule, changes, ...}.
     The same as POST /v1/execute with operation scheduling.repair (2 credits)."""
     return await _schedule("scheduling.repair", body, response, caller)
+
+
+@app.post("/v1/schedule/free_slots", tags=["scheduling"], responses={402: {"description": "insufficient_credits"}})
+async def schedule_free_slots(response: Response, body: Dict[str, Any] = Body(...), caller: Caller = Depends(require_api_key)):
+    """Open slots for booking: {resources, bookings, slot_length, window, ...} -> {free, count, truncated, closed}.
+    The same as POST /v1/execute with operation scheduling.free_slots (1 credit)."""
+    return await _schedule("scheduling.free_slots", body, response, caller)
 
 
 @app.get("/v1/schedule/rules", tags=["scheduling"])

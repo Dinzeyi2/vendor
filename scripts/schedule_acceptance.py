@@ -11,7 +11,9 @@ printed), with credits:
   3. the month with all 5 chairs on Saturdays: a conflict naming exactly the clashing rules, with suggestions
      (the first, applied, gives a schedule)
   4. repair: Dr. Patel away for a day; only Dr. Patel's slots that day change (re-checked locally)
-  5. a request with an unknown person: 400 with the reason, and free
+  5. free slots around the month's bookings (none overlaps a booking or its buffer; fast), US holidays closed
+  6. recurring slot templates (Thanksgiving left out) and one .ics calendar per person
+  7. a request with an unknown person: 400 with the reason, and free
 Prints PASS/FAIL per check; exit code 1 on any FAIL.
 """
 from __future__ import annotations
@@ -172,6 +174,66 @@ def main() -> int:
                all(c["start"].startswith(day) for c in rep["changes"])
                and rep["changed_assignments"] == 2 * len(had) and rep.get("fewest_changes_proven") is True,
                f"{len(had)} of Dr. Patel's slots; " + " | ".join(c["words"] for c in rep["changes"][:4]))
+
+    # free slots for live booking: every appointment of the built month is a booking
+    if report.get("build", {}).get("schedule"):
+        seen, booked = set(), []
+        for r in report["build"]["schedule"]:
+            if r.get("resource") and r["slot"] not in seen:
+                seen.add(r["slot"])
+                booked.append({"resource": r["resource"], "start": r["start"], "end": r["end"]})
+        chairs = [x["id"] for x in req["resources"]]
+        fs = {"resources": chairs, "bookings": booked, "slot_length": 45, "step": 15, "buffer_after": 15,
+              "window": {"start": "2026-03-01T00:00", "end": "2026-04-01T00:00"},
+              "open_hours": [{"days": ["MO", "TU", "WE", "TH", "FR"], "from": "08:00", "to": "17:00"}],
+              "closed_on_holidays": "US", "limit": 10000}
+        st, free, secs = http("POST", f"{base}/v1/schedule/free_slots", pk, fs)
+        good = st == 200 and isinstance(free, dict) and free.get("count", 0) > 0
+        ok("free slots around the month's bookings", good,
+           f"HTTP {st}, {free.get('count') if isinstance(free, dict) else free} open slots, search "
+           f"{free.get('search_ms') if isinstance(free, dict) else '?'} ms on the server, {secs:.2f} s round trip")
+        if good:
+            from datetime import datetime as _dt, timedelta as _td
+            by_res = defaultdict(list)
+            for b in booked:
+                by_res[b["resource"]].append((_dt.fromisoformat(b["start"]), _dt.fromisoformat(b["end"]) + _td(minutes=15)))
+            clashes = [f for f in free["free"]
+                       if any(s < _dt.fromisoformat(f["end"]) + _td(minutes=15) and _dt.fromisoformat(f["start"]) < e
+                              for s, e in by_res[f["resource"]])]
+            ok("... none overlaps a booking or its 15-minute buffer", not clashes, f"{len(clashes)} clashes")
+            ok("... the search is fast enough for live booking", free["search_ms"] < 50, f"{free['search_ms']} ms")
+        st, july, _ = http("POST", f"{base}/v1/schedule/free_slots", pk,
+                           {"resources": ["chair"], "slot_length": 60, "window": {"start": "2026-07-01T00:00",
+                                                                                   "end": "2026-07-08T00:00"},
+                            "open_hours": [{"days": ["MO", "TU", "WE", "TH", "FR"], "from": "09:00", "to": "12:00"}],
+                            "closed_on_holidays": "US"})
+        days = sorted({f["start"][:10] for f in (july or {}).get("free", [])})
+        ok("public holidays are closed (US, July 2026)",
+           st == 200 and {"date": "2026-07-03", "why": "Independence Day (observed)"} in july.get("closed", [])
+           and "2026-07-03" not in days, f"closed {july.get('closed') if isinstance(july, dict) else july}; open days {days}")
+
+    # recurring slot templates around Thanksgiving, and one .ics calendar per person
+    tpl = {"people": [{"id": "lee", "name": "Dr. Lee", "skills": ["dentist"]},
+                      {"id": "kim", "name": "Dr. Kim", "skills": ["dentist"]}],
+           "resources": [{"id": "chair-1", "type": "chair", "location": "downtown"}],
+           "slot_templates": [{"id": "exam", "repeat": "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR", "from": "2026-11-23",
+                               "until": "2026-11-27", "start": "09:00", "end": "09:45", "resource": "chair-1",
+                               "type": "exam"}],
+           "closed_on_holidays": "US",
+           "rules": [{"rule": "requires", "slot_type": "exam", "count": 1, "skill": "dentist"},
+                     {"rule": "available", "person": "lee", "days": ["MO", "TU", "WE"]}],
+           "ics": True}
+    st, out, _ = http("POST", f"{base}/v1/schedule/build", pk, tpl)
+    dates = sorted(r["start"][:10] for r in (out or {}).get("schedule", []))
+    ok("slot templates repeat and skip Thanksgiving", st == 200 and dates == ["2026-11-23", "2026-11-24", "2026-11-25",
+                                                                                "2026-11-27"], f"{dates}")
+    cal = (out or {}).get("ics") or {}
+    events = {pid: text.count("BEGIN:VEVENT") for pid, text in cal.items()}
+    rows = defaultdict(int)
+    for r in (out or {}).get("schedule", []):
+        rows[r["person"]] += 1
+    ok("one .ics calendar per person with their slots", cal and events == dict(rows)
+       and all("SUMMARY:Exam (chair-1)" in t for t in cal.values()), f"{events}")
 
     # all 5 chairs on Saturdays: impossible. The answer must name exactly the clashing rules, in words, with
     # suggestions; the first one, applied, must give a schedule

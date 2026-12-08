@@ -67,11 +67,14 @@ Code: `app/scheduling/` (`rules.py` rule schemas and plain words, `problem.py` r
 manifest `precheck`, so a bad request is free), `solve.py` the CP-SAT model, `explain.py` conflicts (the smallest clashing set by deletion over CP-SAT
 assumptions, and 2-3 suggestions each tested to make the problem solvable), `check.py` the independent
 checker every schedule passes before it is returned, `repair.py` repair (fewest changed assignments
-first, then the preferences; a person away becomes an internal `unavailable` rule), `samples.py` the dental
-group). Built-in operations `scheduling.build` and `scheduling.repair` (2 credits each, worker `scheduling`)
-and REST paths `POST /v1/schedule/build`, `POST /v1/schedule/repair`, `GET /v1/schedule/rules` (in `app/main.py`, onto the same execute path). `scripts/schedule_acceptance.py
+first, then the preferences; a person away becomes an internal `unavailable` rule), `calendar.py` slot
+templates (RRULE, dateutil), closed days (public holidays, closed dates) and .ics export, `free_slots.py` open
+slots for live booking (plain Python, ~25 ms for 10,000 bookings), `samples.py` the dental group). Built-in operations `scheduling.build` and `scheduling.repair` (2 credits each, worker `scheduling`)
+and `scheduling.free_slots` (1 credit, inline in the API process) with REST paths `POST /v1/schedule/build`,
+`POST /v1/schedule/repair`, `POST /v1/schedule/free_slots`, `GET /v1/schedule/rules` (in `app/main.py`, onto the same execute path). `scripts/schedule_acceptance.py
 [BASE]` runs the dental month on staging and re-checks it locally. Manifests may set `credits` (0-10) and a
-`precheck` (`module:function`, run before credits are held).
+`precheck` (`module:function`, run before credits are held), and `also_built_on` (other projects they run,
+credited on the open-source page and pinned like `built_on`).
 The plan and its status are in `PLAN.md`.
 
 ## Adding a GitHub repo

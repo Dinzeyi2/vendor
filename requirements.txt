@@ -30,4 +30,7 @@ paddleocr==3.7.0
 pysr==2.7.2            # needs Julia; juliacall downloads it on first import
 timefold==1.24.0b0     # needs JDK 17+ (JAVA_HOME)
 ortools==9.15.6755     # scheduling module: CP-SAT (app/scheduling/); needs protobuf 6.33.x (paddle accepts it)
+python-dateutil==2.9.0.post0  # scheduling: recurring slot templates (rrule); holidays 0.109 needs <3
+holidays==0.109        # scheduling: closed on public holidays
+icalendar==7.3.2       # scheduling: .ics export
 # Rapier runs in Node.js: see workers/rapier/package.json

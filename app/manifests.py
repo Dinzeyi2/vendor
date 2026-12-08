@@ -87,6 +87,22 @@ MANIFEST_SCHEMA: Dict[str, Any] = {
                 },
             },
         },
+        # other projects the operation also runs (credited on the open-source page like built_on)
+        "also_built_on": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False,
+            "required": ["project", "license", "copyright", "source", "license_file", "dependency"],
+            "properties": {
+                "project": {"type": "string"}, "license": {"type": "string"},
+                "copyright": {"type": "string"}, "source": {"type": "string", "pattern": "^https://"},
+                "license_file": {"type": "string"},  # built-in operations: licenses/... (checked)
+                "dependency": {
+                    "type": "object", "additionalProperties": False, "required": ["manager", "name", "version"],
+                    "properties": {"manager": {"enum": ["pip", "npm", "github"]}, "name": {"type": "string"},
+                                   "version": {"type": "string", "minLength": 1},
+                                   "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"}},
+                },
+            },
+        }},
     },
 }
 
@@ -123,9 +139,15 @@ class Capability:
     output_schema: Optional[Dict[str, Any]] = None
     credits: int = 1
     precheck: Optional[str] = None
+    also_built_on: Tuple[BuiltOn, ...] = ()
     data_bindings: Tuple[Dict[str, Any], ...] = ()
     engine_fields: Tuple[str, ...] = ()
     path: Optional[str] = field(default=None, compare=False)
+
+    @property
+    def projects(self) -> Tuple[BuiltOn, ...]:
+        """Every open-source project the operation runs: built_on, then also_built_on."""
+        return (self.built_on, *self.also_built_on)
 
     @property
     def internal(self) -> str:
@@ -164,6 +186,8 @@ def parse(raw: Dict[str, Any], path: Optional[str] = None) -> Capability:
         engine_fields=tuple(raw.get("engine_fields", [])),
         built_on=BuiltOn(b["project"], b["license"], b["copyright"], b["source"], b["license_file"],
                          dict(b["dependency"])),
+        also_built_on=tuple(BuiltOn(x["project"], x["license"], x["copyright"], x["source"], x["license_file"],
+                                    dict(x["dependency"])) for x in raw.get("also_built_on", [])),
         path=path)
 
 

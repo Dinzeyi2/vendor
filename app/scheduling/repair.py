@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Set, Tuple
 from ortools.sat.python import cp_model
 
 from app.errors import OperationError
+from app.scheduling import calendar
 from app.scheduling import check as checker
 from app.scheduling import explain
 from app.scheduling.problem import Problem, Slot, parse
@@ -41,8 +42,9 @@ def apply_changes(inputs: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str], Se
     if not changes or len(changes) > MAX_CHANGES or not all(isinstance(c, dict) and len(c) == 1 for c in changes):
         raise OperationError(f"input 'change' must be one change object (or a list of up to {MAX_CHANGES}), each "
                              f"with one key: {', '.join(CHANGES)}")
-    req = {k: copy.deepcopy(inputs.get(k)) for k in ("people", "resources", "slots", "rules")}
-    req["slots"] = list(req["slots"] or [])
+    req = {k: copy.deepcopy(inputs.get(k)) for k in ("people", "resources", "rules")}
+    from app.scheduling.problem import with_templates
+    req["slots"] = copy.deepcopy(with_templates(inputs))   # templates become slots, so changes can name them
     req["rules"] = [dict(r) if isinstance(r, dict) else r for r in (req["rules"] or [])]
     for i, r in enumerate(req["rules"]):
         if isinstance(r, dict) and not r.get("id"):
@@ -125,6 +127,8 @@ def precheck(inputs: Dict[str, Any]) -> None:
     p = parse(req, internal=True)
     current_assignments(p, inputs.get("current_schedule"), removed)
     options(inputs)
+    if not isinstance(inputs.get("ics", False), bool):
+        raise OperationError("input 'ics' must be true or false")
 
 
 def _changes(p: Problem, before: Set[Tuple[str, int]], after: Dict[str, List[str]]) -> List[Dict[str, Any]]:
@@ -200,6 +204,7 @@ def repair(inputs: Dict[str, Any]) -> Dict[str, Any]:
     changes = _changes(p, before, assign)
     return {"status": "optimal" if proven else "feasible", "applied": applied,
             "schedule": schedule_rows(p, assign), "changes": changes,
+            **({"ics": calendar.ics(p, assign)} if inputs.get("ics") else {}),
             "changed_assignments": sum(len(c["removed"]) + len(c["added"]) for c in changes),
             "fewest_changes_proven": proven,
             "rules_met": [r for r in report["rules_met"] if r["rule"] != "unavailable"],

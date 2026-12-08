@@ -597,6 +597,23 @@ def test_schedule_build_costs_two_credits_and_a_bad_request_is_free(database_url
     assert_ledger_consistent(database_url)
 
 
+def test_free_slots_cost_one_credit_and_a_bad_request_is_free(database_url):
+    c = new_customer()
+    key = new_key(c)["secret"]
+    pay(c, 2)
+    body = {"resources": ["chair"], "slot_length": 30, "window": {"start": "2026-03-02T09:00", "end": "2026-03-02T11:00"},
+            "bookings": [{"resource": "chair", "start": "2026-03-02T09:30", "end": "2026-03-02T10:00"}]}
+    r = client.post("/v1/schedule/free_slots", headers={"X-API-Key": key}, json=body)
+    assert r.status_code == 200 and [x["start"][11:] for x in r.json()["free"]] == ["09:00", "10:00", "10:30"], r.text
+    assert balance(c) == 1
+    r = client.post("/v1/schedule/free_slots", headers={"X-API-Key": key}, json={**body, "slot_length": "30"})
+    assert r.status_code == 400 and balance(c) == 1
+    r = client.post("/v1/schedule/free_slots", headers={"X-API-Key": key},
+                    json={**body, "bookings": [{"resource": "sofa", "start": "2026-03-02T09:00", "end": "2026-03-02T10:00"}]})
+    assert r.status_code == 400 and "unknown resource 'sofa'" in r.json()["message"] and balance(c) == 1
+    assert_ledger_consistent(database_url)
+
+
 def test_schedule_rules_are_free_and_discovery_shows_each_price():
     r = client.get("/v1/schedule/rules")
     assert r.status_code == 200 and len(r.json()["rules"]) == 8

@@ -27,7 +27,6 @@
     "type": "object",
     "required": [
       "people",
-      "slots",
       "current_schedule",
       "change"
     ],
@@ -229,6 +228,96 @@
           }
         ],
         "description": "person_unavailable {person, from, to}, add_slot, remove_slot, add_rule, remove_rule or replace_rule (a suggestion's change works as is)"
+      },
+      "slot_templates": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "id",
+            "repeat",
+            "from",
+            "start",
+            "end"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "repeat": {
+              "type": "string",
+              "description": "an RRULE such as FREQ=WEEKLY;BYDAY=MO,WE"
+            },
+            "from": {
+              "type": "string",
+              "description": "first date"
+            },
+            "until": {
+              "type": "string",
+              "description": "last date (inclusive)"
+            },
+            "count": {
+              "type": "integer"
+            },
+            "start": {
+              "type": "string",
+              "description": "HH:MM"
+            },
+            "end": {
+              "type": "string"
+            },
+            "resource": {
+              "type": "string"
+            },
+            "location": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string"
+            },
+            "group": {
+              "type": "string"
+            },
+            "required": {
+              "type": "boolean"
+            }
+          }
+        },
+        "description": "repeating slots, expanded into slots (closed days left out)"
+      },
+      "closed_on_holidays": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "object",
+            "required": [
+              "country"
+            ],
+            "properties": {
+              "country": {
+                "type": "string"
+              },
+              "subdiv": {
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "description": "skip public holidays: a country code like US, or {country, subdiv}"
+      },
+      "closed_dates": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "dates that are closed (YYYY-MM-DD)"
+      },
+      "ics": {
+        "type": "boolean",
+        "default": false,
+        "description": "also return one .ics calendar per person"
       }
     }
   },
@@ -365,6 +454,12 @@
       "applied": {
         "type": "array",
         "items": {
+          "type": "string"
+        }
+      },
+      "ics": {
+        "type": "object",
+        "additionalProperties": {
           "type": "string"
         }
       }
@@ -755,5 +850,43 @@
       "name": "ortools",
       "version": "9.15.6755"
     }
-  }
+  },
+  "also_built_on": [
+    {
+      "project": "dateutil",
+      "license": "Apache-2.0 AND BSD-3-Clause",
+      "copyright": "Copyright 2017- Paul Ganssle and dateutil contributors; Copyright (c) 2003-2011 Gustavo Niemeyer",
+      "source": "https://github.com/dateutil/dateutil",
+      "license_file": "licenses/dateutil-Apache-2.0-BSD-3-Clause.txt",
+      "dependency": {
+        "manager": "pip",
+        "name": "python-dateutil",
+        "version": "2.9.0.post0"
+      }
+    },
+    {
+      "project": "python-holidays",
+      "license": "MIT",
+      "copyright": "Copyright (c) Vacanza Team and individual contributors; Copyright (c) dr-prodigy, 2017-2023; Copyright (c) ryanss, 2014-2017",
+      "source": "https://github.com/vacanza/holidays",
+      "license_file": "licenses/holidays-MIT.txt",
+      "dependency": {
+        "manager": "pip",
+        "name": "holidays",
+        "version": "0.109"
+      }
+    },
+    {
+      "project": "icalendar",
+      "license": "BSD-2-Clause",
+      "copyright": "Copyright (c) 2012-2013, Plone Foundation",
+      "source": "https://github.com/collective/icalendar",
+      "license_file": "licenses/icalendar-BSD-2-Clause.txt",
+      "dependency": {
+        "manager": "pip",
+        "name": "icalendar",
+        "version": "7.3.2"
+      }
+    }
+  ]
 }

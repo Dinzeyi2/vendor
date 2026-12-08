@@ -15,12 +15,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ortools.sat.python import cp_model
 
-from app.errors import OperationError
+from app.scheduling import calendar
 from app.scheduling import check as checker
-from app.scheduling.problem import (Problem, Slot, allows, away, group_slots, parse, period_key, rule_people,
-                                    rule_slots)
+from app.scheduling.problem import (MAX_LIMIT_S, Problem, Slot, allows, away, group_slots, options, parse,
+                                    period_key, rule_people, rule_slots)
 
-DEFAULT_LIMIT_S, MAX_LIMIT_S = 10.0, 60.0
 WORKERS = 8
 
 
@@ -262,17 +261,6 @@ def conflict(p: Problem, limit: float) -> Dict[str, Any]:
     return explain.explain(p)
 
 
-def options(inputs: Dict[str, Any]) -> Tuple[float, bool]:
-    """time_limit_s (default 10, at most 60) and deterministic (one search thread)."""
-    limit = inputs.get("time_limit_s", DEFAULT_LIMIT_S)
-    if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not 0 < limit <= MAX_LIMIT_S:
-        raise OperationError(f"input 'time_limit_s' must be a number of seconds, more than 0 and at most {MAX_LIMIT_S:g}")
-    deterministic = inputs.get("deterministic", False)
-    if not isinstance(deterministic, bool):
-        raise OperationError("input 'deterministic' must be true or false")
-    return float(limit), deterministic
-
-
 def build(inputs: Dict[str, Any]) -> Dict[str, Any]:
     started = time.monotonic()
     p = parse(inputs)
@@ -297,6 +285,7 @@ def build(inputs: Dict[str, Any]) -> Dict[str, Any]:
                                + "; ".join(v["words"] for v in report["violations"][:3]))
         out = {"status": "optimal" if status == cp_model.OPTIMAL else "feasible",
                "schedule": schedule_rows(p, assign), "rules_met": report["rules_met"],
+               **({"ics": calendar.ics(p, assign)} if inputs.get("ics") else {}),
                "soft_score": report["soft_score"],
                "unstaffed": [s.id for s in p.slots if not s.required and not assign.get(s.id)]}
     else:

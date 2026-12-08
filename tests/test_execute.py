@@ -74,8 +74,8 @@ PUBLIC_NAMES = {"text.similarity", "vectors.nearest_neighbors", "tabular.train_a
                 "optimization.solve_convex", "causal.estimate_effect", "image.detect_edges",
                 "image.extract_text", "math.discover_equation", "scheduling.school_timetable",
                 "physics.simulate_rigid_bodies", "text.rank_matches", "scheduling.build",
-                "scheduling.repair"}
-NEW_NAMES = {"text.rank_matches", "scheduling.build", "scheduling.repair"}   # added under their public names: no old name
+                "scheduling.repair", "scheduling.free_slots"}
+NEW_NAMES = {"text.rank_matches", "scheduling.build", "scheduling.repair", "scheduling.free_slots"}   # added under their public names: no old name
 OLD_NAMES = {"rapidfuzz.compare", "hnswlib.knn_query", "xgboost.train_predict", "scs.solve",
              "dowhy.estimate_effect", "kornia.canny", "paddleocr.ocr", "pysr.symbolic_regression",
              "timefold.school_timetabling", "rapier.simulate"}
@@ -130,7 +130,8 @@ def test_public_catalog_lists_only_cognex_names_with_cost_and_license():
                           "purpose", "when_to_use", "required_inputs", "optional_settings", "request_example",
                           "response_example", "plain_english_example"}  # original fields kept, discovery added
     projects = ["rapidfuzz", "hnswlib", "xgboost", "dowhy", "kornia", "paddle", "pysr", "timefold",
-                "rapier", "github", "scs", "ortools", "or-tools", "cp-sat"]
+                "rapier", "github", "scs", "ortools", "or-tools", "cp-sat", "dateutil", "icalendar",
+                "python-holidays"]
     assert not [p for p in projects if p in text.lower()]  # no library names in the catalog
     assert body["open_source_acknowledgements"] == "/v1/open-source"
 
@@ -140,8 +141,10 @@ def test_open_source_page_lists_every_project_and_license():
     assert r.status_code == 200
     projects = r.json()["projects"]
     assert {p["operation"] for p in projects} == PUBLIC_NAMES
-    assert all(p["license"] in {"MIT", "Apache-2.0"} and p["copyright"] and p["source"].startswith("https://")
-               for p in projects)
+    assert all(p["license"] in {"MIT", "Apache-2.0", "BSD-2-Clause", "Apache-2.0 AND BSD-3-Clause"} and p["copyright"]
+               and p["source"].startswith("https://") for p in projects)
+    used = {p["project"] for p in projects if p["operation"] == "scheduling.build"}
+    assert used == {"OR-Tools (CP-SAT)", "dateutil", "python-holidays", "icalendar"}   # also_built_on is credited too
 
 
 def test_engine_fields_are_dropped_for_public_names_only(monkeypatch):

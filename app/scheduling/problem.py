@@ -15,6 +15,7 @@ from app.errors import OperationError
 from app.scheduling import rules as R
 
 MAX_PEOPLE, MAX_SLOTS, MAX_RULES, MAX_PAIRS = 300, 5000, 300, 500_000
+DEFAULT_LIMIT_S, MAX_LIMIT_S = 10.0, 60.0
 VALIDATORS = {name: Draft202012Validator(schema) for name, schema in {**R.SCHEMAS, **R.INTERNAL}.items()}
 
 
@@ -207,6 +208,36 @@ def precheck(inputs: Dict[str, Any]) -> None:
     """The manifest precheck: the whole request is checked in the API process before any credit is taken
     (raises OperationError with the reason)."""
     parse(inputs)
+    options(inputs)
+
+
+def options(inputs: Dict[str, Any]) -> Tuple[float, bool]:
+    """time_limit_s (default 10, at most 60) and deterministic (one search thread)."""
+    limit = inputs.get("time_limit_s", DEFAULT_LIMIT_S)
+    if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not 0 < limit <= MAX_LIMIT_S:
+        raise OperationError(f"input 'time_limit_s' must be a number of seconds, more than 0 and at most {MAX_LIMIT_S:g}")
+    deterministic = inputs.get("deterministic", False)
+    if not isinstance(deterministic, bool):
+        raise OperationError("input 'deterministic' must be true or false")
+    if not isinstance(inputs.get("ics", False), bool):
+        raise OperationError("input 'ics' must be true or false")
+    return float(limit), deterministic
+
+
+
+def with_templates(inputs: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The listed slots plus those the slot templates make (closed days left out)."""
+    from app.scheduling import calendar
+    listed = _list(inputs, "slots", MAX_SLOTS, required=not inputs.get("slot_templates"))
+    if not inputs.get("slot_templates"):
+        return listed
+    made = calendar.expand(inputs["slot_templates"], calendar.closed_days(inputs, calendar.template_years(inputs)))
+    out = listed + made
+    if not out:
+        raise OperationError("the slot templates make no slots (every occurrence is on a closed day?)")
+    if len(out) > MAX_SLOTS:
+        raise OperationError(f"{len(out)} slots (with the templates); the limit is {MAX_SLOTS}")
+    return out
 
 
 def parse(inputs: Dict[str, Any], internal: bool = False) -> Problem:
@@ -229,7 +260,7 @@ def parse(inputs: Dict[str, Any], internal: bool = False) -> Problem:
             raise OperationError(f"resources: two resources have the id '{rid}'")
         resources[rid] = Resource(rid, _opt_str(item, "type", f"resources[{i}]"),
                                   _opt_str(item, "location", f"resources[{i}]"))
-    raw_slots = _list(inputs, "slots", MAX_SLOTS)
+    raw_slots = with_templates(inputs)
     starts = [_when(item.get("start"), f"slots[{i}].start") for i, item in enumerate(raw_slots)]
     origin = min(starts)
     origin = datetime(origin.year, origin.month, origin.day)

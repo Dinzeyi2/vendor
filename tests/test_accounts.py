@@ -159,7 +159,7 @@ def test_operator_key_still_works_and_is_not_customer_usage():
 def test_customers_do_not_see_worker_internals():
     k = create(new_customer())["secret"]
     ops = client.get("/v1/operations", headers={"X-API-Key": k}).json()["operations"]
-    assert len(ops) == 13 and "worker_notes" not in ops[0] and "runs_in" not in ops[0]
+    assert len(ops) == 14 and "worker_notes" not in ops[0] and "runs_in" not in ops[0]
 
 
 def test_storage_holds_no_secrets_or_task_data(database_url):
