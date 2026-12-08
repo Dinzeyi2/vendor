@@ -1,0 +1,243 @@
+"""Cognex Scheduling (app/scheduling): each rule block binds and can be the reason for a conflict; the
+independent checker catches what the model must never return; the dental group builds."""
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta
+
+import pytest
+
+from app.errors import OperationError
+from app.scheduling import check as checker
+from app.scheduling import rules as R
+from app.scheduling import samples
+from app.scheduling.problem import parse
+from app.scheduling.solve import build
+
+MON = date(2026, 3, 2)   # a Monday
+
+
+def at(day: int, hhmm: str) -> str:
+    h, m = hhmm.split(":")
+    return datetime(MON.year, MON.month, MON.day, int(h), int(m)).__add__(timedelta(days=day)).isoformat(timespec="minutes")
+
+
+def slot(sid, day, start, end, **kw):
+    return {"id": sid, "start": at(day, start), "end": at(day, end), **kw}
+
+
+def person(pid, *skills, name=None):
+    return {"id": pid, "skills": list(skills), **({"name": name} if name else {})}
+
+
+def run(people, slots, rules, resources=None, **kw):
+    out = build({"people": people, "slots": slots, "rules": rules, "resources": resources or [],
+                 "deterministic": True, "time_limit_s": 10, **kw})
+    return out
+
+
+def who(out, sid):
+    return sorted(r["person"] for r in out["schedule"] if r["slot"] == sid)
+
+
+def conflict_ids(out):
+    assert out["status"] == "conflict", out
+    return set(out["conflicts"]["rules"])
+
+
+# -- each rule binds, and can be the reason a schedule is impossible ---------------------------------------
+def test_available():
+    people = [person("a"), person("b")]
+    fri = [slot("fri", 4, "09:00", "10:00")]
+    rules = [{"rule": "available", "person": "a", "days": ["MO", "TU", "WE", "TH"]},
+             {"rule": "prefer", "person": "a", "slots": ["fri"], "weight": 50}]
+    assert who(run(people, fri, rules), "fri") == ["b"]                 # a wants it, but not on a Friday
+    assert who(run(people, fri, rules[1:]), "fri") == ["a"]             # without the rule a gets it
+    assert conflict_ids(run([person("a")], fri, rules[:1])) == {"r1"}
+    hours = [{"rule": "available", "person": "a", "from": "08:00", "to": "09:30"}]   # 09:00-10:00 ends too late
+    assert conflict_ids(run([person("a")], fri, hours)) == {"r1"}
+
+
+def test_requires():
+    people = [person("n1", "nurse"), person("n2", "nurse"), person("d", "doctor")]
+    s = [slot("s", 0, "09:00", "10:00")]
+    out = run(people, s, [{"rule": "requires", "slot": "s", "count": 2, "skill": "nurse"}])
+    assert who(out, "s") == ["n1", "n2"]
+    out = run(people, s, [{"rule": "requires", "slot": "s", "count": 1, "skill": "nurse"},
+                          {"rule": "requires", "slot": "s", "count": 1, "skill": "doctor"}])
+    assert "d" in who(out, "s") and len(who(out, "s")) == 2
+    assert conflict_ids(run(people, s, [{"rule": "requires", "slot": "s", "count": 3, "skill": "nurse"}])) == {"r1"}
+
+
+def test_max_per_period_counts_days():
+    sats = [slot(f"sat{w}", 5 + 7 * w, "09:00", "12:00") for w in range(3)]   # 3 Saturdays in March
+    cap = {"rule": "max_per_period", "count": 2, "period": "month", "unit": "days", "days": ["SA"]}
+    rules = [cap, {"rule": "prefer", "person": "a", "slot_type": None, "days": ["SA"], "weight": 10}]
+    rules[1].pop("slot_type")
+    out = run([person("a"), person("b")], sats, rules)
+    assert sum(r["person"] == "a" for r in out["schedule"]) == 2           # a would take all 3
+    assert conflict_ids(run([person("a")], sats, [cap])) == {"r1"}
+    per_week = [slot(f"d{d}", d, "09:00", "10:00") for d in range(5)]
+    out = run([person("a"), person("b")], per_week,
+              [{"rule": "max_per_period", "person": "a", "count": 1, "period": "week"},
+               {"rule": "prefer", "person": "a", "days": ["MO", "TU", "WE", "TH", "FR"], "weight": 10}])
+    assert sum(r["person"] == "a" for r in out["schedule"]) == 1
+
+
+def test_buffer_after():
+    res = [{"id": "chair", "type": "chair", "location": "x"}]
+    s = [slot("first", 0, "09:00", "09:30", resource="chair"),
+         slot("soon", 0, "09:40", "10:00", resource="chair", required=False)]
+    rules = [{"rule": "buffer_after", "minutes": 15, "resource_type": "chair"},
+             {"rule": "prefer", "person": "a", "slots": ["soon"], "weight": 10}]
+    out = run([person("a"), person("b")], s, rules, res)
+    assert out["unstaffed"] == ["soon"]                                    # 09:40 is within 15 min of 09:30
+    assert run([person("a"), person("b")], s, rules[1:], res)["unstaffed"] == []
+    both = [slot("first", 0, "09:00", "09:30", resource="chair"), slot("next", 0, "09:30", "10:00", resource="chair")]
+    assert conflict_ids(run([person("a"), person("b")], both, rules[:1], res)) == {"r1"}
+
+
+def test_always_with_same_location_and_time():
+    s = [slot("s1", 0, "09:00", "10:00", location="clinic"), slot("s2", 0, "09:00", "10:00", location="clinic")]
+    people = [person("t"), person("p"), person("x")]
+    rules = [{"rule": "always_with", "person": "t", "with": ["p"]},
+             {"rule": "prefer", "person": "t", "slots": ["s1"], "weight": 10},
+             {"rule": "prefer", "person": "x", "slots": ["s2"], "weight": 5}]
+    out = run(people, s, rules)
+    assert who(out, "s1") == ["t"] and who(out, "s2") == ["p"]           # x would be on s2 without the rule
+    assert who(run(people, s, rules[1:]), "s2") == ["x"]
+    one = [slot("s1", 1, "09:00", "10:00")]
+    impossible = [{"rule": "always_with", "person": "t", "with": ["p"]},
+                  {"rule": "available", "person": "p", "days": ["MO"]}]
+    assert conflict_ids(run([person("t"), person("p")], one, impossible)) == {"r1", "r2"}
+
+
+def test_always_with_same_slot():
+    s = [slot("s1", 0, "09:00", "10:00", location="clinic"), slot("s2", 0, "09:00", "10:00", location="clinic")]
+    rules = [{"rule": "requires", "slot": "s1", "count": 2}, {"rule": "requires", "slot": "s2", "count": 1},
+             {"rule": "always_with", "person": "t", "with": ["p"], "scope": "slot"},
+             {"rule": "prefer", "person": "t", "slots": ["s1"], "weight": 10}]
+    out = run([person("t"), person("p"), person("x")], s, rules)
+    assert who(out, "s1") == ["p", "t"]
+
+
+def test_never_together():
+    s = [slot("s1", 0, "09:00", "10:00", location="clinic"), slot("s2", 0, "09:30", "10:30", location="clinic")]
+    rules = [{"rule": "never_together", "people": ["a", "b"]},
+             {"rule": "prefer", "person": "a", "slots": ["s1"], "weight": 10},
+             {"rule": "prefer", "person": "b", "slots": ["s2"], "weight": 10}]
+    out = run([person("a"), person("b"), person("c")], s, rules)
+    assert "c" in who(out, "s1") + who(out, "s2")
+    assert conflict_ids(run([person("a"), person("b")], s, rules[:1])) == {"r1"}
+    elsewhere = [slot("s1", 0, "09:00", "10:00", location="north"), slot("s2", 0, "09:00", "10:00", location="south")]
+    out = run([person("a"), person("b")], elsewhere, rules[:1])          # other location: allowed by default
+    assert out["status"] in ("optimal", "feasible")
+    assert conflict_ids(run([person("a"), person("b")], elsewhere,
+                            [{"rule": "never_together", "people": ["a", "b"], "scope": "time"}])) == {"r1"}
+
+
+def test_min_rest():
+    s = [slot("late", 0, "14:00", "22:00"), slot("early", 1, "06:00", "14:00")]
+    rules = [{"rule": "min_rest", "hours": 11}, {"rule": "prefer", "person": "a", "days": ["MO", "TU"], "weight": 10}]
+    out = run([person("a"), person("b")], s, rules)
+    assert who(out, "late") != who(out, "early")
+    assert who(run([person("a"), person("b")], s, rules[1:]), "early") == ["a"]
+    assert conflict_ids(run([person("a")], s, rules[:1])) == {"r1"}
+    same_day = [slot("m", 0, "09:00", "10:00"), slot("n", 0, "10:30", "11:00")]   # "days": same day is fine
+    out = run([person("a")], same_day, [{"rule": "min_rest", "hours": 11, "between": "days"}])
+    assert out["status"] in ("optimal", "feasible")
+
+
+def test_prefer_same_person_per_group_and_avoid():
+    people = [person("h1", "hygienist"), person("h2", "hygienist")]
+    s = [slot("v1", 0, "09:00", "10:00", group="pat-1"), slot("v2", 7, "09:00", "10:00", group="pat-1"),
+         slot("w1", 0, "09:00", "10:00", group="pat-2"), slot("w2", 7, "09:00", "10:00", group="pat-2")]
+    rules = [{"rule": "prefer", "all_groups": True, "same_person": True, "skill": "hygienist", "weight": 10}]
+    out = run(people, s, rules)
+    assert who(out, "v1") == who(out, "v2") and who(out, "w1") == who(out, "w2")
+    assert out["soft_score"] == {"score": 20, "max": 20, "percent": 100.0}
+    out = run(people, s, [{"rule": "prefer", "person": "h1", "days": ["MO"], "mode": "avoid", "weight": 5}])
+    # each Monday (days 0 and 7) has two slots at once and two people: h1 takes one per Monday, 2 of 4 kept
+    assert sum(r["person"] == "h1" and r["start"].startswith("2026-03-02") for r in out["schedule"]) == 1
+    soft = [r for r in out["rules_met"] if r.get("soft")][0]
+    assert (soft["kept"], soft["of"]) == (2, 4) and out["soft_score"] == {"score": 10, "max": 20, "percent": 50.0}
+
+
+# -- structure, validation, words ---------------------------------------------------------------------------
+def test_nobody_is_in_two_places_and_a_resource_holds_one_slot():
+    res = [{"id": "room", "location": "x"}]
+    s = [slot("a", 0, "09:00", "10:00", resource="room"), slot("b", 0, "09:30", "10:30", resource="room")]
+    out = run([person("p"), person("q")], s, [], res)
+    assert out["status"] == "conflict" and out["conflicts"]["rules"] == []
+    s = [slot("a", 0, "09:00", "10:00"), slot("b", 0, "09:30", "10:30")]
+    assert conflict_ids(run([person("p")], s, [])) == set()
+
+
+def test_invalid_requests_say_what_to_fix():
+    base = {"people": [person("a", "nurse")], "slots": [slot("s", 0, "09:00", "10:00")]}
+    cases = [
+        ({"rules": [{"rule": "available", "person": "zed"}]}, "unknown person 'zed'; persons are: a"),
+        ({"rules": [{"rule": "requires", "count": 1, "skill": "nurs"}]}, "unknown skill 'nurs'; skills are: nurse"),
+        ({"rules": [{"rule": "teleport"}]}, "rule must be one of: available, requires"),
+        ({"rules": [{"rule": "buffer_after", "minutes": "15"}]}, "minutes: '15' is not of type 'integer'"),
+        ({"rules": [{"rule": "prefer", "weight": 3}]}, "give either person"),
+        ({"slots": [slot("s", 0, "10:00", "09:00")]}, "ends before it starts"),
+        ({"slots": [{"id": "s", "start": "monday 9am", "end": "x"}]}, "isn't an ISO date-time"),
+    ]
+    for extra, msg in cases:
+        with pytest.raises(OperationError, match=msg.replace("(", r"\(").replace(")", r"\)").replace("'", "'")):
+            parse({**base, **extra})
+
+
+def test_every_rule_schema_is_valid_and_its_example_parses():
+    from jsonschema import Draft202012Validator
+    cat = R.catalog()
+    assert [r["rule"] for r in cat["rules"]] == ["available", "requires", "max_per_period", "buffer_after",
+                                                  "always_with", "never_together", "min_rest", "prefer"]
+    for r in cat["rules"]:
+        Draft202012Validator.check_schema(r["schema"])
+        assert not list(Draft202012Validator(r["schema"]).iter_errors(r["example"])), r["rule"]
+    people = [person(x, "dentist", "hygienist") for x in ("lee", "trainee", "patel", "kim", "ann", "bob")]
+    s = [slot("s", 5, "09:00", "10:00", type="appointment", resource="c", group="g")]
+    parse({"people": people, "slots": s, "resources": [{"id": "c", "type": "chair"}],
+           "rules": [r["example"] for r in cat["rules"]]})
+
+
+def test_rules_in_plain_words():
+    p = parse({"people": [person("lee", name="Dr. Lee"), person("t", name="Trainee"), person("patel", name="Dr. Patel"),
+                          person("kim", name="Dr. Kim")], "slots": [slot("s", 0, "09:00", "10:00", type="appointment")]})
+    say = lambda r: R.words(r, p.name)  # noqa: E731
+    assert say({"rule": "available", "person": "lee", "days": ["MO", "TU", "WE", "TH"]}) == "Dr. Lee works only Mon-Thu"
+    assert say({"rule": "always_with", "person": "t", "with": ["patel", "kim"]}) == \
+        "Trainee always works with Dr. Patel or Dr. Kim (at the same location and time)"
+    assert say({"rule": "max_per_period", "count": 2, "period": "month", "unit": "days", "days": ["SA"]}) == \
+        "At most 2 Sats per month for each person"
+    assert say({"rule": "buffer_after", "minutes": 15, "slot_type": "appointment"}) == \
+        "15 minutes free after every booking every appointment"
+
+
+# -- the checker is independent: it catches what the model must never return ------------------------------
+def test_the_checker_finds_violations():
+    p = parse({"people": [person("a"), person("b"), person("t")],
+               "resources": [{"id": "c", "type": "chair", "location": "x"}],
+               "slots": [slot("s1", 4, "09:00", "09:30", resource="c"), slot("s2", 4, "09:35", "10:00", resource="c")],
+               "rules": [{"rule": "available", "person": "a", "days": ["MO"]},
+                         {"rule": "buffer_after", "minutes": 15, "resource": "c"},
+                         {"rule": "always_with", "person": "t", "with": ["b"]}]})
+    report = checker.check(p, {"s1": ["a"], "s2": ["t"]})
+    broken = {v["rule"] for v in report["violations"]}
+    assert broken == {"r1", "r2", "r3"}, report["violations"]
+    assert [r["met"] for r in report["rules_met"]] == [False, False, False]
+
+
+# -- the acceptance case, one week (the full month runs on staging: scripts/schedule_acceptance.py) ----------
+def test_the_dental_group_week_builds_and_keeps_every_rule():
+    req = samples.dental_group(days=6)
+    out = build({**req, "time_limit_s": 20})
+    assert out["status"] in ("optimal", "feasible"), out
+    assert all(r["met"] for r in out["rules_met"] if not r.get("soft")), out["rules_met"]
+    rows = out["schedule"]
+    assert not [r for r in rows if r["person"] == "lee" and r["start"].startswith(at(4, "00:00")[:10])]   # no Friday
+    assert out["soft_score"]["percent"] > 0
+    for d in range(5):   # Tia's training mornings: Dr. Patel or Dr. Kim is downtown at the same time
+        assert any(r["person"] in ("patel", "kim") and r.get("location") == "downtown" and r["start"][:10] == at(d, "09:00")[:10]
+                   and r["start"][11:] < "12:00" for r in rows), d

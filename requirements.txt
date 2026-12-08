@@ -29,4 +29,5 @@ paddlepaddle==3.3.1
 paddleocr==3.7.0
 pysr==2.7.2            # needs Julia; juliacall downloads it on first import
 timefold==1.24.0b0     # needs JDK 17+ (JAVA_HOME)
+ortools==9.15.6755     # scheduling module: CP-SAT (app/scheduling/); needs protobuf 6.33.x (paddle accepts it)
 # Rapier runs in Node.js: see workers/rapier/package.json

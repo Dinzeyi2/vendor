@@ -1,0 +1,157 @@
+"""The scheduling acceptance test against a Cognex server (default: STAGING_BASE from .env).
+
+    python scripts/schedule_acceptance.py [BASE] [--report FILE]
+
+As the customer SCHEDULE_CUSTOMER (default "schedule-acceptance"; its key is kept in .staging-runs/, never
+printed), with credits:
+  1. GET /v1/schedule/rules: the 8 rule blocks
+  2. POST /v1/schedule/build: the dental group for a whole month (app/scheduling/samples.py). The response
+     must be a schedule, and this script re-checks it locally against every hard rule (app/scheduling/check.py)
+     plus the acceptance points one by one; it costs 2 credits
+  3. a request with an unknown person: 400 with the reason, and free
+Prints PASS/FAIL per check; exit code 1 on any FAIL.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+from collections import defaultdict
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from app.scheduling import check as checker  # noqa: E402
+from app.scheduling import samples  # noqa: E402
+from app.scheduling.problem import parse  # noqa: E402
+
+
+def env() -> dict:
+    out = {}
+    p = ROOT / ".env"
+    if p.is_file():
+        for line in p.read_text(encoding="utf-8").splitlines():
+            if "=" in line and not line.lstrip().startswith("#"):
+                k, v = line.split("=", 1)
+                out[k.strip()] = v.strip()
+    return {**out, **{k: v for k, v in os.environ.items() if k.startswith(("STAGING_", "COGNEX_", "SCHEDULE_"))}}
+
+
+def http(method, url, headers=None, body=None, timeout=180):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method,
+                                 headers={"Content-Type": "application/json", **(headers or {})})
+    t0 = time.monotonic()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310
+            return r.status, json.loads(r.read() or b"null"), time.monotonic() - t0
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read() or b"null"), time.monotonic() - t0
+        except ValueError:
+            return e.code, None, time.monotonic() - t0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("base", nargs="?")
+    ap.add_argument("--report", default=str(ROOT / ".staging-runs" / "schedule-acceptance.json"))
+    a = ap.parse_args()
+    e = env()
+    base = (a.base or e.get("COGNEX_BASE") or e.get("STAGING_BASE") or "").rstrip("/")
+    customer = e.get("SCHEDULE_CUSTOMER", "schedule-acceptance")
+    site = {"Authorization": f"Bearer {e['WEBSITE_BACKEND_SECRET']}", "X-Customer-Id": customer}
+    results, report = [], {"base": base}
+
+    def ok(name, cond, detail=""):
+        results.append((name, bool(cond)))
+        print(f"[{'PASS' if cond else 'FAIL'}] {name}" + (f": {detail}" if detail else ""))
+
+    st, health, _ = http("GET", f"{base}/health")
+    print(f"{base}  commit {health.get('commit') if isinstance(health, dict) else health}")
+    key_file = ROOT / ".staging-runs" / f"{customer}.key"
+    key = key_file.read_text().strip() if key_file.is_file() else None
+    if key is None:
+        st, body, _ = http("POST", f"{base}/v1/account/keys", site, {"name": "schedule acceptance"})
+        if st not in (200, 201):
+            print(f"creating the key failed: HTTP {st} {body}")
+            return 1
+        key = body["secret"]
+        key_file.parent.mkdir(parents=True, exist_ok=True)
+        key_file.write_text(key)
+    st, bal, _ = http("GET", f"{base}/v1/account/credits", site)
+    if st == 200 and bal["balance"] < 10:
+        http("POST", f"{base}/v1/credits/grant", {"Authorization": f"Bearer {e['CREDITS_GRANT_SECRET']}"},
+             {"customer_id": customer, "credits": 100, "payment_id": "staging-" + uuid.uuid4().hex,
+              "purchased_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+    pk = {"X-API-Key": key}
+    before = http("GET", f"{base}/v1/account/credits", site)[1]["balance"]
+
+    st, rules, _ = http("GET", f"{base}/v1/schedule/rules")
+    ok("GET /v1/schedule/rules lists the 8 rule blocks", st == 200 and len(rules.get("rules", [])) == 8, f"HTTP {st}")
+
+    req = samples.month(2026, 3)
+    st, out, secs = http("POST", f"{base}/v1/schedule/build", pk, req)
+    report["build"] = out
+    ok("the dental month builds", st == 200 and out.get("status") in ("optimal", "feasible"),
+       f"HTTP {st}, status {out.get('status') if isinstance(out, dict) else out}, {secs:.1f} s, "
+       f"{len(req['slots'])} slots")
+    if st == 200 and out.get("schedule"):
+        p = parse(req)
+        assign = defaultdict(list)
+        for row in out["schedule"]:
+            assign[row["slot"]].append(row["person"])
+        local = checker.check(p, assign)
+        ok("independent re-check: no hard rule broken", not local["violations"],
+           "; ".join(v["words"] for v in local["violations"][:3]))
+        rows = out["schedule"]
+        from datetime import datetime
+        wd = lambda r: datetime.fromisoformat(r["start"]).weekday()  # noqa: E731
+        ok("Dr. Lee works Mon-Thu only", all(wd(r) < 4 for r in rows if r["person"] == "lee"))
+        tia = [r for r in rows if r["person"] == "tia"]
+        with_ok = all(any(o["person"] in ("patel", "kim") and o.get("location") == r.get("location")
+                          and o["start"] < r["end"] and r["start"] < o["end"] for o in rows) for r in tia)
+        ok("the trainee is always with Dr. Patel or Dr. Kim", tia and with_ok, f"{len(tia)} training slots")
+        sats = defaultdict(set)
+        for r in rows:
+            if wd(r) == 5:
+                sats[r["person"]].add(r["start"][:10])
+        ok("at most 2 Saturdays per person in the month", all(len(v) <= 2 for v in sats.values()),
+           ", ".join(f"{k} {len(v)}" for k, v in sorted(sats.items())))
+        chairs = defaultdict(list)
+        for r in rows:
+            if r.get("resource"):
+                chairs[r["resource"]].append((r["start"], r["end"]))
+        gaps = [(datetime.fromisoformat(b[0]) - datetime.fromisoformat(a[1])).total_seconds() / 60
+                for v in chairs.values() for a, b in zip(sorted(set(v)), sorted(set(v))[1:])
+                if a[0][:10] == b[0][:10]]
+        ok("15-minute buffer after each appointment", gaps and min(gaps) >= 15, f"smallest gap {min(gaps):g} min")
+        soft = [r for r in out["rules_met"] if r.get("soft")]
+        ok("patients keep the same hygienist (soft, reported)", soft and soft[0]["of"] > 0,
+           f"{soft[0]['kept']} of {soft[0]['of']} patients; soft score {out['soft_score']['percent']}%")
+        ok("every hard rule is reported met", all(r["met"] for r in out["rules_met"] if not r.get("soft")))
+    after = http("GET", f"{base}/v1/account/credits", site)[1]["balance"]
+    ok("a build costs 2 credits", before - after == 2, f"{before} -> {after}")
+
+    bad = {**samples.dental_group(days=1), "rules": [{"rule": "available", "person": "dr-who"}]}
+    st, body, _ = http("POST", f"{base}/v1/schedule/build", pk, bad)
+    ok("an unknown person: 400 with the reason", st == 400 and "unknown person 'dr-who'" in (body or {}).get("message", ""),
+       f"HTTP {st} {(body or {}).get('message', '')[:120]}")
+    ok("... and it is free", http("GET", f"{base}/v1/account/credits", site)[1]["balance"] == after)
+
+    report["results"] = [{"check": n, "pass": p} for n, p in results]
+    Path(a.report).parent.mkdir(parents=True, exist_ok=True)
+    Path(a.report).write_text(json.dumps(report, indent=1, default=str), encoding="utf-8")
+    failed = [n for n, p in results if not p]
+    print(f"\n{len(results) - len(failed)}/{len(results)} passed" + (f"; FAILED: {failed}" if failed else ""))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

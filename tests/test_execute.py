@@ -73,7 +73,8 @@ from app.registry import OPERATIONS, WORKERS  # noqa: E402
 PUBLIC_NAMES = {"text.similarity", "vectors.nearest_neighbors", "tabular.train_and_predict",
                 "optimization.solve_convex", "causal.estimate_effect", "image.detect_edges",
                 "image.extract_text", "math.discover_equation", "scheduling.school_timetable",
-                "physics.simulate_rigid_bodies", "text.rank_matches"}
+                "physics.simulate_rigid_bodies", "text.rank_matches", "scheduling.build"}
+NEW_NAMES = {"text.rank_matches", "scheduling.build"}   # added under their public names: no old name
 OLD_NAMES = {"rapidfuzz.compare", "hnswlib.knn_query", "xgboost.train_predict", "scs.solve",
              "dowhy.estimate_effect", "kornia.canny", "paddleocr.ocr", "pysr.symbolic_regression",
              "timefold.school_timetabling", "rapier.simulate"}
@@ -82,7 +83,7 @@ OLD_NAMES = {"rapidfuzz.compare", "hnswlib.knn_query", "xgboost.train_predict", 
 def test_every_operation_has_a_public_name_and_an_alias():
     assert set(OPERATIONS) == PUBLIC_NAMES == set(catalog.BY_NAME)
     assert set(catalog.ALIASES) == OLD_NAMES
-    assert set(catalog.ALIASES.values()) == PUBLIC_NAMES - {"text.rank_matches"}  # new: no old name
+    assert set(catalog.ALIASES.values()) == PUBLIC_NAMES - NEW_NAMES
     assert all(OPERATIONS[catalog.ALIASES[old]].internal == old for old in OLD_NAMES)
 
 
@@ -123,12 +124,12 @@ def test_public_catalog_lists_only_cognex_names_with_cost_and_license():
     text = r.text
     assert not any(old in text for old in OLD_NAMES)      # aliases are never advertised publicly
     for o in ops:
-        assert o["credits"] == 1 and o["summary"]
-        assert set(o) == {"operation", "summary", "credits", "default_timeout_s", "max_timeout_s", "input_schema", "example",
+        assert o["credits"] == (2 if o["operation"] == "scheduling.build" else 1) and o["summary"]
+        assert set(o) - {"output_schema"} == {"operation", "summary", "credits", "default_timeout_s", "max_timeout_s", "input_schema", "example",
                           "purpose", "when_to_use", "required_inputs", "optional_settings", "request_example",
                           "response_example", "plain_english_example"}  # original fields kept, discovery added
     projects = ["rapidfuzz", "hnswlib", "xgboost", "dowhy", "kornia", "paddle", "pysr", "timefold",
-                "rapier", "github", "scs"]
+                "rapier", "github", "scs", "ortools", "or-tools", "cp-sat"]
     assert not [p for p in projects if p in text.lower()]  # no library names in the catalog
     assert body["open_source_acknowledgements"] == "/v1/open-source"
 

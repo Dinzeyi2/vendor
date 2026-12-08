@@ -258,15 +258,17 @@ class Reservation:
         self.started = 0
         self._lock = threading.Lock()
 
-    def mark_started(self) -> None:
+    def mark_started(self, credits: int = 1) -> None:
+        """An operation that costs `credits` started (its credits are charged at settle)."""
         with self._lock:
-            if self.started >= self.amount:
+            n = min(max(int(credits), 0), self.amount - self.started)
+            if n <= 0:
                 return
-            self.started += 1
+            self.started += n
         try:  # persisted so a crash recovery charges started work; in-memory count stays authoritative
             with db.pool().connection() as conn:
-                conn.execute("UPDATE credit_reservations SET started = LEAST(started + 1, amount) "
-                             "WHERE id = %s AND status = 'held'", (self.id,))
+                conn.execute("UPDATE credit_reservations SET started = LEAST(started + %s, amount) "
+                             "WHERE id = %s AND status = 'held'", (n, self.id))
         except Exception as exc:
             log.warning("could not persist start for reservation %s: %s", self.id, type(exc).__name__)
 

@@ -1,0 +1,548 @@
+{
+  "name": "scheduling.build",
+  "summary": "Build a schedule of people on time slots that keeps every hard rule block (availability, skills, limits, buffers, pairings, rest) and scores the preferences.",
+  "when_to_use": "Use when you need to put people (staff, dentists, tutors, crews) on given time slots or appointments under business rules written as rule blocks, and need every hard rule guaranteed. When the rules can't all hold, it names the clashing rules. GET /v1/schedule/rules lists the rule blocks.",
+  "intents": [
+    "build a staff schedule from these rules",
+    "schedule these people on these slots",
+    "make a shift roster that follows our rules",
+    "assign dentists and hygienists to appointments",
+    "create a work schedule with availability and limits",
+    "plan who works which shift",
+    "roster staff with constraints"
+  ],
+  "clarify": "Who are the people, which slots need staffing, and what are the rules? Send {\"people\": [...], \"slots\": [...], \"rules\": [...]}; GET /v1/schedule/rules lists the rule blocks.",
+  "credits": 2,
+  "precheck": "app.scheduling.problem:precheck",
+  "runtime": {
+    "kind": "python",
+    "worker": "scheduling",
+    "module": "app.ops.scheduling_ops",
+    "internal": "cognex_scheduling.build"
+  },
+  "timeouts": {
+    "default": 30,
+    "max": 90
+  },
+  "input_schema": {
+    "type": "object",
+    "required": [
+      "people",
+      "slots"
+    ],
+    "properties": {
+      "people": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "skills": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "minItems": 1,
+        "maxItems": 300,
+        "description": "who can be scheduled: id, name, skills",
+        "x-aliases": [
+          "staff",
+          "employees",
+          "workers"
+        ]
+      },
+      "resources": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string"
+            },
+            "location": {
+              "type": "string"
+            }
+          }
+        },
+        "maxItems": 1000,
+        "description": "chairs, rooms...: id, type, location"
+      },
+      "slots": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "id",
+            "start",
+            "end"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "start": {
+              "type": "string",
+              "description": "local ISO date-time"
+            },
+            "end": {
+              "type": "string"
+            },
+            "resource": {
+              "type": "string"
+            },
+            "location": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string"
+            },
+            "group": {
+              "type": "string",
+              "description": "slots that belong together (a patient)"
+            },
+            "required": {
+              "type": "boolean",
+              "default": true
+            }
+          }
+        },
+        "minItems": 1,
+        "maxItems": 5000,
+        "description": "the time slots to staff (appointments or shifts)",
+        "x-aliases": [
+          "shifts",
+          "appointments",
+          "timeslots"
+        ]
+      },
+      "rules": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "rule"
+          ],
+          "properties": {
+            "rule": {
+              "enum": [
+                "available",
+                "requires",
+                "max_per_period",
+                "buffer_after",
+                "always_with",
+                "never_together",
+                "min_rest",
+                "prefer"
+              ]
+            }
+          }
+        },
+        "maxItems": 300,
+        "description": "rule blocks; schemas at GET /v1/schedule/rules",
+        "x-aliases": [
+          "constraints"
+        ]
+      },
+      "time_limit_s": {
+        "type": "number",
+        "exclusiveMinimum": 0,
+        "maximum": 60,
+        "default": 10,
+        "description": "solver time limit in seconds"
+      },
+      "deterministic": {
+        "type": "boolean",
+        "default": false,
+        "description": "one search thread: the same answer every time"
+      }
+    }
+  },
+  "output_schema": {
+    "type": "object",
+    "properties": {
+      "status": {
+        "enum": [
+          "optimal",
+          "feasible",
+          "conflict",
+          "timeout"
+        ]
+      },
+      "schedule": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "slot": {
+              "type": "string"
+            },
+            "person": {
+              "type": "string"
+            },
+            "start": {
+              "type": "string"
+            },
+            "end": {
+              "type": "string"
+            },
+            "resource": {
+              "type": "string"
+            },
+            "location": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string"
+            },
+            "group": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "rules_met": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      },
+      "soft_score": {
+        "type": "object"
+      },
+      "unstaffed": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "conflicts": {
+        "type": "object"
+      },
+      "solve_ms": {
+        "type": "integer"
+      },
+      "size": {
+        "type": "object"
+      }
+    }
+  },
+  "example": {
+    "request": "Build a staff schedule from these rules",
+    "data": {
+      "people": [
+        {
+          "id": "lee",
+          "name": "Dr. Lee",
+          "skills": [
+            "dentist"
+          ]
+        },
+        {
+          "id": "kim",
+          "name": "Dr. Kim",
+          "skills": [
+            "dentist"
+          ]
+        },
+        {
+          "id": "ana",
+          "name": "Ana",
+          "skills": [
+            "hygienist"
+          ]
+        }
+      ],
+      "resources": [
+        {
+          "id": "chair-1",
+          "type": "chair",
+          "location": "downtown"
+        }
+      ],
+      "slots": [
+        {
+          "id": "mon-0900",
+          "start": "2026-03-02T09:00",
+          "end": "2026-03-02T09:45",
+          "resource": "chair-1",
+          "type": "appointment"
+        },
+        {
+          "id": "mon-1000",
+          "start": "2026-03-02T10:00",
+          "end": "2026-03-02T10:45",
+          "resource": "chair-1",
+          "type": "appointment"
+        },
+        {
+          "id": "fri-0900",
+          "start": "2026-03-06T09:00",
+          "end": "2026-03-06T09:45",
+          "resource": "chair-1",
+          "type": "appointment"
+        }
+      ],
+      "rules": [
+        {
+          "rule": "requires",
+          "slot_type": "appointment",
+          "count": 1,
+          "skill": "dentist"
+        },
+        {
+          "rule": "requires",
+          "slot_type": "appointment",
+          "count": 1,
+          "skill": "hygienist"
+        },
+        {
+          "rule": "available",
+          "person": "lee",
+          "days": [
+            "MO",
+            "TU",
+            "WE",
+            "TH"
+          ]
+        },
+        {
+          "rule": "buffer_after",
+          "minutes": 15,
+          "resource_type": "chair"
+        },
+        {
+          "rule": "prefer",
+          "person": "lee",
+          "slot_type": "appointment",
+          "weight": 5
+        }
+      ],
+      "deterministic": true
+    },
+    "inputs": {
+      "people": [
+        {
+          "id": "lee",
+          "name": "Dr. Lee",
+          "skills": [
+            "dentist"
+          ]
+        },
+        {
+          "id": "kim",
+          "name": "Dr. Kim",
+          "skills": [
+            "dentist"
+          ]
+        },
+        {
+          "id": "ana",
+          "name": "Ana",
+          "skills": [
+            "hygienist"
+          ]
+        }
+      ],
+      "resources": [
+        {
+          "id": "chair-1",
+          "type": "chair",
+          "location": "downtown"
+        }
+      ],
+      "slots": [
+        {
+          "id": "mon-0900",
+          "start": "2026-03-02T09:00",
+          "end": "2026-03-02T09:45",
+          "resource": "chair-1",
+          "type": "appointment"
+        },
+        {
+          "id": "mon-1000",
+          "start": "2026-03-02T10:00",
+          "end": "2026-03-02T10:45",
+          "resource": "chair-1",
+          "type": "appointment"
+        },
+        {
+          "id": "fri-0900",
+          "start": "2026-03-06T09:00",
+          "end": "2026-03-06T09:45",
+          "resource": "chair-1",
+          "type": "appointment"
+        }
+      ],
+      "rules": [
+        {
+          "rule": "requires",
+          "slot_type": "appointment",
+          "count": 1,
+          "skill": "dentist"
+        },
+        {
+          "rule": "requires",
+          "slot_type": "appointment",
+          "count": 1,
+          "skill": "hygienist"
+        },
+        {
+          "rule": "available",
+          "person": "lee",
+          "days": [
+            "MO",
+            "TU",
+            "WE",
+            "TH"
+          ]
+        },
+        {
+          "rule": "buffer_after",
+          "minutes": 15,
+          "resource_type": "chair"
+        },
+        {
+          "rule": "prefer",
+          "person": "lee",
+          "slot_type": "appointment",
+          "weight": 5
+        }
+      ],
+      "deterministic": true
+    },
+    "output": {
+      "status": "optimal",
+      "schedule": [
+        {
+          "slot": "mon-0900",
+          "person": "ana",
+          "start": "2026-03-02T09:00",
+          "end": "2026-03-02T09:45",
+          "resource": "chair-1",
+          "location": "downtown",
+          "type": "appointment"
+        },
+        {
+          "slot": "mon-0900",
+          "person": "lee",
+          "start": "2026-03-02T09:00",
+          "end": "2026-03-02T09:45",
+          "resource": "chair-1",
+          "location": "downtown",
+          "type": "appointment"
+        },
+        {
+          "slot": "mon-1000",
+          "person": "ana",
+          "start": "2026-03-02T10:00",
+          "end": "2026-03-02T10:45",
+          "resource": "chair-1",
+          "location": "downtown",
+          "type": "appointment"
+        },
+        {
+          "slot": "mon-1000",
+          "person": "lee",
+          "start": "2026-03-02T10:00",
+          "end": "2026-03-02T10:45",
+          "resource": "chair-1",
+          "location": "downtown",
+          "type": "appointment"
+        },
+        {
+          "slot": "fri-0900",
+          "person": "ana",
+          "start": "2026-03-06T09:00",
+          "end": "2026-03-06T09:45",
+          "resource": "chair-1",
+          "location": "downtown",
+          "type": "appointment"
+        },
+        {
+          "slot": "fri-0900",
+          "person": "kim",
+          "start": "2026-03-06T09:00",
+          "end": "2026-03-06T09:45",
+          "resource": "chair-1",
+          "location": "downtown",
+          "type": "appointment"
+        }
+      ],
+      "rules_met": [
+        {
+          "id": "r1",
+          "rule": "requires",
+          "met": true,
+          "words": "Every appointment needs 1 dentist"
+        },
+        {
+          "id": "r2",
+          "rule": "requires",
+          "met": true,
+          "words": "Every appointment needs 1 hygienist"
+        },
+        {
+          "id": "r3",
+          "rule": "available",
+          "met": true,
+          "words": "Dr. Lee works only Mon-Thu"
+        },
+        {
+          "id": "r4",
+          "rule": "buffer_after",
+          "met": true,
+          "words": "15 minutes free after every booking on every chair"
+        },
+        {
+          "id": "r5",
+          "rule": "prefer",
+          "soft": true,
+          "kept": 2,
+          "of": 3,
+          "words": "Prefer that Dr. Lee gets every appointment (weight 5)"
+        }
+      ],
+      "soft_score": {
+        "score": 10,
+        "max": 15,
+        "percent": 66.7
+      },
+      "unstaffed": [],
+      "solve_ms": 15,
+      "size": {
+        "people": 3,
+        "slots": 3,
+        "rules": 5
+      }
+    }
+  },
+  "built_on": {
+    "project": "OR-Tools (CP-SAT)",
+    "license": "Apache-2.0",
+    "copyright": "Copyright Google LLC",
+    "source": "https://github.com/google/or-tools",
+    "license_file": "licenses/OR-Tools-Apache-2.0.txt",
+    "dependency": {
+      "manager": "pip",
+      "name": "ortools",
+      "version": "9.15.6755"
+    }
+  }
+}

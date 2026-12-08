@@ -30,6 +30,7 @@ class OpSpec:
     worker: Optional[str] = None
     internal: Optional[str] = None  # name inside the worker; defaults to the public name
     runner: Optional[Callable] = None  # customer imports: runner(inputs, timeout, on_start) in the sandbox
+    credits: int = 1                   # charged when the task starts (the manifest's `credits`)
 
 
 def _java_env() -> Dict[str, str]:
@@ -54,8 +55,10 @@ def _spec(cap: Capability) -> OpSpec:
     rt = cap.runtime
     if rt["kind"] == "inline":
         fn = importlib.import_module(rt["module"]).OPERATIONS[rt["internal"]]
-        return OpSpec(cap.built_on.project, cap.default_timeout, cap.max_timeout, inline=fn, internal=rt["internal"])
-    return OpSpec(cap.built_on.project, cap.default_timeout, cap.max_timeout, worker=rt["worker"], internal=rt["internal"])
+        return OpSpec(cap.built_on.project, cap.default_timeout, cap.max_timeout, inline=fn, internal=rt["internal"],
+                      credits=cap.credits)
+    return OpSpec(cap.built_on.project, cap.default_timeout, cap.max_timeout, worker=rt["worker"], internal=rt["internal"],
+                  credits=cap.credits)
 
 
 CAPABILITIES: Dict[str, Capability] = {}   # public name -> manifest

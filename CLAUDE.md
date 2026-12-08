@@ -12,6 +12,66 @@ Changes go to a branch, then to the `staging` branch (a Railway environment depl
 a time plus the built-ins against staging and compares them with `tests/baselines/`. Merge into `main`
 only when it says CLEAN; `--save-baseline` then records the run as the new baseline.
 
+## Scheduling product (the current direction)
+
+**Cognex Scheduling:** an API for building the exact scheduler a business needs, the way pages are built in
+Notion. It replaces people acting as "human constraint solvers" in spreadsheets. Calendly-style tools are too
+rigid; enterprise tools cost $50k+. It is sold through the API to builders: Lovable, Replit and Claude users,
+and agencies.
+
+Three layers:
+1. **Rule blocks:** each rule is a small JSON object with blanks (`{"rule": "buffer_after", "resource":
+   "chair", "minutes": 15}`), and each has a JSON schema. A frontend renders it as fill-in-the-blanks, and an
+   LLM can only output valid blocks.
+2. **Solver:** CP-SAT (OR-Tools) takes people, resources, slots and rule blocks and returns a schedule in
+   which every hard rule holds.
+3. **LLM translator (later, once the solver passes):** turns plain English into rule blocks, shown back in
+   plain words to confirm, with a question when something is unclear. It never builds the schedule.
+
+The first 8 rule blocks:
+1. `available`: a person only on given days/hours
+2. `requires`: a slot or resource needs N people with a skill
+3. `max_per_period`: at most N shifts per day/week/month (a person or all)
+4. `buffer_after`: minutes of buffer after every booking of a type on a resource
+5. `always_with`: a person always scheduled with one of a set of people
+6. `never_together`: A and B never in the same slot
+7. `min_rest`: at least H hours between shifts (a person or all)
+8. `prefer` (soft, weighted): a person gets/avoids slots
+
+**The module is native Cognex code, not an imported repo:**
+- `POST /v1/schedule/build {people, resources, slots, rules}` -> `{schedule, rules_met, soft_score}`
+- `POST /v1/schedule/repair {current_schedule, change}` -> the fixed schedule with as few changes as
+  possible, plus the list of changes
+- Conflicts: when the hard rules can't all hold, return the smallest conflicting set of rules in plain
+  words, plus 2-3 suggested changes (CP-SAT assumptions)
+- `POST /v1/schedule/free_slots {bookings, resources, slot_length, window}` -> open slots. It must be fast
+  (live booking) and replaces intervaltree.
+- It uses dateutil rrule (recurring), holidays (closed days) and icalendar (.ics export) inside. CPU only,
+  10 s solve limit by default.
+
+**The `scheduling` collection** holds or-tools, dateutil, holidays, icalendar, dateparser, matching and
+pyworkforce. Dropped: PyVRP (OR-Tools routing replaces it later), intervaltree (free_slots replaces it),
+statsforecast (revisit after launch). Cognex never bends to fit one repo: general fixes only, else drop or
+replace the repo.
+
+**Acceptance test (must pass on staging), the dental group:**
+- 2 clinics: Downtown (3 chairs) and Northside (2)
+- 4 dentists, 3 hygienists, 1 trainee
+- a 15-minute buffer after each appointment
+- Dr. Lee works Mon-Thu only
+- the trainee is always with Dr. Patel or Dr. Kim
+- at most 2 Saturdays per month per person
+- prefer that patients keep the same hygienist
+
+Code: `app/scheduling/` (`rules.py` rule schemas and plain words, `problem.py` request validation (also the
+manifest `precheck`, so a bad request is free), `solve.py` the CP-SAT model, `check.py` the independent
+checker every schedule passes before it is returned, `samples.py` the dental group). Built-in operation
+`scheduling.build` (2 credits, worker `scheduling`) and REST paths `POST /v1/schedule/build`,
+`GET /v1/schedule/rules` (in `app/main.py`, onto the same execute path). `scripts/schedule_acceptance.py
+[BASE]` runs the dental month on staging and re-checks it locally. Manifests may set `credits` (0-10) and a
+`precheck` (`module:function`, run before credits are held).
+The plan and its status are in `PLAN.md`.
+
 ## Adding a GitHub repo
 
 When the user says **"Add this GitHub repo to Cognex: <URL>"**, follow

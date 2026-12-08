@@ -568,3 +568,54 @@ def test_each_api_key_is_rate_limited_and_refused_requests_cost_nothing(monkeypa
     assert balance(c) == 7                                    # the refused request was never charged
     assert execute(k2, fuzz(1)).status_code == 200            # the limit is per key
     ratelimit.reset()
+
+
+# -- per-operation credits: the scheduling module (build costs 2) --------------------------------------
+SCHEDULE = {"people": [{"id": "a", "skills": ["nurse"]}, {"id": "b", "skills": ["nurse"]}],
+            "slots": [{"id": "s", "start": "2026-03-02T09:00", "end": "2026-03-02T10:00"}],
+            "rules": [{"rule": "available", "person": "a", "days": ["TU"]}]}
+
+
+def test_schedule_build_costs_two_credits_and_a_bad_request_is_free(database_url):
+    c = new_customer()
+    key = new_key(c)["secret"]
+    pay(c, 5)
+    r = client.post("/v1/schedule/build", headers={"X-API-Key": key}, json=SCHEDULE)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "optimal" and [x["person"] for x in r.json()["schedule"]] == ["b"]
+    assert balance(c) == 3
+    out = execute(key, [{"id": "1", "operation": "scheduling.build", "inputs": SCHEDULE}]).json()["results"][0]
+    assert out["status"] == "ok", out
+    assert balance(c) == 1
+    # checked in the API process before any credit is held: unknown ids, bad rule blanks
+    bad = {**SCHEDULE, "rules": [{"rule": "available", "person": "zed"}]}
+    r = client.post("/v1/schedule/build", headers={"X-API-Key": key}, json=bad)
+    assert r.status_code == 400 and "unknown person 'zed'; persons are: a, b" in r.json()["message"], r.text
+    r = client.post("/v1/schedule/build", headers={"X-API-Key": key}, json=SCHEDULE)
+    assert r.status_code == 402 and balance(c) == 1                   # 2 needed, 1 left: nothing runs
+    assert client.post("/v1/schedule/build", json=SCHEDULE).status_code == 401
+    assert_ledger_consistent(database_url)
+
+
+def test_schedule_rules_are_free_and_discovery_shows_each_price():
+    r = client.get("/v1/schedule/rules")
+    assert r.status_code == 200 and len(r.json()["rules"]) == 8
+    c = new_customer()
+    key = new_key(c)["secret"]
+    ops = {o["operation"]: o for o in client.get("/v1/operations", headers={"X-API-Key": key}).json()["operations"]}
+    assert ops["scheduling.build"]["credits"] == 2 and ops["text.similarity"]["credits"] == 1
+
+
+def test_a_reservation_charges_each_started_operation_its_own_credits(database_url):
+    c = new_customer()
+    owner = KeyOwner(customer_id=c, key_id=uuid.UUID(new_key(c)["id"]), kind="customer")
+    pay(c, 10)
+    res = billing.reserve(owner, 5, 60)
+    res.mark_started(2)
+    res.mark_started(1)
+    res.mark_started(9)        # never more than what is held
+    assert billing.settle(res) == 5 and balance(c) == 5
+    res = billing.reserve(owner, 3, 60)
+    res.mark_started(0)        # a free operation
+    assert billing.settle(res) == 0 and balance(c) == 5
+    assert_ledger_consistent(database_url)

@@ -40,7 +40,7 @@ def _set(job_id: uuid.UUID, **fields) -> None:
 
 
 def start(job_id: uuid.UUID, run: Callable[[Optional[Callable[[], None]]], Awaitable[Any]],
-          reservation: Optional["billing.Reservation"], record: Callable[[Any, int], None]) -> None:
+          reservation: Optional["billing.Reservation"], record: Callable[[Any, int], None], credits: int = 1) -> None:
     """Run `run(on_start)` (the normal task path) in the background and store its TaskResult."""
     def work() -> None:
         charged = 0
@@ -49,7 +49,7 @@ def start(job_id: uuid.UUID, run: Callable[[Optional[Callable[[], None]]], Await
             def on_start() -> None:
                 _set(job_id, status="running", started_at=_now())
                 if reservation is not None:
-                    reservation.mark_started()
+                    reservation.mark_started(credits)
             result = asyncio.run(run(on_start))
             _set(job_id, status="ok" if result.status == "ok" else "error", output=result.output,
                  error_type=result.error_type, error=result.error, finished_at=_now())

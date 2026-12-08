@@ -13,6 +13,7 @@ their authors.
 | `math.discover_equation` | [PySR](https://github.com/MilesCranmer/PySR) | Apache-2.0 | Copyright 2020 Miles Cranmer |
 | `optimization.solve_convex` | [SCS](https://github.com/cvxgrp/scs) | MIT | Copyright (c) 2012 Brendan O'Donoghue |
 | `physics.simulate_rigid_bodies` | [Rapier](https://github.com/dimforge/rapier) | Apache-2.0 | Copyright 2020 Sébastien Crozet |
+| `scheduling.build` | [OR-Tools (CP-SAT)](https://github.com/google/or-tools) | Apache-2.0 | Copyright Google LLC |
 | `scheduling.school_timetable` | [Timefold Solver](https://github.com/TimefoldAI/timefold-solver) | Apache-2.0 | Copyright Timefold BV and the Timefold Solver contributors |
 | `tabular.train_and_predict` | [XGBoost](https://github.com/dmlc/xgboost) | Apache-2.0 | Copyright (c) 2019 by Contributors (XGBoost) |
 | `text.rank_matches` | [RapidFuzz](https://github.com/rapidfuzz/RapidFuzz) | MIT | Copyright (c) 2020-present Max Bachmann; Copyright (c) 2011 Adam Cohen |
@@ -104,7 +105,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ## Apache License 2.0
 
-Used by: Kornia, PaddleOCR and its pretrained OCR models, PySR, Rapier, Timefold Solver, XGBoost, hnswlib.
+Used by: Kornia, PaddleOCR and its pretrained OCR models, PySR, Rapier, OR-Tools (CP-SAT), Timefold Solver, XGBoost, hnswlib.
 
 ```text
                                  Apache License

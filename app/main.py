@@ -333,6 +333,17 @@ class _Plan:
         return self.done is None
 
 
+def _precheck(ref: str, inputs: Dict[str, Any]) -> Optional[str]:
+    """A manifest's precheck (module:function): None, or why the inputs are invalid (OperationError)."""
+    import importlib
+    module, fn = ref.split(":")
+    try:
+        problem = getattr(importlib.import_module(module), fn)(inputs)
+    except OperationError as exc:
+        return str(exc)
+    return problem if isinstance(problem, str) and problem else None
+
+
 def _plan(task: Task, private: Optional[Dict[str, Any]] = None) -> _Plan:
     private = private or {}
     if task.operation is not None:
@@ -351,6 +362,8 @@ def _plan(task: Task, private: Optional[Dict[str, Any]] = None) -> _Plan:
         public, spec = found
         cap = CAPABILITIES.get(public)
         problem = router.validation_error(cap, task.inputs) if cap else None
+        if not problem and cap is not None and cap.precheck:
+            problem = _precheck(cap.precheck, task.inputs)
         if problem:  # rejected before running, so not charged
             return _Plan(task, echo=task.operation, done={"status": "error", "error_type": "invalid_input",
                                                           "error": problem})
@@ -467,7 +480,7 @@ async def execute(request: ExecuteRequest, response: Response, caller: Caller = 
                 return res
             queued[p.task.id] = res
     runnable = [p for p in plans if p.runnable and p.task.id not in queued]
-    cost = len(runnable) * catalog.CREDITS_PER_OPERATION
+    cost = sum(_credits(p) for p in runnable)
     if owner is not None and owner.kind == "customer" and cost and billing.enforced():
         max_seconds = sum(min(p.task.timeout_s or p.spec.default_timeout, p.spec.max_timeout) for p in runnable) + 120
         try:
@@ -479,10 +492,11 @@ async def execute(request: ExecuteRequest, response: Response, caller: Caller = 
 
     charged = 0
     try:
-        on_start = reservation.mark_started if reservation else None
+        def on_start_of(p: "_Plan") -> Optional[Callable[[], None]]:
+            return (lambda: reservation.mark_started(_credits(p))) if reservation is not None else None
         direct = [p for p in plans if p.task.id not in queued]
         ran = dict(zip([p.task.id for p in direct],
-                       await asyncio.gather(*(_run(p, caller.kind == "operator", on_start) for p in direct))))
+                       await asyncio.gather(*(_run(p, caller.kind == "operator", on_start_of(p)) for p in direct))))
         results = [queued.get(p.task.id) or ran[p.task.id] for p in plans]
     finally:
         if reservation is not None:  # charge started operations, release the rest (also on errors)
@@ -497,6 +511,43 @@ async def execute(request: ExecuteRequest, response: Response, caller: Caller = 
     return ExecuteResponse(results=results)
 
 
+# -- Cognex Scheduling: REST paths onto the same operations (same key, rate limit, validation and credits) --
+SCHEDULE_HTTP = {"timeout": 504, "invalid_input": 400}
+
+
+async def _schedule(operation: str, body: Dict[str, Any], response: Response, caller: "Caller"):
+    if not isinstance(body, dict):
+        return JSONResponse(status_code=400, content={"error": "invalid_input", "message": "the body must be a JSON object"})
+    task = Task(id="schedule", operation=operation, inputs=body)
+    out = await execute(ExecuteRequest(tasks=[task]), response, caller)
+    if isinstance(out, Response):   # 429 rate_limited, 402 insufficient_credits: as /v1/execute answers them
+        return out
+    r = out.results[0]
+    if r.status == "ok":
+        return r.output
+    code = SCHEDULE_HTTP.get(r.error_type or "", 500)
+    return JSONResponse(status_code=code, content={"error": r.error_type, "message": r.error})
+
+
+@app.post("/v1/schedule/build", tags=["scheduling"], responses={402: {"description": "insufficient_credits"}})
+async def schedule_build(response: Response, body: Dict[str, Any] = Body(...), caller: Caller = Depends(require_api_key)):
+    """Build a schedule: {people, resources, slots, rules} -> {status, schedule, rules_met, soft_score}.
+    The same as POST /v1/execute with operation scheduling.build (2 credits)."""
+    return await _schedule("scheduling.build", body, response, caller)
+
+
+@app.get("/v1/schedule/rules", tags=["scheduling"])
+def schedule_rules() -> Dict[str, Any]:
+    """The rule blocks: a JSON schema and an example for each (free, no key needed)."""
+    from app.scheduling import rules as schedule_rules_mod
+    return schedule_rules_mod.catalog()
+
+
+def _credits(p: "_Plan") -> int:
+    """What a task costs when it runs: its operation's `credits` (1 unless the manifest says otherwise)."""
+    return int(getattr(p.spec, "credits", catalog.CREDITS_PER_OPERATION))
+
+
 def _runs_as_job(p: "_Plan", private: Dict[str, Any]) -> bool:
     if p.task.run_async is not None:
         return bool(p.task.run_async)
@@ -509,11 +560,10 @@ async def _start_job(p: "_Plan", caller: "Caller", private: Dict[str, Any]):
     loop = asyncio.get_running_loop()
     owner = caller.owner
     reservation = None
-    if owner is not None and owner.kind == "customer" and billing.enforced():
+    if owner is not None and owner.kind == "customer" and billing.enforced() and _credits(p):
         max_seconds = min(p.task.timeout_s or p.spec.default_timeout, p.spec.max_timeout) + 120
         try:
-            reservation = await loop.run_in_executor(_executor, billing.reserve, owner, catalog.CREDITS_PER_OPERATION,
-                                                     max_seconds)
+            reservation = await loop.run_in_executor(_executor, billing.reserve, owner, _credits(p), max_seconds)
         except billing.BillingError as exc:
             return error_response(exc)
     job_id = await loop.run_in_executor(_executor, async_jobs.create, owner.customer_id if owner else None,
@@ -525,7 +575,8 @@ async def _start_job(p: "_Plan", caller: "Caller", private: Dict[str, Any]):
                 "operation": _usage_name(result, private), "status": result.status,
                 "error_type": result.error_type, "duration_ms": result.duration_ms}], charged)
 
-    async_jobs.start(job_id, lambda on_start: _run(p, caller.kind == "operator", on_start), reservation, record)
+    async_jobs.start(job_id, lambda on_start: _run(p, caller.kind == "operator", on_start), reservation, record,
+                     _credits(p))
     return TaskResult(id=p.task.id, operation=p.echo, routing=p.routing, status="queued", job_id=str(job_id),
                       duration_ms=0.0)
 
