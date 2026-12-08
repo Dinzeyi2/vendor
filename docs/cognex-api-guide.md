@@ -118,6 +118,8 @@ A failed task has `"status": "error"` with `error_type` and `error` in place of 
 | `timeout` | The task ran longer than its timeout. | Send a smaller problem or raise `timeout_s` (up to the maximum). |
 | `operation_failed` | The algorithm raised an error on these inputs. | Check that the inputs make sense for the problem. |
 | `worker_crashed` | The engine stopped unexpectedly. It restarts automatically. | Retry the task. |
+| `not_configured` | The operation isn't switched on for this server. | Not charged. |
+| `translator_unavailable` | `scheduling.translate` got no answer from its AI model. | Retry in a moment. Not charged. |
 
 ### HTTP status codes
 
@@ -284,6 +286,7 @@ Tips:
 | [`scheduling.build`](#schedulingbuild) | Puts people on time slots under your rule blocks; every hard rule holds | 2 | 30 s / 90 s |
 | [`scheduling.repair`](#schedulingrepair) | Fixes a schedule after a change, moving as few people as possible | 2 | 30 s / 90 s |
 | [`scheduling.free_slots`](#schedulingfree_slots) | Finds open booking slots between existing bookings | 1 | 10 s / 30 s |
+| [`scheduling.translate`](#schedulingtranslate) | Turns rules in plain English into rule blocks to confirm | 1 | 40 s / 40 s |
 
 The same list is available as JSON from `GET /v1/operations`. If an operation hasn't been used for a while, its first request can take longer while its engine starts.
 
@@ -1042,7 +1045,7 @@ curl -sS https://vendor-production-41cd558f.up.railway.app/v1/execute \
 
 ## Scheduling
 
-Three operations build schedules for any business from **rule blocks**: small JSON objects with blanks, such as `{"rule": "buffer_after", "minutes": 15, "resource_type": "chair"}`. Stack rule blocks to describe how your business works. Every hard rule is guaranteed in a returned schedule: before a schedule is sent, Cognex re-checks it against every hard rule.
+Three operations build schedules for any business from **rule blocks**: small JSON objects with blanks, such as `{"rule": "buffer_after", "minutes": 15, "resource_type": "chair"}`. Stack rule blocks to describe how your business works. Every hard rule is guaranteed in a returned schedule: before a schedule is sent, Cognex re-checks it against every hard rule. People can also describe their rules in plain English: `scheduling.translate` turns the text into rule blocks for them to confirm.
 
 | Rule block | What it says | Main blanks |
 |---|---|---|
@@ -1057,12 +1060,13 @@ Three operations build schedules for any business from **rule blocks**: small JS
 
 `GET /v1/schedule/rules` returns each rule block's JSON schema and an example (free, no key needed), so a form can show them as fill-in-the-blanks and an AI can only write valid blocks.
 
-The three operations also have their own paths, with the same key, credits and rate limit (the body is the operation's `inputs`; the response is its `output`):
+The scheduling operations also have their own paths, with the same key, credits and rate limit (the body is the operation's `inputs`; the response is its `output`):
 
 ```text
 POST /v1/schedule/build        same as operation scheduling.build
 POST /v1/schedule/repair       same as operation scheduling.repair
 POST /v1/schedule/free_slots   same as operation scheduling.free_slots
+POST /v1/schedule/translate    same as operation scheduling.translate
 ```
 
 **When the rules can't all hold**, `status` is `conflict`: `conflicts.words` names the smallest set of rules that clash, in plain words, and `suggestions` lists 2-3 changes. Each suggestion is tested before it is shown: with it, a schedule exists. Pass a suggestion's `change` to `scheduling.repair` (or edit your rules) to apply it.
@@ -1319,6 +1323,97 @@ curl -sS https://vendor-production-41cd558f.up.railway.app/v1/execute \
   ]
 }
 ```
+
+---
+
+### `scheduling.translate`
+
+Turns rules written in plain English into rule blocks, and says them back in plain words for the user to confirm. When something is unclear (a name that matches two people, a missing number, a phrase that could mean two rules) it asks instead of guessing. It never builds a schedule: build with `scheduling.build` after the user confirms. Costs **1 credit** (also when it answers with questions). English only for now.
+
+| Input | Type | Description |
+|---|---|---|
+| `text` | string, required | The rules in plain English, up to 4,000 characters |
+| `context` | object, required | The names rules may use: `people` (`id`, `name`, `skills`), and `resources`, `slots` or `slot_templates` (as for `scheduling.build`), or plain lists of `slot_types`, `locations` and `groups` when there are no slots yet |
+| `rules` | list | The rules so far (rule blocks with ids). The text adds to them, or changes or drops them |
+| `answers` | list | The user's answers to the previous round's questions: `{"question", "about", "answer"}` |
+
+Output:
+
+- `status`: `ready` (every block is valid; show `confirm`), `needs_answers` (ask the `questions`, then send the same text with `answers`), or `nothing_to_add`.
+- `rules`: the full rule list after this text (kept, changed and new rules), ready for `scheduling.build`.
+- `added`, `removed`: the ids that changed.
+- `words`: each rule in plain words. `confirm`: the text to show the user.
+- `questions`: `{"id", "about", "question", "options"}`.
+- `not_rules`: sentences that aren't scheduling rules. `unsupported`: rules no rule block can express, with the reason.
+- `warnings`: for example, two availability rules for one person.
+
+Every block is checked like a `scheduling.build` request before it is returned, and the plain words are Cognex's own, so what the user confirms is exactly what will be built. The text and the names in `context` are sent to an AI model (Claude) to write the blocks; nothing else is sent. If the model can't answer, the call returns `503` `translator_unavailable` and is not charged.
+
+```bash
+curl -sS https://vendor-production-41cd558f.up.railway.app/v1/execute \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: $COGNEX_API_KEY" \
+  -d '{
+  "tasks": [
+    {
+      "id": "1",
+      "operation": "scheduling.translate",
+      "inputs": {
+        "text": "Dr. Lee only works Monday to Thursday. Every cleaning needs a hygienist.",
+        "context": {
+          "people": [
+            {"id": "lee", "name": "Dr. Lee", "skills": ["dentist"]},
+            {"id": "kim", "name": "Dr. Kim", "skills": ["dentist"]},
+            {"id": "hana", "name": "Hana", "skills": ["hygienist"]}
+          ],
+          "slot_types": ["exam", "cleaning"]
+        }
+      }
+    }
+  ]
+}'
+```
+
+```json
+{
+  "results": [
+    {
+      "id": "1",
+      "operation": "scheduling.translate",
+      "status": "ok",
+      "output": {
+        "status": "ready",
+        "rules": [
+          {"rule": "available", "person": "lee", "days": ["MO", "TU", "WE", "TH"], "id": "r1"},
+          {"rule": "requires", "slot_type": "cleaning", "count": 1, "skill": "hygienist", "id": "r2"}
+        ],
+        "added": ["r1", "r2"],
+        "removed": [],
+        "words": [
+          {"id": "r1", "words": "Dr. Lee works only Mon-Thu"},
+          {"id": "r2", "words": "Every cleaning needs 1 hygienist"}
+        ],
+        "questions": [],
+        "not_rules": [],
+        "unsupported": [],
+        "warnings": [],
+        "confirm": "Is this right?\nAdd:\n1. Dr. Lee works only Mon-Thu\n2. Every cleaning needs 1 hygienist"
+      },
+      "duration_ms": 6200.0
+    }
+  ]
+}
+```
+
+When a name is unclear, for example "Dr. Kim" with two Dr. Kims in `people`, `status` is `needs_answers`:
+
+```json
+{"status": "needs_answers",
+ "questions": [{"id": "q1", "about": "Dr. Kim", "options": ["joon-kim", "sara-kim"],
+                "question": "Which Dr. Kim do you mean: Dr. Joon Kim (joon-kim) or Dr. Sara Kim (sara-kim)?"}]}
+```
+
+Send the same `text` again with `"answers": [{"question": "Which Dr. Kim do you mean: ...", "about": "Dr. Kim", "answer": "joon-kim"}]`.
 
 ---
 

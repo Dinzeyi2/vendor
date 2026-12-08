@@ -74,8 +74,9 @@ PUBLIC_NAMES = {"text.similarity", "vectors.nearest_neighbors", "tabular.train_a
                 "optimization.solve_convex", "causal.estimate_effect", "image.detect_edges",
                 "image.extract_text", "math.discover_equation", "scheduling.school_timetable",
                 "physics.simulate_rigid_bodies", "text.rank_matches", "scheduling.build",
-                "scheduling.repair", "scheduling.free_slots"}
-NEW_NAMES = {"text.rank_matches", "scheduling.build", "scheduling.repair", "scheduling.free_slots"}   # added under their public names: no old name
+                "scheduling.repair", "scheduling.free_slots", "scheduling.translate"}
+NEW_NAMES = {"text.rank_matches", "scheduling.build", "scheduling.repair", "scheduling.free_slots",
+             "scheduling.translate"}   # added under their public names: no old name
 OLD_NAMES = {"rapidfuzz.compare", "hnswlib.knn_query", "xgboost.train_predict", "scs.solve",
              "dowhy.estimate_effect", "kornia.canny", "paddleocr.ocr", "pysr.symbolic_regression",
              "timefold.school_timetabling", "rapier.simulate"}
@@ -131,7 +132,7 @@ def test_public_catalog_lists_only_cognex_names_with_cost_and_license():
                           "response_example", "plain_english_example"}  # original fields kept, discovery added
     projects = ["rapidfuzz", "hnswlib", "xgboost", "dowhy", "kornia", "paddle", "pysr", "timefold",
                 "rapier", "github", "scs", "ortools", "or-tools", "cp-sat", "dateutil", "icalendar",
-                "python-holidays"]
+                "python-holidays", "anthropic"]
     assert not [p for p in projects if p in text.lower()]  # no library names in the catalog
     assert body["open_source_acknowledgements"] == "/v1/open-source"
 

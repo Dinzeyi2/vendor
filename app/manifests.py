@@ -39,6 +39,9 @@ MANIFEST_SCHEMA: Dict[str, Any] = {
         # "module:function" run in the API process before anything is charged: returns None, or why the
         # inputs are invalid (checks the JSON schema can't express, such as ids that must exist)
         "precheck": {"type": "string", "pattern": r"^[a-z_][a-z0-9_.]*:[a-z_][a-z0-9_]*$"},
+        # environment variables the operation needs on the server (e.g. a model API key); without them every
+        # call answers not_configured (free) instead of running
+        "requires_env": {"type": "array", "items": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*$"}},
         "output_schema": {"type": "object"},  # the response's "output", as JSON Schema  # runs as a background job (job_id + GET /v1/jobs/{id})
         "runtime": {
             "type": "object", "additionalProperties": False, "required": ["kind", "internal"],
@@ -139,6 +142,7 @@ class Capability:
     output_schema: Optional[Dict[str, Any]] = None
     credits: int = 1
     precheck: Optional[str] = None
+    requires_env: Tuple[str, ...] = ()
     also_built_on: Tuple[BuiltOn, ...] = ()
     data_bindings: Tuple[Dict[str, Any], ...] = ()
     engine_fields: Tuple[str, ...] = ()
@@ -182,7 +186,7 @@ def parse(raw: Dict[str, Any], path: Optional[str] = None) -> Capability:
         when_to_use=raw.get("when_to_use"),
         long_running=bool(raw.get("long_running", False)),
         output_schema=raw.get("output_schema"),
-        credits=raw.get("credits", 1), precheck=raw.get("precheck"), data_bindings=tuple(raw.get("data_bindings", [])),
+        credits=raw.get("credits", 1), precheck=raw.get("precheck"), requires_env=tuple(raw.get("requires_env", [])), data_bindings=tuple(raw.get("data_bindings", [])),
         engine_fields=tuple(raw.get("engine_fields", [])),
         built_on=BuiltOn(b["project"], b["license"], b["copyright"], b["source"], b["license_file"],
                          dict(b["dependency"])),

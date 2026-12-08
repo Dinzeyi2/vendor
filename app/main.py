@@ -22,7 +22,7 @@ from app import accounts, async_jobs, billing, catalog, catalog_collections, db,
 from app.imports import jobs as import_jobs, private as private_imports
 from app.account_api import router as account_router
 from app.billing_api import error_response, require_operator, router as billing_router
-from app.errors import OperationError
+from app.errors import OperationError, ServiceUnavailable
 from app.registry import CAPABILITIES, OPERATIONS, WORKERS, lookup, warm_list
 from app.workers import WorkerFailure
 
@@ -158,7 +158,8 @@ class ExecuteRequest(BaseModel):
         return tasks
 
 
-ErrorType = Literal["unknown_operation", "invalid_input", "operation_failed", "timeout", "worker_crashed"]
+ErrorType = Literal["unknown_operation", "invalid_input", "operation_failed", "timeout", "worker_crashed",
+                    "not_configured", "translator_unavailable"]
 
 
 class TaskResult(BaseModel):
@@ -362,6 +363,11 @@ def _plan(task: Task, private: Optional[Dict[str, Any]] = None) -> _Plan:
         public, spec = found
         cap = CAPABILITIES.get(public)
         problem = router.validation_error(cap, task.inputs) if cap else None
+        missing = [k for k in (cap.requires_env if cap else ()) if not os.environ.get(k)]
+        if missing:  # free: the server can't run it
+            return _Plan(task, echo=task.operation, done={
+                "status": "error", "error_type": "not_configured",
+                "error": f"operation '{public}' is not configured on this server"})
         if not problem and cap is not None and cap.precheck:
             problem = _precheck(cap.precheck, task.inputs)
         if problem:  # rejected before running, so not charged
@@ -375,12 +381,16 @@ def _plan(task: Task, private: Optional[Dict[str, Any]] = None) -> _Plan:
         return _Plan(task, echo=decision.capability.name if decision.capability else None, done={
             "status": "needs_clarification", "question": decision.question, "options": decision.options})
     name = decision.capability.name
+    if any(not os.environ.get(k) for k in decision.capability.requires_env):
+        return _Plan(task, echo=name, done={"status": "error", "error_type": "not_configured",
+                                            "error": f"operation '{name}' is not configured on this server"})
     spec = OPERATIONS[name] if name in OPERATIONS else private[name][1]
     return _Plan(task, echo=name, public=name, spec=spec, inputs=decision.inputs,
                  routing={"matched": decision.matched, "confidence": decision.confidence})
 
 
-async def _run(plan: _Plan, diagnostics: bool, on_start: Optional[Callable[[], None]] = None) -> TaskResult:
+async def _run(plan: _Plan, diagnostics: bool, on_start: Optional[Callable[[], None]] = None,
+               on_refund: Optional[Callable[[], None]] = None) -> TaskResult:
     started = time.perf_counter()
     task = plan.task
 
@@ -411,6 +421,10 @@ async def _run(plan: _Plan, diagnostics: bool, on_start: Optional[Callable[[], N
         return result(status="ok", output=output)
     except OperationError as exc:
         return result(status="error", error_type="invalid_input", error=str(exc))
+    except ServiceUnavailable as exc:  # nothing wrong with the request: not charged
+        if on_refund is not None:
+            on_refund()
+        return result(status="error", error_type=exc.error_type, error=str(exc))
     except WorkerFailure as exc:
         message = str(exc)
         if not diagnostics:  # worker stderr is shared across requests: never show it to customers
@@ -494,9 +508,12 @@ async def execute(request: ExecuteRequest, response: Response, caller: Caller = 
     try:
         def on_start_of(p: "_Plan") -> Optional[Callable[[], None]]:
             return (lambda: reservation.mark_started(_credits(p))) if reservation is not None else None
+
+        def on_refund_of(p: "_Plan") -> Optional[Callable[[], None]]:
+            return (lambda: reservation.unmark_started(_credits(p))) if reservation is not None else None
         direct = [p for p in plans if p.task.id not in queued]
         ran = dict(zip([p.task.id for p in direct],
-                       await asyncio.gather(*(_run(p, caller.kind == "operator", on_start_of(p)) for p in direct))))
+                       await asyncio.gather(*(_run(p, caller.kind == "operator", on_start_of(p), on_refund_of(p)) for p in direct))))
         results = [queued.get(p.task.id) or ran[p.task.id] for p in plans]
     finally:
         if reservation is not None:  # charge started operations, release the rest (also on errors)
@@ -512,7 +529,7 @@ async def execute(request: ExecuteRequest, response: Response, caller: Caller = 
 
 
 # -- Cognex Scheduling: REST paths onto the same operations (same key, rate limit, validation and credits) --
-SCHEDULE_HTTP = {"timeout": 504, "invalid_input": 400}
+SCHEDULE_HTTP = {"timeout": 504, "invalid_input": 400, "not_configured": 503, "translator_unavailable": 503}
 
 
 async def _schedule(operation: str, body: Dict[str, Any], response: Response, caller: "Caller"):
@@ -549,6 +566,16 @@ async def schedule_free_slots(response: Response, body: Dict[str, Any] = Body(..
     """Open slots for booking: {resources, bookings, slot_length, window, ...} -> {free, count, truncated, closed}.
     The same as POST /v1/execute with operation scheduling.free_slots (1 credit)."""
     return await _schedule("scheduling.free_slots", body, response, caller)
+
+
+@app.post("/v1/schedule/translate", tags=["scheduling"], responses={402: {"description": "insufficient_credits"},
+                                                                    503: {"description": "not_configured or "
+                                                                          "translator_unavailable (not charged)"}})
+async def schedule_translate(response: Response, body: Dict[str, Any] = Body(...), caller: Caller = Depends(require_api_key)):
+    """Plain English -> rule blocks, said back in plain words to confirm (or questions when something is
+    unclear): {text, context, rules?, answers?} -> {status, rules, added, removed, words, questions, confirm, ...}.
+    It never builds a schedule. The same as POST /v1/execute with operation scheduling.translate (1 credit)."""
+    return await _schedule("scheduling.translate", body, response, caller)
 
 
 @app.get("/v1/schedule/rules", tags=["scheduling"])
@@ -590,7 +617,8 @@ async def _start_job(p: "_Plan", caller: "Caller", private: Dict[str, Any]):
                 "operation": _usage_name(result, private), "status": result.status,
                 "error_type": result.error_type, "duration_ms": result.duration_ms}], charged)
 
-    async_jobs.start(job_id, lambda on_start: _run(p, caller.kind == "operator", on_start), reservation, record,
+    refund = (lambda: reservation.unmark_started(_credits(p))) if reservation is not None else None
+    async_jobs.start(job_id, lambda on_start: _run(p, caller.kind == "operator", on_start, refund), reservation, record,
                      _credits(p))
     return TaskResult(id=p.task.id, operation=p.echo, routing=p.routing, status="queued", job_id=str(job_id),
                       duration_ms=0.0)

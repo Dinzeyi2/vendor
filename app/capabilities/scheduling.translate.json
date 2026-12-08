@@ -1,0 +1,306 @@
+{
+  "name": "scheduling.translate",
+  "summary": "Turn scheduling rules written in plain English into rule blocks, said back in plain words for the user to confirm, with a question when something is unclear. It never builds the schedule.",
+  "when_to_use": "Use when a person describes their scheduling rules in their own words (\"Dr. Lee only works Monday to Thursday, nobody works more than 2 Saturdays a month\") and you need the rule blocks scheduling.build takes. Show the confirm text to the user; if status is needs_answers, ask the questions and send the answers back with the same text. Build only after the user confirms. English only for now.",
+  "intents": [
+    "turn our scheduling rules into rule blocks",
+    "translate plain english rules into scheduling rules",
+    "write the rule blocks for these rules",
+    "convert this description of our staffing rules",
+    "understand our scheduling rules written in english"
+  ],
+  "clarify": "What are the rules, in plain English, and who are the people? Send {\"text\": \"...\", \"context\": {\"people\": [...], \"slot_types\": [...]}}.",
+  "credits": 1,
+  "precheck": "app.scheduling.translate:precheck",
+  "requires_env": [
+    "ANTHROPIC_API_KEY"
+  ],
+  "runtime": {
+    "kind": "inline",
+    "module": "app.ops.translate_ops",
+    "internal": "cognex_translate.translate"
+  },
+  "timeouts": {
+    "default": 40,
+    "max": 40
+  },
+  "input_schema": {
+    "type": "object",
+    "required": [
+      "text",
+      "context"
+    ],
+    "properties": {
+      "text": {
+        "type": "string",
+        "description": "the rules in plain English (at most 4,000 characters)",
+        "x-aliases": [
+          "rules_text",
+          "description"
+        ]
+      },
+      "context": {
+        "type": "object",
+        "description": "the names rules may use: people (id, name, skills), and resources, slots or slot_templates, or lists of slot_types, locations and groups (the same objects scheduling.build takes)",
+        "required": [
+          "people"
+        ],
+        "properties": {
+          "people": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id"
+              ]
+            }
+          },
+          "resources": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id"
+              ]
+            }
+          },
+          "slots": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "slot_templates": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "slot_types": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "locations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "rules": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "the rules so far (rule blocks with ids): the text adds to them or changes them"
+      },
+      "answers": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "question",
+            "answer"
+          ],
+          "properties": {
+            "question": {
+              "type": "string"
+            },
+            "about": {
+              "type": "string"
+            },
+            "answer": {
+              "type": "string"
+            }
+          }
+        },
+        "description": "the user's answers to an earlier round's questions (send the question back with its answer)"
+      }
+    }
+  },
+  "output_schema": {
+    "type": "object",
+    "properties": {
+      "status": {
+        "enum": [
+          "ready",
+          "needs_answers",
+          "nothing_to_add"
+        ]
+      },
+      "rules": {
+        "type": "array",
+        "description": "the full rule list after this text: existing rules kept, removed ones dropped, new ones added (valid rule blocks with ids)"
+      },
+      "added": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "removed": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "words": {
+        "type": "array",
+        "description": "each rule in plain words: {id, words}"
+      },
+      "questions": {
+        "type": "array",
+        "description": "{id, about, question, options}: ask the user, then send answers"
+      },
+      "not_rules": {
+        "type": "array",
+        "description": "sentences that are not scheduling rules"
+      },
+      "unsupported": {
+        "type": "array",
+        "description": "rules no rule block can express: {quote, why}"
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "confirm": {
+        "type": "string",
+        "description": "the text to show the user to confirm"
+      }
+    }
+  },
+  "example": {
+    "request": "turn our scheduling rules into rule blocks",
+    "data": {
+      "text": "Dr. Lee only works Monday to Thursday. Every cleaning needs a hygienist.",
+      "context": {
+        "people": [
+          {
+            "id": "lee",
+            "name": "Dr. Lee",
+            "skills": [
+              "dentist"
+            ]
+          },
+          {
+            "id": "kim",
+            "name": "Dr. Kim",
+            "skills": [
+              "dentist"
+            ]
+          },
+          {
+            "id": "hana",
+            "name": "Hana",
+            "skills": [
+              "hygienist"
+            ]
+          }
+        ],
+        "slot_types": [
+          "exam",
+          "cleaning"
+        ]
+      }
+    },
+    "inputs": {
+      "text": "Dr. Lee only works Monday to Thursday. Every cleaning needs a hygienist.",
+      "context": {
+        "people": [
+          {
+            "id": "lee",
+            "name": "Dr. Lee",
+            "skills": [
+              "dentist"
+            ]
+          },
+          {
+            "id": "kim",
+            "name": "Dr. Kim",
+            "skills": [
+              "dentist"
+            ]
+          },
+          {
+            "id": "hana",
+            "name": "Hana",
+            "skills": [
+              "hygienist"
+            ]
+          }
+        ],
+        "slot_types": [
+          "exam",
+          "cleaning"
+        ]
+      }
+    },
+    "output": {
+      "status": "ready",
+      "rules": [
+        {
+          "rule": "available",
+          "person": "lee",
+          "days": [
+            "MO",
+            "TU",
+            "WE",
+            "TH"
+          ],
+          "id": "r1"
+        },
+        {
+          "rule": "requires",
+          "slot_type": "cleaning",
+          "count": 1,
+          "skill": "hygienist",
+          "id": "r2"
+        }
+      ],
+      "added": [
+        "r1",
+        "r2"
+      ],
+      "removed": [],
+      "words": [
+        {
+          "id": "r1",
+          "words": "Dr. Lee works only Mon-Thu"
+        },
+        {
+          "id": "r2",
+          "words": "Every cleaning needs 1 hygienist"
+        }
+      ],
+      "questions": [],
+      "not_rules": [],
+      "unsupported": [],
+      "warnings": [],
+      "confirm": "Is this right?\nAdd:\n1. Dr. Lee works only Mon-Thu\n2. Every cleaning needs 1 hygienist"
+    }
+  },
+  "built_on": {
+    "project": "Anthropic Python SDK",
+    "license": "Apache-2.0",
+    "copyright": "Copyright 2023 Anthropic, PBC.",
+    "source": "https://github.com/anthropics/anthropic-sdk-python",
+    "license_file": "licenses/Anthropic-Python-SDK-Apache-2.0.txt",
+    "dependency": {
+      "manager": "pip",
+      "name": "anthropic",
+      "version": "2.17.0"
+    }
+  }
+}

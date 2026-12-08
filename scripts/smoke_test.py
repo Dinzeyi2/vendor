@@ -141,6 +141,12 @@ CASES = {
          "window": {"start": "2026-03-02T09:00", "end": "2026-03-02T12:00"}},
         lambda o: [f["start"][11:] for f in o["free"]] == ["09:00", "09:15", "10:45", "11:00", "11:15", "11:30"],
         "open 30-min slots around a 10:00 booking with a 15-min buffer"),
+    "scheduling.translate": (
+        {"text": "Dr. Lee only works Monday to Thursday.",
+         "context": {"people": SCHEDULE["people"]}},
+        lambda o: o["status"] == "ready" and [{k: v for k, v in r.items() if k != "id"} for r in o["rules"]]
+        == [{"rule": "available", "person": "lee", "days": ["MO", "TU", "WE", "TH"]}],
+        "'Dr. Lee only works Monday to Thursday' becomes one availability block, said back in words"),
 }
 
 
@@ -172,6 +178,7 @@ def summarize(op, out):
     if op == "scheduling.school_timetable": return f"score={out['score']} feasible={out['feasible']}"
     if op == "scheduling.build": return f"status={out['status']} rows={[(r['slot'], r['person']) for r in out['schedule']]}"
     if op == "scheduling.repair": return f"changes={[c['words'] for c in out['changes']]}"
+    if op == "scheduling.translate": return f"words={[w['words'] for w in out['words']]} questions={len(out['questions'])}"
     if op == "scheduling.free_slots": return f"free={[f['start'][11:] for f in out['free']]} search={out['search_ms']} ms"
     if op == "physics.simulate_rigid_bodies":
         ball = next(b for b in out["bodies"] if b["id"] == "ball")

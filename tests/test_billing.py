@@ -654,3 +654,38 @@ def test_schedule_repair_costs_two_credits_and_a_bad_change_is_free(database_url
     assert r.status_code == 400 and "no rule with id 'nope'" in r.json()["message"], r.text
     assert balance(c) == 3
     assert_ledger_consistent(database_url)
+
+
+TRANSLATE = {"text": "Hana works Mondays.", "context": {"people": [{"id": "hana", "name": "Hana"}]}}
+
+
+def test_translate_without_a_model_key_is_503_and_free(database_url, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    c = new_customer()
+    key = new_key(c)["secret"]
+    pay(c, 2)
+    r = client.post("/v1/schedule/translate", headers={"X-API-Key": key}, json=TRANSLATE)
+    assert r.status_code == 503 and r.json()["error"] == "not_configured", r.text
+    assert balance(c) == 2
+
+
+def test_translate_costs_one_credit_and_a_model_failure_is_refunded(database_url, monkeypatch):
+    from app.scheduling import translate as T
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-not-a-key")
+    c = new_customer()
+    key = new_key(c)["secret"]
+    pay(c, 3)
+    block = {"rule": "available", "person": "hana", "days": ["MO"], "quote": "Hana works Mondays"}
+    monkeypatch.setattr(T, "ask_claude", lambda *a: {"add": [block], "questions": [], "not_rules": [],
+                                                     "unsupported": []})
+    r = client.post("/v1/schedule/translate", headers={"X-API-Key": key}, json=TRANSLATE)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "ready" and r.json()["words"] == [{"id": "r1", "words": "Hana works only Mon"}]
+    assert balance(c) == 2
+    monkeypatch.setattr(T, "ask_claude", lambda *a: None)          # the model gives no answer: not charged
+    r = client.post("/v1/schedule/translate", headers={"X-API-Key": key}, json=TRANSLATE)
+    assert r.status_code == 503 and r.json()["error"] == "translator_unavailable", r.text
+    assert balance(c) == 2
+    r = client.post("/v1/schedule/translate", headers={"X-API-Key": key}, json={**TRANSLATE, "text": ""})
+    assert r.status_code == 400 and balance(c) == 2                  # a bad request: free
+    assert_ledger_consistent(database_url)

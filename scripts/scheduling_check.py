@@ -49,7 +49,7 @@ REPOS = [
 HELD_BACK = {"daffidwilde/matching": "its pairs come back with object-text keys until the clean-dict-keys fix"}
 
 
-NATIVE = ["scheduling.build", "scheduling.repair", "scheduling.free_slots"]   # the scheduling module itself
+NATIVE = ["scheduling.build", "scheduling.repair", "scheduling.free_slots", "scheduling.translate"]   # the scheduling module itself
 
 
 def env() -> dict:

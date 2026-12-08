@@ -26,7 +26,7 @@ import re
 import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
-from app.errors import OperationError
+from app.errors import OperationError, ServiceUnavailable
 from app.scheduling import problem as P
 from app.scheduling import rules as R
 
@@ -44,7 +44,7 @@ CONTEXT_KEYS = {"people", "resources", "slots", "slot_templates", "slot_types", 
 TITLES = {"dr", "doctor", "mr", "mrs", "ms", "miss", "mx", "prof", "nurse"}
 
 
-class TranslatorUnavailable(Exception):
+class TranslatorUnavailable(ServiceUnavailable):
     """The model could not be reached or gave no usable answer (nothing about the request is wrong)."""
     error_type = "translator_unavailable"
 

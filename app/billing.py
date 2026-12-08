@@ -258,6 +258,20 @@ class Reservation:
         self.started = 0
         self._lock = threading.Lock()
 
+    def unmark_started(self, credits: int = 1) -> None:
+        """A started operation failed through no fault of the request (ServiceUnavailable): not charged."""
+        with self._lock:
+            n = min(max(int(credits), 0), self.started)
+            if n <= 0:
+                return
+            self.started -= n
+        try:
+            with db.pool().connection() as conn:
+                conn.execute("UPDATE credit_reservations SET started = GREATEST(started - %s, 0) "
+                             "WHERE id = %s AND status = 'held'", (n, self.id))
+        except Exception as exc:
+            log.warning("could not persist refund for reservation %s: %s", self.id, type(exc).__name__)
+
     def mark_started(self, credits: int = 1) -> None:
         """An operation that costs `credits` started (its credits are charged at settle)."""
         with self._lock:

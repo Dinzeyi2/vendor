@@ -45,6 +45,11 @@ CHECKS = {
     == [("mon-0900", ["lee"], ["kim"])],
     "scheduling.free_slots": lambda o: [(f["resource"], f["start"][11:]) for f in o["free"]]
     == [("chair-2", "09:00"), ("chair-1", "10:00"), ("chair-1", "10:15")] and o["closed"][0]["date"] == "2026-12-25",
+    "scheduling.translate": lambda o: o["status"] == "ready" and sorted(
+        json.dumps({k: v for k, v in r.items() if k != "id"}, sort_keys=True) for r in o["rules"]) == sorted(
+        json.dumps(r, sort_keys=True) for r in [{"rule": "available", "person": "lee", "days": ["MO", "TU", "WE", "TH"]},
+                                               {"rule": "requires", "slot_type": "cleaning", "count": 1,
+                                                "skill": "hygienist"}]),
 }
 
 
@@ -85,7 +90,7 @@ def main() -> None:
         sys.exit("set COGNEX_API_KEY")
     text = GUIDE.read_text(encoding="utf-8").replace(RAILWAY, base)
     named = re.findall(r"(?i)rapidfuzz|hnswlib|xgboost|dowhy|kornia|paddle|pysr|timefold|rapier|github|\bscs\b|"
-                       r"or-?tools|cp-sat|dateutil|icalendar|python-holidays", text)
+                       r"or-?tools|cp-sat|dateutil|icalendar|python-holidays|anthropic", text)
     assert not named, f"the guide must show only Cognex names; found {sorted(set(named))}"
     bash = shutil.which("bash") or sys.exit("bash is required to run the curl examples")
     results_ok = []

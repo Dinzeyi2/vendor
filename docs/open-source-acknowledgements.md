@@ -23,6 +23,7 @@ their authors.
 | `scheduling.repair` | [python-holidays](https://github.com/vacanza/holidays) | MIT | Copyright (c) Vacanza Team and individual contributors; Copyright (c) dr-prodigy, 2017-2023; Copyright (c) ryanss, 2014-2017 |
 | `scheduling.repair` | [icalendar](https://github.com/collective/icalendar) | BSD-2-Clause | Copyright (c) 2012-2013, Plone Foundation |
 | `scheduling.school_timetable` | [Timefold Solver](https://github.com/TimefoldAI/timefold-solver) | Apache-2.0 | Copyright Timefold BV and the Timefold Solver contributors |
+| `scheduling.translate` | [Anthropic Python SDK](https://github.com/anthropics/anthropic-sdk-python) | Apache-2.0 | Copyright 2023 Anthropic, PBC. |
 | `tabular.train_and_predict` | [XGBoost](https://github.com/dmlc/xgboost) | Apache-2.0 | Copyright (c) 2019 by Contributors (XGBoost) |
 | `text.rank_matches` | [RapidFuzz](https://github.com/rapidfuzz/RapidFuzz) | MIT | Copyright (c) 2020-present Max Bachmann; Copyright (c) 2011 Adam Cohen |
 | `text.similarity` | [RapidFuzz](https://github.com/rapidfuzz/RapidFuzz) | MIT | Copyright (c) 2020-present Max Bachmann; Copyright (c) 2011 Adam Cohen |
@@ -141,7 +142,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ## Apache License 2.0
 
-Used by: Kornia, PaddleOCR and its pretrained OCR models, PySR, Rapier, OR-Tools (CP-SAT), Timefold Solver, XGBoost, hnswlib.
+Used by: Kornia, PaddleOCR and its pretrained OCR models, PySR, Rapier, OR-Tools (CP-SAT), Timefold Solver, Anthropic Python SDK, XGBoost, hnswlib.
 
 ```text
                                  Apache License
