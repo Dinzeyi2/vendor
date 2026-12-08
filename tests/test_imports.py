@@ -2038,3 +2038,36 @@ def test_constant_arithmetic_is_a_value_only_where_it_builds_the_object():
     assert runner._literal(node, fold=True) == (True, 20 / 60)
     assert runner._literal(_ast.parse("x / 60", mode="eval").body, fold=True) == (False, None)
     assert runner._literal(_ast.parse("1 / 0", mode="eval").body, fold=True) == (False, None)
+
+
+def test_a_rebuild_fetches_the_submodules_the_import_had(monkeypatch):
+    """A redeploy can wipe the build cache: the rebuild must be the import's build, submodules included,
+    although fresh imports now fetch them only when a source build needs them."""
+    fetched = []
+    monkeypatch.setattr(jobs, "SUBMODULES", lambda ref, commit, dest: fetched.append(ref.repo))
+    monkeypatch.setattr(runtimes, "prebuilt_release", lambda src, plan: None)
+    c = new_customer()
+    imp = ready(c, "geodistsub--rebuild")
+    assert imp["status"] == "ready" and fetched == ["geodistsub--rebuild"], (imp.get("failure"), fetched)
+    shutil.rmtree(runtimes.builds_dir() / jobs.get_any(uuid.UUID(imp["id"]))["build_key"])
+    res = call(key_for(c), imp["operation"], imp["example_request"]["body"]["tasks"][0]["inputs"])
+    assert res["status"] == "ok", res
+    assert fetched == ["geodistsub--rebuild", "geodistsub--rebuild"]   # fetched again for the rebuild
+
+
+def test_a_rebuild_takes_a_released_wheel_only_if_the_import_did(monkeypatch, tmp_path):
+    """Release-first rules grew after many imports were made: rebuilding one of them must not switch it
+    from its source to a PyPI release (different code, maybe different results)."""
+    looked = []
+    monkeypatch.setattr(runtimes, "own_pypi_project", lambda *a, **k: looked.append(a[0]) or None)
+    shutil.copytree(FIXTURES / "geodist", tmp_path / "src")
+    plan = {"runtime": "python", "root": "", "repo_name": "geodist", "repo_full_name": "cognex-fixtures/geodist",
+            "python": {"build": False, "build_requires": [], "scripts": {}, "name": None}}
+    for source, expect in (("the repository's source tree", []), ("source", []),
+                           ("released wheel (PyPI)", ["cognex-fixtures/geodist"]), (None, ["cognex-fixtures/geodist"])):
+        looked.clear()
+        out = tmp_path / f"out-{len(source or 'new')}-{expect and 1}"
+        out.mkdir()
+        p = {**plan, **({"rebuild_source": source} if source else {})}
+        info = runtimes.python_build(tmp_path / "src", p, out, "abc", None)
+        assert info["module"] == "geodist" and looked == expect, (source, looked)

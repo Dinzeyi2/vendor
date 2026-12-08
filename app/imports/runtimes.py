@@ -455,7 +455,9 @@ def python_build(src: Path, plan: Dict[str, Any], out: Path, commit: str, pins: 
     site.mkdir()
     extra = list(plan.get("extra_requirements") or [])
     version = plan.get("version") or plan.get("version_hint") or "0.0.0"
-    if (plan.get("root_detected") or not py.get("build")) and plan.get("repo_full_name"):
+    # a rebuild of an existing import takes a released wheel here only if the import did (rebuild_source)
+    release_ok = not plan.get("rebuild_source") or str(plan["rebuild_source"]).startswith("released")
+    if (plan.get("root_detected") or not py.get("build")) and plan.get("repo_full_name") and release_ok:
         # No packaging at the repository's root: its own release on PyPI first (spotify/voyager, a C++
         # library with Python bindings in python/), then the python/ folder, then the plain source tree.
         declared = declared_pypi_names(src, _readme(src))

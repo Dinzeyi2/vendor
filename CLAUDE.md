@@ -179,6 +179,9 @@ is Ready, private to that customer.
 - Git submodules are source code for a build: the commit is fetched without them, and they are fetched only
   when the project will be built (`runtimes.prebuilt_release`: no compiled wheel of the project's own release for
   the workers). A build that falls back to the source after all fetches them then (`submodules_skipped`).
+- A rebuild of an existing import (its build cache was wiped, e.g. by a redeploy) reproduces what the import
+  recorded, whatever the import code does today: its submodules unless it skipped them, and a released wheel
+  only if its `package_source` was one (`private._build_for` passes `rebuild_source`).
 - No packaging at the repository's root (C++/Java/Python repos such as spotify/voyager): the repo's own
   PyPI release first (`runtimes.own_pypi_project`: only a project whose PyPI links point at this exact
   GitHub repo), else its package folder (`plan.PYTHON_SUBDIRS`: python/, py/, bindings/python/...).
