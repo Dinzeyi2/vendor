@@ -14,7 +14,9 @@ staging and on production; the credit checks run only where billing is on:
   4. repair: Dr. Patel away for a day; only Dr. Patel's slots that day change (re-checked locally)
   5. free slots around the month's bookings (none overlaps a booking or its buffer; fast), US holidays closed
   6. recurring slot templates (Thanksgiving left out) and one .ics calendar per person
-  7. a request with an unknown person: 400 with the reason, and free
+  7. the dental group end to end: its rules in plain English -> translate (the hand-written blocks, said back
+     in words) -> build -> the same checks as step 2 (skipped where the translator isn't configured)
+  8. a request with an unknown person: 400 with the reason, and free
 Prints PASS/FAIL per check; exit code 1 on any FAIL.
 """
 from __future__ import annotations
@@ -65,6 +67,50 @@ def http(method, url, headers=None, body=None, timeout=180):
             return e.code, None, time.monotonic() - t0
 
 
+def dental_checks(ok, req: dict, out: dict, pre: str = "") -> None:
+    """The acceptance points on a built dental month, re-checked locally (shared by build and translate)."""
+    p = parse(req)
+    assign = defaultdict(list)
+    for row in out["schedule"]:
+        assign[row["slot"]].append(row["person"])
+    local = checker.check(p, assign)
+    ok(pre + "independent re-check: no hard rule broken", not local["violations"],
+       "; ".join(v["words"] for v in local["violations"][:3]))
+    rows = out["schedule"]
+    from datetime import datetime
+    wd = lambda r: datetime.fromisoformat(r["start"]).weekday()  # noqa: E731
+    ok(pre + "Dr. Lee works Mon-Thu only", all(wd(r) < 4 for r in rows if r["person"] == "lee"))
+    tia = [r for r in rows if r["person"] == "tia"]
+    with_ok = all(any(o["person"] in ("patel", "kim") and o.get("location") == r.get("location")
+                      and o["start"] < r["end"] and r["start"] < o["end"] for o in rows) for r in tia)
+    ok(pre + "the trainee is always with Dr. Patel or Dr. Kim", tia and with_ok, f"{len(tia)} training slots")
+    sats = defaultdict(set)
+    for r in rows:
+        if wd(r) == 5:
+            sats[r["person"]].add(r["start"][:10])
+    ok(pre + "at most 2 Saturdays per person in the month", all(len(v) <= 2 for v in sats.values()),
+       ", ".join(f"{k} {len(v)}" for k, v in sorted(sats.items())))
+    chairs = defaultdict(list)
+    for r in rows:
+        if r.get("resource"):
+            chairs[r["resource"]].append((r["start"], r["end"]))
+    gaps = [(datetime.fromisoformat(b[0]) - datetime.fromisoformat(a[1])).total_seconds() / 60
+            for v in chairs.values() for a, b in zip(sorted(set(v)), sorted(set(v))[1:])
+            if a[0][:10] == b[0][:10]]
+    ok(pre + "15-minute buffer after each appointment", gaps and min(gaps) >= 15,
+       f"smallest gap {min(gaps):g} min" if gaps else "no gaps")
+    soft = [r for r in out["rules_met"] if r.get("soft")]
+    ok(pre + "patients keep the same hygienist (soft, reported)", soft and soft[0]["of"] > 0,
+       f"{soft[0]['kept']} of {soft[0]['of']} patients; soft score {out['soft_score']['percent']}%" if soft else "")
+    ok(pre + "every hard rule is reported met", all(r["met"] for r in out["rules_met"] if not r.get("soft")))
+
+
+DENTAL_TEXT = ("Every exam needs a dentist, every cleaning needs a hygienist, and every training session needs the "
+               "trainee. Keep 15 minutes free after every appointment on each chair. Dr. Lee only works Monday to "
+               "Thursday. The trainee always works with Dr. Patel or Dr. Kim. Nobody works more than 2 Saturdays a "
+               "month. Patients should keep the same hygienist when possible.")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("base", nargs="?")
@@ -112,39 +158,7 @@ def main() -> int:
        f"HTTP {st}, status {out.get('status') if isinstance(out, dict) else out}, {secs:.1f} s, "
        f"{len(req['slots'])} slots")
     if st == 200 and out.get("schedule"):
-        p = parse(req)
-        assign = defaultdict(list)
-        for row in out["schedule"]:
-            assign[row["slot"]].append(row["person"])
-        local = checker.check(p, assign)
-        ok("independent re-check: no hard rule broken", not local["violations"],
-           "; ".join(v["words"] for v in local["violations"][:3]))
-        rows = out["schedule"]
-        from datetime import datetime
-        wd = lambda r: datetime.fromisoformat(r["start"]).weekday()  # noqa: E731
-        ok("Dr. Lee works Mon-Thu only", all(wd(r) < 4 for r in rows if r["person"] == "lee"))
-        tia = [r for r in rows if r["person"] == "tia"]
-        with_ok = all(any(o["person"] in ("patel", "kim") and o.get("location") == r.get("location")
-                          and o["start"] < r["end"] and r["start"] < o["end"] for o in rows) for r in tia)
-        ok("the trainee is always with Dr. Patel or Dr. Kim", tia and with_ok, f"{len(tia)} training slots")
-        sats = defaultdict(set)
-        for r in rows:
-            if wd(r) == 5:
-                sats[r["person"]].add(r["start"][:10])
-        ok("at most 2 Saturdays per person in the month", all(len(v) <= 2 for v in sats.values()),
-           ", ".join(f"{k} {len(v)}" for k, v in sorted(sats.items())))
-        chairs = defaultdict(list)
-        for r in rows:
-            if r.get("resource"):
-                chairs[r["resource"]].append((r["start"], r["end"]))
-        gaps = [(datetime.fromisoformat(b[0]) - datetime.fromisoformat(a[1])).total_seconds() / 60
-                for v in chairs.values() for a, b in zip(sorted(set(v)), sorted(set(v))[1:])
-                if a[0][:10] == b[0][:10]]
-        ok("15-minute buffer after each appointment", gaps and min(gaps) >= 15, f"smallest gap {min(gaps):g} min")
-        soft = [r for r in out["rules_met"] if r.get("soft")]
-        ok("patients keep the same hygienist (soft, reported)", soft and soft[0]["of"] > 0,
-           f"{soft[0]['kept']} of {soft[0]['of']} patients; soft score {out['soft_score']['percent']}%")
-        ok("every hard rule is reported met", all(r["met"] for r in out["rules_met"] if not r.get("soft")))
+        dental_checks(ok, req, out)
     after = http("GET", f"{base}/v1/account/credits", site)[1]["balance"]
     if billing_on:
         ok("a build costs 2 credits", before - after == 2, f"{before} -> {after}")
@@ -256,6 +270,41 @@ def main() -> int:
         st, fixed, secs = http("POST", f"{base}/v1/schedule/build", pk, {**full, "rules": rules})
         ok("... and the first suggestion, applied, gives a schedule",
            st == 200 and fixed.get("status") in ("optimal", "feasible"), f"{fixed.get('status')}, {secs:.1f} s")
+
+    # the dental group end to end: its rules in plain English -> translate -> confirm -> build. The blocks must
+    # be the hand-written ones, and the schedule built from them must pass the same checks as above
+    month = samples.month(2026, 3)
+    context = {"people": month["people"], "resources": month["resources"], "slots": month["slots"],
+               "group_label": "patient"}
+    before_tr = http("GET", f"{base}/v1/account/credits", site)[1]["balance"]
+    st, tr, secs = http("POST", f"{base}/v1/schedule/translate", pk, {"text": DENTAL_TEXT, "context": context})
+    report["translate"] = tr
+    if st == 503:
+        print(f"[SKIP] translate: {(tr or {}).get('error')} on this server")
+    else:
+        good = st == 200 and tr.get("status") == "ready"
+        ok("translate: the dental rules in plain English", good,
+           f"HTTP {st}, {tr.get('status') if isinstance(tr, dict) else tr}, {secs:.1f} s, "
+           f"{len((tr or {}).get('added', []))} blocks")
+        if good:
+            from scripts.translator_eval import normal
+            got = sorted(normal(r) for r in tr["rules"])
+            want = sorted(normal(r) for r in month["rules"])
+            ok("... the blocks are the hand-written acceptance rules", got == want,
+               "" if got == want else f"missing {sorted(set(want) - set(got))}; extra {sorted(set(got) - set(want))}")
+            print("    confirm: " + tr["confirm"].replace("\n", "\n             "))
+            ok("... the confirmation says each rule in words, with patients",
+               tr["confirm"].startswith("Is this right?") and len(tr["words"]) == 8
+               and "each patient keeps the same hygienist" in tr["confirm"])
+            st, built, secs = http("POST", f"{base}/v1/schedule/build", pk, {**month, "rules": tr["rules"]})
+            report["translated_build"] = built
+            ok("... confirmed, the translated rules build", st == 200 and built.get("status") in ("optimal", "feasible"),
+               f"HTTP {st}, {built.get('status') if isinstance(built, dict) else built}, {secs:.1f} s")
+            if st == 200 and built.get("schedule"):
+                dental_checks(ok, {**month, "rules": tr["rules"]}, built, "... ")
+        after_tr = http("GET", f"{base}/v1/account/credits", site)[1]["balance"]
+        if billing_on:
+            ok("... translate costs 1 credit and the build 2", before_tr - after_tr == 3, f"{before_tr} -> {after_tr}")
 
     after = http("GET", f"{base}/v1/account/credits", site)[1]["balance"]
     bad = {**samples.dental_group(days=1), "rules": [{"rule": "available", "person": "dr-who"}]}

@@ -1,7 +1,7 @@
 # PLAN: Cognex Scheduling module
 
 Status: milestones 1-5 **approved, built and live in production** (merged to main as 61fc324). Milestone 6
-(the LLM translator, section 11) is **approved, in progress**: steps 1-3 done (Sonnet 5.5: 44/44 exact on the evaluation set, three runs on staging); step 4 next. The import engine is frozen: this plan
+(the LLM translator, section 11) is **approved, in progress**: steps 1-4 done (Sonnet 5.5: 44/44 exact on the evaluation set; the dental group end to end, text -> the 8 hand-written blocks -> build, passes in scripts/schedule_acceptance.py). Merge after a CLEAN staging_check. The import engine is frozen: this plan
 covers only the scheduling module.
 
 Goal: native Cognex endpoints that build, repair and explain schedules from rule blocks on CP-SAT, plus a fast
@@ -279,4 +279,6 @@ copy (types, enums, required fields); the full published schemas validate afterw
 - Sonnet 5.5, three runs: 44/44 exact each time, 0 invalid of 62 blocks, 6/6 must-ask cases asked, median 1.8-2 s,
   max 4.6 s. The default stays Sonnet 5.5 (the bar for switching to Opus is under 90%).
 - About 10 cases are close to the prompt's own examples; the other 34 are not and also pass.
+- After launch: add real user sentences to tests/translator_eval.json as they come in, especially the ones it
+  gets wrong.
 
