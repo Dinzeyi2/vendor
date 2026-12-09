@@ -8,6 +8,7 @@ Errors are {"error": code, "message": text}.
 """
 
 import logging
+import os
 import uuid
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlencode, urlsplit, urlunsplit, parse_qsl
@@ -143,7 +144,7 @@ def create_session(body: SessionRequest):
 
 
 @router.get("/auth/done", include_in_schema=False)
-def sign_in_done(login_code: str = "", error: str = ""):
+def sign_in_done(login_code: str = "", error: str = "", show: str = ""):
     """A plain page for trying the sign-in before the app exists: list this server's own address in
     APP_FRONTEND_ORIGINS and use return_to=<this server>/app/v1/auth/done. It shows who signed in and whether
     the calendar is connected (never a token)."""
@@ -156,12 +157,18 @@ def sign_in_done(login_code: str = "", error: str = ""):
         return HTMLResponse("<h1>This sign-in has expired</h1>", status_code=401)
     s = _db(store.new_session, user_id)
     who = _db(store.session, s["token"])
-    _db(store.end_session, s["token"])            # the page needs no session afterwards
+    keep = show == "session" and os.environ.get("APP_TEST_SESSIONS") == "1"
+    if not keep:
+        _db(store.end_session, s["token"])        # the page needs no session afterwards
     cal = _calendar(who["business_id"])
     biz = _db(store.business, who["business_id"])
-    return HTMLResponse(f"<h1>Signed in</h1><p>{html.escape(who['email'])}: {html.escape(biz['name'])} "
-                        f"({html.escape(biz['time_zone'])})</p><p>Google Calendar: <b>{html.escape(cal['status'])}"
-                        f"</b> ({html.escape(cal['email'] or '')})</p>")
+    page = (f"<h1>Signed in</h1><p>{html.escape(who['email'])}: {html.escape(biz['name'])} "
+            f"({html.escape(biz['time_zone'])})</p><p>Google Calendar: <b>{html.escape(cal['status'])}"
+            f"</b> ({html.escape(cal['email'] or '')})</p>")
+    if keep:   # testing before the app exists (APP_TEST_SESSIONS=1 on the server): your own session, shown once
+        page += ("<h2>Test session</h2><p>Put this line in your .env (it acts as you for 30 days; sign out with "
+                 "POST /app/v1/auth/logout):</p><pre>APP_TEST_SESSION=" + html.escape(s["token"]) + "</pre>")
+    return HTMLResponse(page, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/auth/logout")
@@ -357,3 +364,6 @@ async def cors(request: Request, call_next):
         resp.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
         resp.headers["Access-Control-Max-Age"] = "600"
     return resp
+
+
+from app.enduser import schedule_api  # noqa: E402,F401  (milestone 2 routes on the same router)

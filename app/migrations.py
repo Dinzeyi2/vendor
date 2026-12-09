@@ -412,6 +412,87 @@ CREATE INDEX app_rooms_business ON app_rooms (business_id);
 """
 
 
+V14_ENDUSER_SCHEDULES = """
+-- End-user app milestone 2: readable ids, opening hours, rule versions, proposals, schedules, and the link
+-- between our schedule and the Google calendars and events we write.
+ALTER TABLE app_staff ADD COLUMN ref TEXT;
+ALTER TABLE app_rooms ADD COLUMN ref TEXT;
+UPDATE app_staff SET ref = 's-' || substr(id::text, 1, 8) WHERE ref IS NULL;
+UPDATE app_rooms SET ref = 'r-' || substr(id::text, 1, 8) WHERE ref IS NULL;
+ALTER TABLE app_staff ALTER COLUMN ref SET NOT NULL;
+ALTER TABLE app_rooms ALTER COLUMN ref SET NOT NULL;
+CREATE UNIQUE INDEX app_staff_ref ON app_staff (business_id, ref);
+CREATE UNIQUE INDEX app_rooms_ref ON app_rooms (business_id, ref);
+CREATE TABLE app_hours (
+    business_id UUID PRIMARY KEY REFERENCES app_businesses (id) ON DELETE CASCADE,
+    slots       JSONB NOT NULL,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE app_rule_sets (
+    id          UUID PRIMARY KEY,
+    business_id UUID NOT NULL REFERENCES app_businesses (id) ON DELETE CASCADE,
+    version     INTEGER NOT NULL,
+    rules       JSONB NOT NULL,
+    text        TEXT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (business_id, version)
+);
+CREATE TABLE app_proposals (
+    id          UUID PRIMARY KEY,
+    business_id UUID NOT NULL REFERENCES app_businesses (id) ON DELETE CASCADE,
+    kind        TEXT NOT NULL,
+    request     JSONB NOT NULL,
+    result      JSONB NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at  TIMESTAMPTZ NOT NULL,
+    used_at     TIMESTAMPTZ
+);
+CREATE TABLE app_schedules (
+    id           UUID PRIMARY KEY,
+    business_id  UUID NOT NULL REFERENCES app_businesses (id) ON DELETE CASCADE,
+    from_date    DATE NOT NULL,
+    to_date      DATE NOT NULL,
+    rule_set_id  UUID,
+    status       TEXT NOT NULL CHECK (status IN ('draft', 'conflict', 'published', 'superseded')),
+    request      JSONB NOT NULL,
+    result       JSONB NOT NULL,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    published_at TIMESTAMPTZ
+);
+CREATE INDEX app_schedules_business ON app_schedules (business_id, created_at DESC);
+CREATE TABLE app_calendars (
+    business_id UUID NOT NULL REFERENCES app_businesses (id) ON DELETE CASCADE,
+    owner_kind  TEXT NOT NULL CHECK (owner_kind IN ('staff', 'room')),
+    owner_id    UUID NOT NULL,
+    calendar_id TEXT NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (business_id, owner_kind, owner_id)
+);
+CREATE TABLE app_event_links (
+    business_id  UUID NOT NULL REFERENCES app_businesses (id) ON DELETE CASCADE,
+    key          TEXT NOT NULL,
+    day          DATE NOT NULL,
+    calendar_id  TEXT NOT NULL,
+    event_id     TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    schedule_id  UUID,
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (business_id, key)
+);
+CREATE INDEX app_event_links_day ON app_event_links (business_id, day);
+CREATE TABLE app_publish_jobs (
+    id          UUID PRIMARY KEY,
+    business_id UUID NOT NULL REFERENCES app_businesses (id) ON DELETE CASCADE,
+    schedule_id UUID NOT NULL,
+    status      TEXT NOT NULL CHECK (status IN ('queued', 'running', 'done', 'error')),
+    counts      JSONB NOT NULL DEFAULT '{}',
+    error       TEXT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at TIMESTAMPTZ
+);
+"""
+
+
 MIGRATIONS: List[Tuple[int, str, str]] = [
     (1, "accounts_keys_usage", V1_ACCOUNTS_KEYS_USAGE),
     (2, "prepaid_credits", V2_PREPAID_CREDITS),
@@ -426,6 +507,7 @@ MIGRATIONS: List[Tuple[int, str, str]] = [
     (11, "import_goal", V11_IMPORT_GOAL),
     (12, "catalog_collections", V12_CATALOG_COLLECTIONS),
     (13, "enduser_accounts", V13_ENDUSER_ACCOUNTS),
+    (14, "enduser_schedules", V14_ENDUSER_SCHEDULES),
 ]
 
 

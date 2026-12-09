@@ -340,3 +340,21 @@ def test_the_operator_can_check_a_connection_without_seeing_a_token(fake, monkey
                       headers={"X-API-Key": "wrong"}).status_code in (401, 403)
     assert client.get("/v1/admin/app/connection", params={"email": "nobody@example.com"},
                       headers={"X-API-Key": "operator-test-key"}).status_code == 404
+
+
+def test_the_test_page_shows_a_session_only_when_the_server_allows_it(fake, monkeypatch):
+    monkeypatch.setenv("APP_FRONTEND_ORIGINS", f"{APP}, https://testserver")
+
+    def page(show):
+        fake.grant("g-show", "show@example.com")
+        r = start(return_to=f"https://testserver/app/v1/auth/done?show={show}")
+        cb = client.get("/app/v1/auth/google/callback", params=fake.consent(r.headers["location"]),
+                        follow_redirects=False)
+        return client.get(cb.headers["location"].replace("https://testserver", "")).text
+
+    assert "APP_TEST_SESSION=" not in page("session")                  # off unless the server says so
+    monkeypatch.setenv("APP_TEST_SESSIONS", "1")
+    text = page("session")
+    token = text.split("APP_TEST_SESSION=")[1].split("<")[0]
+    assert client.get("/app/v1/me", headers=auth(token)).json()["user"]["email"] == "show@example.com"
+    assert "APP_TEST_SESSION=" not in page("")

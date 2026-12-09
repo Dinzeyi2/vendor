@@ -3,6 +3,8 @@ business; ids come from the session, never from the browser."""
 from __future__ import annotations
 
 import hashlib
+import json
+import re
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -181,8 +183,16 @@ def set_status(business_id: uuid.UUID, status: str, drop_token: bool = False) ->
 
 
 # -- staff and rooms ---------------------------------------------------------------------------------
-TABLES = {"staff": ("app_staff", ("name", "email", "skills", "active")),
-          "rooms": ("app_rooms", ("name", "type", "location"))}
+TABLES = {"staff": ("app_staff", ("ref", "name", "email", "skills", "active")),
+          "rooms": ("app_rooms", ("ref", "name", "type", "location"))}
+TITLES = {"dr", "doctor", "mr", "mrs", "ms", "miss", "mx", "prof", "nurse"}
+
+
+def _slug(name: str, fallback: str) -> str:
+    """A short readable id from a name ("Dr. Lee" -> "lee", "Chair 1" -> "chair-1"): used in rule blocks, so the
+    translator and the plain words can name things. Set once; renaming keeps it."""
+    words = [w for w in re.findall(r"[a-z0-9]+", name.lower()) if w not in TITLES]
+    return "-".join(words)[:40].strip("-") or fallback
 
 
 def _row(kind: str, row) -> Dict[str, Any]:
@@ -205,8 +215,14 @@ def list_items(kind: str, business_id: uuid.UUID) -> List[Dict[str, Any]]:
 
 def add_item(kind: str, business_id: uuid.UUID, fields: Dict[str, Any]) -> Dict[str, Any]:
     table, cols = TABLES[kind]
-    given = {k: v for k, v in fields.items() if k in cols and v is not None}
+    given = {k: v for k, v in fields.items() if k in cols and k != "ref" and v is not None}
+    base = _slug(given.get("name", ""), "staff" if kind == "staff" else "room")
     with db.pool().connection() as conn:
+        taken = {r[0] for r in conn.execute(f"SELECT ref FROM {table} WHERE business_id = %s", (business_id,))}
+        ref, n = base, 2
+        while ref in taken:
+            ref, n = f"{base}-{n}", n + 1
+        given = {"ref": ref, **given}
         row = conn.execute(f"INSERT INTO {table} (id, business_id, {', '.join(given)}) VALUES (%s, %s"
                            f"{', %s' * len(given)}) RETURNING id, {', '.join(cols)}, created_at",
                            (uuid.uuid4(), business_id, *given.values())).fetchone()
@@ -216,7 +232,7 @@ def add_item(kind: str, business_id: uuid.UUID, fields: Dict[str, Any]) -> Dict[
 def update_item(kind: str, business_id: uuid.UUID, item_id: uuid.UUID,
                 fields: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     table, cols = TABLES[kind]
-    sets = {k: v for k, v in fields.items() if k in cols}
+    sets = {k: v for k, v in fields.items() if k in cols and k != "ref"}
     with db.pool().connection() as conn:
         if sets:
             row = conn.execute(f"UPDATE {table} SET {', '.join(f'{k} = %s' for k in sets)} WHERE id = %s AND "
@@ -233,3 +249,192 @@ def delete_item(kind: str, business_id: uuid.UUID, item_id: uuid.UUID) -> bool:
     with db.pool().connection() as conn:
         n = conn.execute(f"DELETE FROM {table} WHERE id = %s AND business_id = %s", (item_id, business_id)).rowcount
     return n > 0
+
+
+# -- milestone 2: hours, rules, proposals, schedules, calendars, event links, publish jobs ----------------------
+def hours(business_id: uuid.UUID) -> List[Dict[str, Any]]:
+    with db.pool().connection() as conn:
+        row = conn.execute("SELECT slots FROM app_hours WHERE business_id = %s", (business_id,)).fetchone()
+    return row[0] if row else []
+
+
+def set_hours(business_id: uuid.UUID, slots: List[Dict[str, Any]]) -> None:
+    with db.pool().connection() as conn:
+        conn.execute("INSERT INTO app_hours (business_id, slots) VALUES (%s, %s) ON CONFLICT (business_id) DO UPDATE "
+                     "SET slots = EXCLUDED.slots, updated_at = now()", (business_id, json.dumps(slots)))
+
+
+def rule_set(business_id: uuid.UUID) -> Optional[Dict[str, Any]]:
+    """The current rules (the newest version), or None."""
+    with db.pool().connection() as conn:
+        row = conn.execute("SELECT id, version, rules, text, created_at FROM app_rule_sets WHERE business_id = %s "
+                           "ORDER BY version DESC LIMIT 1", (business_id,)).fetchone()
+    if row is None:
+        return None
+    return {"id": row[0], "version": row[1], "rules": row[2], "text": row[3], "created_at": row[4].isoformat()}
+
+
+def save_rule_set(business_id: uuid.UUID, rules: List[Dict[str, Any]], text: Optional[str]) -> Dict[str, Any]:
+    with db.pool().connection() as conn:
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"rules:{business_id}",))
+        v = conn.execute("SELECT coalesce(max(version), 0) + 1 FROM app_rule_sets WHERE business_id = %s",
+                         (business_id,)).fetchone()[0]
+        conn.execute("INSERT INTO app_rule_sets (id, business_id, version, rules, text) VALUES (%s, %s, %s, %s, %s)",
+                     (uuid.uuid4(), business_id, v, json.dumps(rules), text))
+    return rule_set(business_id)
+
+
+def new_proposal(business_id: uuid.UUID, kind: str, request: Dict[str, Any], result: Dict[str, Any]) -> uuid.UUID:
+    pid = uuid.uuid4()
+    with db.pool().connection() as conn:
+        conn.execute("DELETE FROM app_proposals WHERE expires_at < now() - interval '7 days'")
+        conn.execute("INSERT INTO app_proposals (id, business_id, kind, request, result, expires_at) VALUES "
+                     "(%s, %s, %s, %s, %s, now() + interval '1 day')",
+                     (pid, business_id, kind, json.dumps(request), json.dumps(result)))
+    return pid
+
+
+def proposal(business_id: uuid.UUID, pid: uuid.UUID, kind: str) -> Optional[Dict[str, Any]]:
+    """A live proposal of this business (not used, not expired)."""
+    with db.pool().connection() as conn:
+        row = conn.execute("SELECT request, result FROM app_proposals WHERE id = %s AND business_id = %s AND kind = %s "
+                           "AND used_at IS NULL AND expires_at > now()", (pid, business_id, kind)).fetchone()
+    return {"id": pid, "request": row[0], "result": row[1]} if row else None
+
+
+def update_proposal(pid: uuid.UUID, request: Dict[str, Any], result: Dict[str, Any]) -> None:
+    with db.pool().connection() as conn:
+        conn.execute("UPDATE app_proposals SET request = %s, result = %s WHERE id = %s",
+                     (json.dumps(request), json.dumps(result), pid))
+
+
+def use_proposal(business_id: uuid.UUID, pid: uuid.UUID) -> bool:
+    with db.pool().connection() as conn:
+        n = conn.execute("UPDATE app_proposals SET used_at = now() WHERE id = %s AND business_id = %s AND used_at IS NULL",
+                         (pid, business_id)).rowcount
+    return n > 0
+
+
+def save_schedule(business_id: uuid.UUID, from_date, to_date, rule_set_id, status: str, request: Dict[str, Any],
+                  result: Dict[str, Any]) -> uuid.UUID:
+    sid = uuid.uuid4()
+    with db.pool().connection() as conn:
+        conn.execute("INSERT INTO app_schedules (id, business_id, from_date, to_date, rule_set_id, status, request, "
+                     "result) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                     (sid, business_id, from_date, to_date, rule_set_id, status, json.dumps(request), json.dumps(result)))
+    return sid
+
+
+def schedule(business_id: uuid.UUID, sid: uuid.UUID) -> Optional[Dict[str, Any]]:
+    with db.pool().connection() as conn:
+        row = conn.execute("SELECT id, from_date, to_date, rule_set_id, status, request, result, created_at, "
+                           "published_at FROM app_schedules WHERE id = %s AND business_id = %s",
+                           (sid, business_id)).fetchone()
+    return _schedule_row(row) if row else None
+
+
+def latest_schedule(business_id: uuid.UUID, day=None, published_only: bool = False) -> Optional[Dict[str, Any]]:
+    """The newest schedule (covering `day` if given)."""
+    where, args = "business_id = %s", [business_id]
+    if day is not None:
+        where += " AND from_date <= %s AND to_date >= %s"
+        args += [day, day]
+    where += " AND status = 'published'" if published_only else " AND status <> 'superseded'"
+    with db.pool().connection() as conn:
+        row = conn.execute("SELECT id, from_date, to_date, rule_set_id, status, request, result, created_at, "
+                           f"published_at FROM app_schedules WHERE {where} ORDER BY created_at DESC LIMIT 1",
+                           args).fetchone()
+    return _schedule_row(row) if row else None
+
+
+def _schedule_row(row) -> Dict[str, Any]:
+    return {"id": row[0], "from": row[1], "to": row[2], "rule_set_id": row[3], "status": row[4], "request": row[5],
+            "result": row[6], "created_at": row[7].isoformat(), "published_at": row[8].isoformat() if row[8] else None}
+
+
+def mark_published(business_id: uuid.UUID, sid: uuid.UUID) -> None:
+    with db.pool().connection() as conn:
+        row = conn.execute("SELECT from_date, to_date FROM app_schedules WHERE id = %s", (sid,)).fetchone()
+        conn.execute("UPDATE app_schedules SET status = 'superseded' WHERE business_id = %s AND id <> %s AND "
+                     "status IN ('published', 'draft') AND from_date <= %s AND to_date >= %s",
+                     (business_id, sid, row[1], row[0]))
+        conn.execute("UPDATE app_schedules SET status = 'published', published_at = now() WHERE id = %s", (sid,))
+
+
+def calendars(business_id: uuid.UUID) -> Dict[tuple, str]:
+    """{(owner_kind, owner_id): Google calendar id}."""
+    with db.pool().connection() as conn:
+        rows = conn.execute("SELECT owner_kind, owner_id, calendar_id FROM app_calendars WHERE business_id = %s",
+                            (business_id,)).fetchall()
+    return {(k, oid): cid for k, oid, cid in rows}
+
+
+def save_calendar(business_id: uuid.UUID, kind: str, owner_id: uuid.UUID, calendar_id: str) -> None:
+    with db.pool().connection() as conn:
+        conn.execute("INSERT INTO app_calendars (business_id, owner_kind, owner_id, calendar_id) VALUES (%s, %s, %s, %s) "
+                     "ON CONFLICT (business_id, owner_kind, owner_id) DO UPDATE SET calendar_id = EXCLUDED.calendar_id",
+                     (business_id, kind, owner_id, calendar_id))
+
+
+def forget_calendars(business_id: uuid.UUID) -> None:
+    with db.pool().connection() as conn:
+        conn.execute("DELETE FROM app_event_links WHERE business_id = %s", (business_id,))
+        conn.execute("DELETE FROM app_calendars WHERE business_id = %s", (business_id,))
+
+
+def event_links(business_id: uuid.UUID, first_day, last_day) -> Dict[str, Dict[str, Any]]:
+    with db.pool().connection() as conn:
+        rows = conn.execute("SELECT key, day, calendar_id, event_id, content_hash FROM app_event_links "
+                            "WHERE business_id = %s AND day BETWEEN %s AND %s", (business_id, first_day, last_day)).fetchall()
+    return {k: {"day": d, "calendar_id": c, "event_id": e, "hash": h} for k, d, c, e, h in rows}
+
+
+def save_link(business_id: uuid.UUID, key: str, day, calendar_id: str, event_id: str, content_hash: str,
+              schedule_id: uuid.UUID) -> None:
+    with db.pool().connection() as conn:
+        conn.execute("INSERT INTO app_event_links (business_id, key, day, calendar_id, event_id, content_hash, "
+                     "schedule_id) VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (business_id, key) DO UPDATE SET "
+                     "day = EXCLUDED.day, calendar_id = EXCLUDED.calendar_id, event_id = EXCLUDED.event_id, "
+                     "content_hash = EXCLUDED.content_hash, schedule_id = EXCLUDED.schedule_id, updated_at = now()",
+                     (business_id, key, day, calendar_id, event_id, content_hash, schedule_id))
+
+
+def drop_link(business_id: uuid.UUID, key: str) -> None:
+    with db.pool().connection() as conn:
+        conn.execute("DELETE FROM app_event_links WHERE business_id = %s AND key = %s", (business_id, key))
+
+
+def drop_calendar_links(business_id: uuid.UUID, calendar_id: str) -> None:
+    with db.pool().connection() as conn:
+        conn.execute("DELETE FROM app_event_links WHERE business_id = %s AND calendar_id = %s", (business_id, calendar_id))
+
+
+def new_publish_job(business_id: uuid.UUID, schedule_id: uuid.UUID) -> Optional[uuid.UUID]:
+    """A queued job, or None while another publish of this business is still running."""
+    jid = uuid.uuid4()
+    with db.pool().connection() as conn:
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"publish:{business_id}",))
+        busy = conn.execute("SELECT 1 FROM app_publish_jobs WHERE business_id = %s AND status IN ('queued', 'running') "
+                            "AND created_at > now() - interval '30 minutes'", (business_id,)).fetchone()
+        if busy:
+            return None
+        conn.execute("INSERT INTO app_publish_jobs (id, business_id, schedule_id, status) VALUES (%s, %s, %s, 'queued')",
+                     (jid, business_id, schedule_id))
+    return jid
+
+
+def set_job(jid: uuid.UUID, status: str, counts: Optional[Dict[str, Any]] = None, error: Optional[str] = None) -> None:
+    with db.pool().connection() as conn:
+        conn.execute("UPDATE app_publish_jobs SET status = %s, counts = coalesce(%s, counts), error = %s, "
+                     "finished_at = CASE WHEN %s IN ('done', 'error') THEN now() ELSE NULL END WHERE id = %s",
+                     (status, json.dumps(counts) if counts is not None else None, error, status, jid))
+
+
+def job(business_id: uuid.UUID, jid: uuid.UUID) -> Optional[Dict[str, Any]]:
+    with db.pool().connection() as conn:
+        row = conn.execute("SELECT id, schedule_id, status, counts, error, created_at, finished_at FROM app_publish_jobs "
+                           "WHERE id = %s AND business_id = %s", (jid, business_id)).fetchone()
+    if row is None:
+        return None
+    return {"id": str(row[0]), "schedule_id": str(row[1]), "status": row[2], "counts": row[3], "error": row[4],
+            "created_at": row[5].isoformat(), "finished_at": row[6].isoformat() if row[6] else None}

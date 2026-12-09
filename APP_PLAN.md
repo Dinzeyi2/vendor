@@ -1,6 +1,6 @@
 # APP PLAN: the end-user scheduling app (backend)
 
-Status: **approved** (with one Google sign-in for the account and the calendar). Milestone 1 built (accounts + Google sign-in); waiting for the Google client settings on staging to test a real sign-in. The frontend is built separately in Lovable; this plan covers only
+Status: **approved** (with one Google sign-in for the account and the calendar). Milestone 1 live on production (a real Google sign-in tested). Milestone 2 built. The frontend is built separately in Lovable; this plan covers only
 the backend it calls. The import engine stays frozen. The Cognex scheduling module (build, repair, free_slots,
 translate) is used as it is.
 
@@ -264,6 +264,30 @@ Every endpoint needs `Authorization: Bearer <session token>`, except sign-in and
   records `event_links`. Re-publishing changes only what changed.
 - Staging acceptance: the dental group, end to end, into a test Google account. Then re-read the calendars and
   re-check them against the rules.
+
+**M2 as built**
+- Staff and rooms get a readable id from their name when created (`lee`, `chair-1`). Rule blocks use it,
+  and renaming someone keeps it.
+- Hours: `PUT /app/v1/hours {"slots": [{"type", "room_id", "days", "times": [{"start", "end"}]}]}`. These become
+  weekly slot templates for the dates being built; public holidays come from the business's country.
+- Rules: `describe` stores a proposal; `answer` sends answers by question id; `confirm` saves a new rule
+  version. The model sees the staff, rooms, slot types and locations.
+- Build: runs in the scheduling worker (20 s). It answers with the days and shifts in words, or the
+  conflict with suggestions.
+- Publish (a background job, `GET /app/v1/schedule/publish/{job_id}`):
+  - one calendar per active staff member and per room;
+  - staff: one event per shift (assignments less than 60 minutes apart), with the appointments listed inside;
+  - rooms: one event per appointment;
+  - staff with an email are guests, with `sendUpdates: none`;
+  - events are updated in place by key, unchanged ones are skipped (content hash), and calendars deleted
+    by hand are recreated;
+  - rate limits are retried with backoff.
+- Check: `GET /app/v1/schedule/{id}/check` reads the staff calendars back from Google, rebuilds who works
+  which slot from the events, and runs the independent checker. `DELETE /app/v1/calendars` removes our
+  calendars from Google.
+- Testing before the Lovable app: with `APP_TEST_SESSIONS=1` on the server, the test page
+  (`/app/v1/auth/done?show=session`) shows your own session once, for `APP_TEST_SESSION` in `.env`.
+  `scripts/app_acceptance.py` runs the whole flow against real Google.
 
 **M3. Repair by chat**
 - A small extension of the translator: besides rule blocks, it can write one-off **changes** (person away for a

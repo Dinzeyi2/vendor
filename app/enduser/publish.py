@@ -1,0 +1,165 @@
+"""Writing a schedule into Google Calendar (a background job), checking it back, and removing our calendars.
+
+Publishing makes the calendars match the schedule for its dates: one calendar per active staff member and per
+room (created once, recreated if deleted in Google); events created, updated in place (same key) or deleted;
+unchanged events are left alone (content hash). Staff are guests with sendUpdates=none: no email per change.
+"""
+from __future__ import annotations
+
+import logging
+import threading
+import uuid
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, time as dtime, timedelta
+from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
+
+from app.enduser import connection, gcal, schedule as S, store
+
+log = logging.getLogger("cognex.enduser.publish")
+WORKERS = 4
+
+
+def start(business_id: uuid.UUID, schedule_id: uuid.UUID) -> Optional[uuid.UUID]:
+    """Queue the job and run it in a background thread; None while another publish is running."""
+    jid = store.new_publish_job(business_id, schedule_id)
+    if jid is not None:
+        threading.Thread(target=run, args=(business_id, schedule_id, jid), daemon=True,
+                         name=f"publish-{jid}").start()
+    return jid
+
+
+def run(business_id: uuid.UUID, schedule_id: uuid.UUID, jid: uuid.UUID, client: Optional[gcal.Client] = None) -> None:
+    store.set_job(jid, "running")
+    try:
+        counts = publish(business_id, schedule_id, client or gcal.Client(business_id))
+        store.set_job(jid, "done", counts)
+    except connection.NeedsReconnect:
+        store.set_job(jid, "error", error="needs_reconnect: sign in with Google again to reconnect the calendar")
+    except Exception as exc:  # noqa: BLE001 - reported on the job
+        log.exception("publish %s failed", jid)
+        store.set_job(jid, "error", error=f"{type(exc).__name__}: {str(exc)[:300]}")
+
+
+def _owners(business_id: uuid.UUID):
+    staff = [s for s in store.list_items("staff", business_id)]
+    rooms = store.list_items("rooms", business_id)
+    return staff, rooms
+
+
+def publish(business_id: uuid.UUID, schedule_id: uuid.UUID, client: gcal.Client) -> Dict[str, int]:
+    business = store.business(business_id)
+    sched = store.schedule(business_id, schedule_id)
+    if sched is None or sched["status"] == "conflict":
+        raise ValueError("this schedule can't be published")
+    staff, rooms = _owners(business_id)
+    owners = {("staff", s["id"]): s for s in staff if s["active"]} | {("room", r["id"]): r for r in rooms}
+    cals = {(k, str(o)): c for (k, o), c in store.calendars(business_id).items()}
+    lock = threading.Lock()
+
+    def calendar_for(kind: str, owner_id: str, fresh: bool = False) -> str:
+        with lock:
+            if fresh or (kind, owner_id) not in cals:
+                cid = client.create_calendar(S.calendar_name(owners[(kind, owner_id)], business),
+                                             business["time_zone"], "Written by Cognex Scheduling")
+                store.save_calendar(business_id, kind, uuid.UUID(owner_id), cid)
+                cals[(kind, owner_id)] = cid
+            return cals[(kind, owner_id)]
+
+    links = store.event_links(business_id, sched["from"], sched["to"])
+    for kind, owner_id in owners:                       # one calendar per staff member and per room
+        cid = cals.get((kind, owner_id))
+        if cid and not client.calendar_exists(cid):     # deleted by hand in Google: make it again, rewrite its events
+            calendar_for(kind, owner_id, fresh=True)
+            store.drop_calendar_links(business_id, cid)
+            links = {k: v for k, v in links.items() if v["calendar_id"] != cid}
+        calendar_for(kind, owner_id)
+    wanted = {e["key"]: e for e in S.events(business, [s for s in staff if s["active"]], rooms,
+                                            sched["result"].get("schedule", []))}
+    counts: Counter = Counter()
+
+    def count(what: str) -> None:
+        with lock:
+            counts[what] += 1
+
+    def put(e: Dict[str, Any]) -> None:
+        owner = (e["kind"], e["owner_id"])
+        link = links.get(e["key"])
+        cid = calendar_for(*owner)
+        if link and link["hash"] == e["hash"] and link["calendar_id"] == cid:
+            count("unchanged")
+            return
+        if link and link["calendar_id"] == cid:
+            try:
+                client.update_event(cid, link["event_id"], e["body"])
+                store.save_link(business_id, e["key"], e["day"], cid, link["event_id"], e["hash"], schedule_id)
+                count("updated")
+                return
+            except gcal.Gone:                           # deleted by hand: write it again
+                pass
+        elif link:
+            client.delete_event(link["calendar_id"], link["event_id"])
+        try:
+            eid = client.insert_event(cid, e["body"])
+        except gcal.Gone:                               # the calendar itself was deleted in Google
+            cid = calendar_for(*owner, fresh=True)
+            eid = client.insert_event(cid, e["body"])
+        store.save_link(business_id, e["key"], e["day"], cid, eid, e["hash"], schedule_id)
+        count("created")
+
+    def drop(key: str) -> None:
+        link = links[key]
+        client.delete_event(link["calendar_id"], link["event_id"])
+        store.drop_link(business_id, key)
+        count("deleted")
+
+    with ThreadPoolExecutor(WORKERS) as pool:
+        list(pool.map(put, wanted.values()))
+        list(pool.map(drop, [k for k in links if k not in wanted]))
+    store.mark_published(business_id, schedule_id)
+    return {**{k: 0 for k in ("created", "updated", "deleted", "unchanged")}, **dict(counts),
+            "calendars": len(owners), "google_calls": client.calls}
+
+
+def check(business_id: uuid.UUID, schedule_id: uuid.UUID, client: Optional[gcal.Client] = None) -> Dict[str, Any]:
+    """Reads the staff calendars back from Google for the schedule's dates, rebuilds who works which slot from
+    the events, and checks it against the schedule and against every rule (the independent checker)."""
+    from app.scheduling import check as checker
+    from app.scheduling.problem import parse
+    client = client or gcal.Client(business_id)
+    business = store.business(business_id)
+    sched = store.schedule(business_id, schedule_id)
+    staff, _ = _owners(business_id)
+    cals = store.calendars(business_id)
+    tz = ZoneInfo(business["time_zone"])
+    t0 = datetime.combine(sched["from"], dtime(0), tz).isoformat()
+    t1 = datetime.combine(sched["to"] + timedelta(days=1), dtime(0), tz).isoformat()
+    by_staff = {}
+    found = 0
+    for s in staff:
+        cid = cals.get(("staff", uuid.UUID(s["id"])))
+        if cid and s["active"]:
+            evs = client.list_events(cid, t0, t1)
+            found += len(evs)
+            by_staff[s["ref"]] = evs
+    got = S.assignments_from_events(by_staff)
+    want: Dict[str, List[str]] = {}
+    for r in sched["result"].get("schedule", []):
+        want.setdefault(r["slot"], []).append(r["person"])
+    same = {k: sorted(v) for k, v in got.items()} == {k: sorted(v) for k, v in want.items()}
+    p = parse(sched["request"])
+    local = checker.check(p, got)
+    return {"events_read": found, "matches_schedule": same,
+            "rules_broken": [v["words"] for v in local["violations"]],
+            "slots": len(want)}
+
+
+def remove_calendars(business_id: uuid.UUID, client: Optional[gcal.Client] = None) -> int:
+    """Deletes every calendar we created for this business from Google, and forgets them."""
+    client = client or gcal.Client(business_id)
+    cals = store.calendars(business_id)
+    for cid in cals.values():
+        client.delete_calendar(cid)
+    store.forget_calendars(business_id)
+    return len(cals)

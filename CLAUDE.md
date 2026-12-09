@@ -89,7 +89,7 @@ opaque session token (only its hash stored; 30 days idle, 90 max). The user and 
 session. `connection.access_token()` refreshes Google access tokens (memory only) and marks `needs_reconnect` on
 `invalid_grant`. Errors are `{"error", "message"}`; CORS only for `APP_FRONTEND_ORIGINS` on `/app/`. Settings:
 `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `APP_TOKEN_KEY`, `APP_FRONTEND_ORIGINS` (else 503
-`app_not_configured`). Tests: `tests/test_enduser.py` (fake Google, real Postgres).
+`app_not_configured`). Tests: `tests/test_enduser.py` (fake Google, real Postgres). Milestone 2 (`schedule.py`, `publish.py`, `gcal.py`, `schedule_api.py`): hours -> slot templates, rules via translate (proposals, confirmed rule versions), build in the scheduling worker, publish as a background job (one calendar per staff member and room, one event per shift with its appointments, one per room appointment, `sendUpdates: none`, idempotent by `cognex_key` + content hash, calendars deleted by hand recreated), and the read-back check. Staff and rooms carry a readable `ref` used in rule blocks. Tests: `tests/test_enduser_m2.py` (fake Google Calendar); real Google: `scripts/app_acceptance.py` with `APP_TEST_SESSION`.
 
 ## Adding a GitHub repo
 
