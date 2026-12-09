@@ -309,6 +309,39 @@ _crud("staff", StaffIn, StaffPatch)
 _crud("rooms", RoomIn, RoomPatch)
 
 
+# -- operator diagnostics (registered in main.py behind the operator key) ------------------------------------
+def connection_check(email: str) -> Dict[str, Any]:
+    """Is this user's Google connection stored and usable? Never returns a token: whether one is stored, whether
+    it decrypts with APP_TOKEN_KEY, and whether Google accepts it for a fresh access token."""
+    who = _db(store.business_of_email, email)
+    if who is None:
+        raise AppError(404, "not_found", "no user with that email")
+    bid = who["business_id"]
+    c = _db(store.connection, bid)
+    out: Dict[str, Any] = {"user": {"created_at": who["created_at"], "last_login_at": who["last_login_at"]},
+                           "business": _db(store.business, bid), "connection": None}
+    if c is None:
+        return out
+    try:
+        decrypts = _db(store.refresh_token, bid) is not None
+    except Exception:   # noqa: BLE001 - e.g. APP_TOKEN_KEY changed since the token was stored
+        decrypts = False
+    access = "not_tried"
+    if decrypts and c["status"] == "ok":
+        connection.forget(bid)
+        try:
+            connection.access_token(bid)
+            access = "ok"
+        except connection.NeedsReconnect:
+            access = "needs_reconnect"
+        except Exception as exc:  # noqa: BLE001
+            access = f"error: {type(exc).__name__}"
+    out["connection"] = {"status": c["status"], "google_email": c["email"], "scopes": c["scopes"],
+                         "token_stored": c["has_token"], "token_decrypts": decrypts, "calendar_access": access,
+                         "updated_at": c["updated_at"]}
+    return out
+
+
 # -- CORS for the Lovable app (only its own origins, only on /app/) ---------------------------------------
 async def cors(request: Request, call_next):
     origin = request.headers.get("origin")

@@ -304,6 +304,12 @@ def _collections_call(fn, *args):
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="catalog store unavailable") from None
 
 
+@app.get("/v1/admin/app/connection", dependencies=[Depends(require_operator)], include_in_schema=False)
+def admin_app_connection(email: str):
+    """The end-user app: is this user's Google connection stored and usable (operator; never shows a token)."""
+    return enduser_api.connection_check(email)
+
+
 @app.get("/v1/admin/collections", dependencies=[Depends(require_operator)], include_in_schema=False)
 def admin_collections():
     """Every catalog collection with its items (operator)."""

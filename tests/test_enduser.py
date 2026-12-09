@@ -324,3 +324,19 @@ def test_the_test_landing_page_shows_who_signed_in(fake, monkeypatch):
     page = client.get(cb.headers["location"].replace("https://testserver", ""))
     assert page.status_code == 200 and "page@example.com" in page.text and "<b>ok</b>" in page.text
     assert "cas_" not in page.text
+
+
+def test_the_operator_can_check_a_connection_without_seeing_a_token(fake, monkeypatch):
+    monkeypatch.setenv("API_KEY", "operator-test-key")
+    token, _ = sign_in(fake, sub="g-diag", email="Diag@Example.com")
+    r = client.get("/v1/admin/app/connection", params={"email": "diag@example.com"},
+                   headers={"X-API-Key": "operator-test-key"})
+    assert r.status_code == 200, r.text
+    c = r.json()["connection"]
+    assert c["status"] == "ok" and c["token_stored"] and c["token_decrypts"] and c["calendar_access"] == "ok"
+    assert c["scopes"] == sorted(["openid", "email", "profile", CAL])
+    assert "1//" not in r.text and "ya29" not in r.text
+    assert client.get("/v1/admin/app/connection", params={"email": "diag@example.com"},
+                      headers={"X-API-Key": "wrong"}).status_code in (401, 403)
+    assert client.get("/v1/admin/app/connection", params={"email": "nobody@example.com"},
+                      headers={"X-API-Key": "operator-test-key"}).status_code == 404

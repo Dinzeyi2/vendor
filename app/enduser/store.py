@@ -124,6 +124,18 @@ def update_business(business_id: uuid.UUID, fields: Dict[str, Any]) -> Dict[str,
     return business(business_id)
 
 
+def business_of_email(email: str) -> Optional[Dict[str, Any]]:
+    """The user with this Google email and their business (operator diagnostics)."""
+    with db.pool().connection() as conn:
+        row = conn.execute("SELECT u.id, u.created_at, u.last_login_at, b.id FROM app_users u "
+                           "JOIN app_businesses b ON b.owner_id = u.id WHERE lower(u.email) = lower(%s)",
+                           (email,)).fetchone()
+    if row is None:
+        return None
+    return {"user_id": row[0], "created_at": row[1].isoformat(), "last_login_at": row[2].isoformat(),
+            "business_id": row[3]}
+
+
 def delete_user(user_id: uuid.UUID) -> None:
     with db.pool().connection() as conn:
         conn.execute("DELETE FROM app_users WHERE id = %s", (user_id,))
