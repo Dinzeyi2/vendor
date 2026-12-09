@@ -187,10 +187,14 @@ def main() -> int:
                "; ".join(v["words"] for v in local["violations"][:3]))
             ok("... Dr. Patel isn't scheduled that day",
                not [r for r in rep["schedule"] if r["person"] == "patel" and r["start"].startswith(day)])
-            ok("... only that day changes, and only Dr. Patel's slots",
-               all(c["start"].startswith(day) for c in rep["changes"])
-               and rep["changed_assignments"] == 2 * len(had) and rep.get("fewest_changes_proven") is True,
-               f"{len(had)} of Dr. Patel's slots; " + " | ".join(c["words"] for c in rep["changes"][:4]))
+            # Other people's slots may change too when a rule needs it (the trainee must work beside Dr. Patel
+            # or Dr. Kim, so Dr. Kim may have to move to the trainee's clinic). What repair promises: only that
+            # day, and the fewest changes, proven
+            ok("... only that day changes, with the fewest changes (proven)",
+               all(c["start"].startswith(day) for c in rep["changes"]) and rep.get("fewest_changes_proven") is True
+               and rep["changed_assignments"] >= 2 * len(had),
+               f"{len(had)} of Dr. Patel's slots, {rep['changed_assignments']} changed assignments; "
+               + " | ".join(c["words"] for c in rep["changes"][:5]))
 
     # free slots for live booking: every appointment of the built month is a booking
     if report.get("build", {}).get("schedule"):
