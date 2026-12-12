@@ -143,6 +143,11 @@ def test_nothing_fits_says_exactly_why_per_day(fake, cal, monkeypatch):  # noqa:
     assert tue["why"] == ["no 45-minute gap on Tuesday 3 Mar 15:00-17:00: Chair 1 is taken 15:00-15:45, 16:00-16:45"],         tue["why"]
     both = place(h, "2026-03-03", "2026-03-07", [{"email": ANNA}])  # Wednesday is free: it fits there
     assert both["options"][0]["start"] == "2026-03-04T15:00"
+    # a public holiday of the business's country: Friday 6 March is Independence Day in Ghana
+    assert client.patch("/app/v1/business", headers=h, json={"country": "GH"}).status_code == 200
+    fri = place(h, "2026-03-06", "2026-03-06", [{"email": ANNA}])
+    assert fri["status"] == "nothing_fits"
+    assert fri["why"] == ["Friday 6 Mar is closed (Independence Day)"], fri["why"]
 
 
 def test_returning_customer_keeps_the_same_person_when_possible(fake, cal, monkeypatch):  # noqa: F811
