@@ -39,8 +39,28 @@ NEW = "a-new"                # the new slot's id while placing (the appointment'
 PREFER_WEIGHT = 10
 
 
-def _hours_words(windows: List[Dict[str, Any]], by_id: Dict[str, Dict[str, Any]]) -> str:
-    return "; ".join(f"{R._days(h['days'])} {h['from']}-{h['to']}" for h in windows)
+MAX_DAY_REASONS = 5
+
+
+def _day(d: date) -> str:
+    return d.strftime("%A %d %b").replace(" 0", " ")
+
+
+def _taken(taken: List[Dict[str, Any]], ref: str, a: datetime, b: datetime) -> str:
+    """When a room is taken between a and b, merged: "15:00-16:30, 16:45-17:00"."""
+    spans = sorted((max(a, datetime.fromisoformat(x["start"])), min(b, datetime.fromisoformat(x["end"])))
+                   for x in taken if x["resource"] == ref)
+    merged: List[List[datetime]] = []
+    for s0, s1 in spans:
+        if s1 <= s0:
+            continue
+        if merged and s0 <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], s1)
+        else:
+            merged.append([s0, s1])
+    if not merged:
+        return "in short pieces only"
+    return ", ".join(f"{x.strftime('%H:%M')}-{y.strftime('%H:%M')}" for x, y in merged)
 
 
 def now_local(tz: str) -> datetime:
@@ -128,20 +148,39 @@ def place(*, business: Dict[str, Any], rooms: List[Dict[str, Any]], hours: List[
     tried = 0
     scheds: Dict[Any, Tuple[Dict[str, Any], List[Dict[str, Any]], Dict[str, List[str]]]] = {}
     no_schedule = set()
+    not_rooms = set()
 
     # 1. candidates: (start, end, room ref), earliest first
     cands: List[Tuple[datetime, datetime, str]] = []
+    day_why: Dict[date, List[Tuple[bool, str]]] = {}     # day -> (inside the hours?, why nothing is free)
+    cand_days = set()
     for h in windows:
         n = length or h["length_minutes"]
+        hours_w = f"{kind} hours ({R._days(h['days'])} {h['from']}-{h['to']})"
         refs = [ref_of[i] for i in h["room_ids"] if i in ref_of and (not room_ids or i in room_ids)]
         if not refs:
+            asked = ", ".join(by_id[i]["name"] for i in room_ids or [] if i in by_id) or "the rooms asked for"
+            usual = ", ".join(by_id[i]["name"] for i in h["room_ids"] if i in by_id)
+            not_rooms.add(f"{asked}: no {kind} hours there ({kind}s are in {usual})")
             continue
         day, last = w0.date(), (w1 - timedelta(minutes=1)).date()
         while day <= last:
+            say = _day(day)
+            open0 = datetime.combine(day, datetime.strptime(h["from"], "%H:%M").time())
+            open1 = datetime.combine(day, datetime.strptime(h["to"], "%H:%M").time())
+            if R.DAYS[day.weekday()] not in h["days"]:
+                day_why.setdefault(day, []).append((False, f"{say} is outside {hours_w}"))
+                day += timedelta(days=1)
+                continue
+            if min(w1, open1) - max(w0, open0) < timedelta(minutes=n):
+                day_why.setdefault(day, []).append(
+                    (True, f"{kind} hours on {say} ({h['from']}-{h['to']}) are over" if w0 > open0 else
+                     f"{say}: the window leaves less than {n} minutes of {hours_w}"))
+                day += timedelta(days=1)
+                continue
             got = schedule_for(day)
             if got is None:
-                if R.DAYS[day.weekday()] in h["days"]:
-                    no_schedule.add(day)
+                no_schedule.add(day)
                 day += timedelta(days=1)
                 continue
             if got["id"] not in scheds:
@@ -150,15 +189,26 @@ def place(*, business: Dict[str, Any], rooms: List[Dict[str, Any]], hours: List[
             d0, d1 = max(w0, datetime.combine(day, datetime.min.time())), min(w1, datetime.combine(day + timedelta(days=1), datetime.min.time()))
             taken = [{"resource": x["resource"], "start": x["start"], "end": x["end"]} for x in slots
                      if x.get("resource") in refs and (assign.get(x["id"]) or x.get("required", True))]
-            free = F.free_slots({"resources": refs, "bookings": taken, "slot_length": n, "step": STEP_MINUTES,
+            out = F.free_slots({"resources": refs, "bookings": taken, "slot_length": n, "step": STEP_MINUTES,
                                  "window": {"start": d0.isoformat(), "end": d1.isoformat()},
                                  "open_hours": [{"days": h["days"], "from": h["from"], "to": h["to"]}],
                                  **({"closed_on_holidays": business["country"]} if business.get("country") else {}),
-                                 "limit": 5000})["free"]
+                                 "limit": 5000})
+            closed, free = out.get("closed") or [], out["free"]
+            before = len(cands)
             for f in free:
                 s = datetime.fromisoformat(f["start"])
                 if s >= w0 and s.minute % STEP_MINUTES == 0:
                     cands.append((s, s + timedelta(minutes=n), f["resource"], got["id"]))
+            if len(cands) > before:
+                cand_days.add(day)
+            elif closed:
+                day_why.setdefault(day, []).append((True, f"{say} is closed ({closed[0]['why']})"))
+            else:
+                a, b = max(w0, open0), min(w1, open1)
+                rooms_w = "; ".join(f"{room_of_ref[r]['name']} is taken {_taken(taken, r, a, b)}" for r in refs)
+                day_why.setdefault(day, []).append(
+                    (True, f"no {n}-minute gap on {say} {a.strftime('%H:%M')}-{b.strftime('%H:%M')}: {rooms_w}"))
             day += timedelta(days=1)
     cands.sort(key=lambda c: (c[0], c[2]))
 
@@ -268,9 +318,16 @@ def place(*, business: Dict[str, Any], rooms: List[Dict[str, Any]], hours: List[
     reasons: List[str] = []
     if not windows:
         reasons.append(f"{kind} has no bookable hours")
-    elif not cands and len(no_schedule) == 0:
-        reasons.append(f"no free time for a {kind} in that window: its rooms are taken, or the window is outside "
-                       f"its bookable hours ({_hours_words(windows, by_id)})")
+    reasons.extend(sorted(not_rooms))
+    days_w = []
+    for d in sorted(day_why):
+        if d in cand_days:
+            continue
+        inside = [w for ok, w in day_why[d] if ok]
+        days_w.extend(inside or [w for _, w in day_why[d]])   # another window of the day explains it better
+    reasons.extend(days_w[:MAX_DAY_REASONS])
+    if len(days_w) > MAX_DAY_REASONS:
+        reasons.append(f"and {len(days_w) - MAX_DAY_REASONS} more days like these")
     rule_words = {r["id"]: r for _, (sc, _, _) in scheds.items() for r in rules_for(sc)}
     for rid, n in blocked.most_common(3):
         if rid.startswith("staff:"):

@@ -128,6 +128,23 @@ def test_nothing_fits_says_which_rule_blocks_it(fake, cal, monkeypatch):  # noqa
     assert later["status"] == "nothing_fits" and any("no published schedule" in w for w in later["why"])
 
 
+def test_nothing_fits_says_exactly_why_per_day(fake, cal, monkeypatch):  # noqa: F811
+    h, _, rooms = clinic(fake, cal, monkeypatch, bookable=("15:00", "17:00"))
+    sat = place(h, "2026-03-07", "2026-03-07", [{"email": ANNA}])
+    assert sat["status"] == "nothing_fits"
+    assert sat["why"] == ["Saturday 7 Mar is outside cleaning hours (Mon-Fri 15:00-17:00)"], sat["why"]
+    for t0, t1 in (("15:00", "15:45"), ("16:00", "16:45")):        # the gaps left are 15 minutes each
+        r = client.post("/app/v1/appointments", headers=h, json={
+            "type": "cleaning", "start": f"2026-03-03T{t0}", "end": f"2026-03-03T{t1}", "room_id": rooms[0]["id"],
+            "customers": [{"email": BEN}]})
+        assert r.status_code == 201, r.text
+        wait_job(h, r.json()["job_id"])
+    tue = place(h, "2026-03-03", "2026-03-03", [{"email": ANNA}])
+    assert tue["why"] == ["no 45-minute gap on Tuesday 3 Mar 15:00-17:00: Chair 1 is taken 15:00-15:45, 16:00-16:45"],         tue["why"]
+    both = place(h, "2026-03-03", "2026-03-07", [{"email": ANNA}])  # Wednesday is free: it fits there
+    assert both["options"][0]["start"] == "2026-03-04T15:00"
+
+
 def test_returning_customer_keeps_the_same_person_when_possible(fake, cal, monkeypatch):  # noqa: F811
     h, staff, rooms = clinic(fake, cal, monkeypatch, hygienists=(("Hana", HANA), ("Mia", MIA)), chairs=2,
                              extra_rules=(SAME,))
