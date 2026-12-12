@@ -44,6 +44,10 @@ class FakeCalendar:
             return 204, {}
         if len(parts) == 2 and method == "GET":
             return 200, {"id": cid, "summary": cal["summary"]}
+        if len(parts) == 2 and method == "PATCH":
+            self.sent.append(("rename", cal["summary"], None, body))
+            cal["summary"] = body["summary"]
+            return 200, {"id": cid, "summary": cal["summary"]}
         if len(parts) == 3:
             if method == "POST":
                 eid = "e" + secrets.token_hex(5)

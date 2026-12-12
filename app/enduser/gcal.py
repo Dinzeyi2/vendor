@@ -80,6 +80,9 @@ class Client:
         except Gone:
             return False
 
+    def rename_calendar(self, calendar_id: str, summary: str) -> None:
+        self.call("PATCH", f"/calendars/{_q(calendar_id)}", {"summary": summary})
+
     def delete_calendar(self, calendar_id: str) -> None:
         try:
             self.call("DELETE", f"/calendars/{_q(calendar_id)}")

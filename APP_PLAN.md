@@ -414,6 +414,26 @@ A single-solve version (one model choosing among all candidates) would need a so
 of these optional slots"). It's not part of this plan, because the solver stays unchanged. The candidate loop is
 the honest equivalent within a time budget.
 
+**B as built:**
+- `POST /app/v1/appointments/place {type, window: {from, to}, duration_minutes?, room_ids?, preferred_staff_id?,
+  customers}` returns `{proposal_id, status: "fits", options: [{start, end, room_id, room, staff, words, note?}]}`
+  (the pick and up to two alternatives that don't overlap it), or `{status: "nothing_fits", why: [...]}`.
+  `POST /app/v1/appointments/place/{proposal_id}/confirm {option: 0-2}` books exactly that option (201), or 409
+  `taken` if the schedule changed so it no longer fits.
+- **Checked with the checker, not a repair per candidate.** With every existing assignment fixed, the only
+  freedom is who staffs the new slot, so each candidate time is decided exactly: every staffing it needs (its
+  `requires` counts and skills, from the people free then) goes through the independent checker with the whole
+  published schedule plus the new slot. It's exact, about 1-4 ms per check even on a month, so the whole window
+  is searched (8 s budget), and a failure names the rule that blocks it (“Hana works on Mon” blocks 8 of the 8
+  free times). The rules are the ones the published schedule was built with (the same ones a repair uses).
+- **Same person:** `preferred_staff_id`, or for a returning customer when a same-person rule applies, the person
+  who saw them last. The pick is that person's earliest fitting time; an earlier time with someone else is
+  offered as an alternative. Without a preference, the earliest fitting time wins.
+- **Business name:** set at sign-up (`/auth/google/start?business_name=`) or later (`PATCH /app/v1/business
+  {name}`); `name_set` tells the app whether the owner named it. A rename renames our calendars and re-publishes
+  the schedules from today on: titles change, and nobody is emailed (an update notifies only when the event's
+  guest-visible content changed: time, place, guests, appointment type).
+
 ### C. Appointments in plain English (size: M, about 2 days)
 
 - **The translator learns a second output:** appointment requests (`add`, `move`, `cancel`) besides rule blocks.

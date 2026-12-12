@@ -1,0 +1,266 @@
+"""Placing an appointment (APP_PLAN.md section 7, step B): the earliest time in a bookable window that keeps every
+rule and changes nobody else's work, plus up to two alternatives, or "nothing fits" with what blocks it.
+
+With the published schedule fixed, the only freedom is who staffs the new appointment, so each candidate time is
+decided exactly, without the solver:
+  1. candidates: the type's bookable hours inside the requested window, on its rooms, where `free_slots` finds
+     the room free (room clashes, opening hours, holidays), earliest first, never in the past;
+  2. for each, every staffing the slot needs (its `requires` counts and skills, from the people free then) is
+     run through the independent checker that every schedule already passes, with the whole schedule plus the
+     new slot. A staffing with no violation keeps every rule with every existing assignment unchanged; among
+     those the best preference score wins (so "each patient keeps the same hygienist", and the preferred
+     person, count);
+  3. the first time that fits is the pick, unless the preferred person (asked for, or the returning customer's
+     last one when a same-person rule applies) fits later in the window: then that is the pick and the earlier
+     time an alternative. Alternatives never overlap the pick.
+When nothing fits, the reasons say which rule or resource blocked the times tried.
+"""
+from __future__ import annotations
+
+import itertools
+import time
+from collections import Counter
+from datetime import date, datetime, timedelta
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
+
+from app.enduser import schedule as S
+from app.scheduling import check as checker
+from app.scheduling import free_slots as F
+from app.scheduling import rules as R
+from app.errors import OperationError
+from app.scheduling.problem import parse, rule_slots, with_templates
+
+STEP_MINUTES = 15
+BUDGET_SECONDS = 8.0
+MAX_STAFFINGS = 400          # staffings checked per candidate (people free at that time, choose the needed count)
+OPTIONS = 3
+NEW = "a-new"                # the new slot's id while placing (the appointment's own id once booked)
+PREFER_WEIGHT = 10
+
+
+def _hours_words(windows: List[Dict[str, Any]], by_id: Dict[str, Dict[str, Any]]) -> str:
+    return "; ".join(f"{R._days(h['days'])} {h['from']}-{h['to']}" for h in windows)
+
+
+def now_local(tz: str) -> datetime:
+    return datetime.now(ZoneInfo(tz)).replace(tzinfo=None, second=0, microsecond=0)
+
+
+def _fmt(d: datetime) -> str:
+    return d.strftime("%a %d %b %H:%M").replace(" 0", " ", 1)
+
+
+def base(sched: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict[str, List[str]]]:
+    """A published schedule's slots (templates made into slots) and who works each."""
+    slots = with_templates(sched["request"])
+    assign: Dict[str, List[str]] = {}
+    for r in sched["result"].get("schedule", []):
+        assign.setdefault(r["slot"], []).append(r["person"])
+    return slots, assign
+
+
+def request_with(sched_request: Dict[str, Any], slots: List[Dict[str, Any]], new: Dict[str, Any],
+                 rules: List[Dict[str, Any]]) -> Dict[str, Any]:
+    return {"people": sched_request["people"], "resources": sched_request.get("resources", []),
+            "slots": slots + [new], "rules": rules,
+            **({"group_label": sched_request["group_label"]} if sched_request.get("group_label") else {})}
+
+
+def rows_for(p, slot_id: str, people: List[str]) -> List[Dict[str, Any]]:
+    """Schedule rows for one slot, in the build's row format."""
+    s = p.slot[slot_id]
+    return [{"slot": s.id, "person": pid, "start": s.start.isoformat(timespec="minutes"),
+             "end": s.end.isoformat(timespec="minutes"),
+             **{k: v for k, v in (("resource", s.resource), ("location", s.location), ("type", s.type),
+                                  ("group", s.group)) if v is not None}} for pid in sorted(people)]
+
+
+def staffings(p, slot_id: str, busy: set) -> Tuple[List[Tuple[str, ...]], Optional[str]]:
+    """Every staffing the slot needs from the people free at its time: (staffings, why none) ."""
+    s = p.slot[slot_id]
+    needs = [r for r in p.rules if r["rule"] == "requires" and s in rule_slots(p, r)]
+    count = sum(r["count"] for r in needs) if needs else 1
+    free = [q.id for q in p.people if q.id not in busy]
+    for r in needs:
+        if r.get("skill"):
+            have = [pid for pid in free if r["skill"] in p.person[pid].skills]
+            if len(have) < r["count"]:
+                return [], f"no {r['skill']} free" if r["count"] == 1 else f"fewer than {r['count']} {r['skill']}s free"
+    if len(free) < count:
+        return [], "nobody free" if count == 1 else f"fewer than {count} people free"
+    out = []
+    for combo in itertools.combinations(free, count):
+        if all(sum(r["skill"] in p.person[pid].skills for pid in combo) >= r["count"] for r in needs if r.get("skill")):
+            out.append(combo)
+            if len(out) >= MAX_STAFFINGS:
+                break
+    return out, None if out else "nobody free with the skills it needs"
+
+
+def busy_people(slots: List[Dict[str, Any]], assign: Dict[str, List[str]], start: datetime, end: datetime) -> set:
+    out = set()
+    for x in slots:
+        if assign.get(x["id"]) and datetime.fromisoformat(x["start"]) < end and start < datetime.fromisoformat(x["end"]):
+            out.update(assign[x["id"]])
+    return out
+
+
+def place(*, business: Dict[str, Any], rooms: List[Dict[str, Any]], hours: List[Dict[str, Any]],
+          rules_for: Callable[[Dict[str, Any]], List[Dict[str, Any]]], known: Dict[str, set],
+          schedule_for: Callable[[date], Optional[Dict[str, Any]]],
+          kind: str, length: Optional[int], w0: datetime, w1: datetime, room_ids: Optional[List[str]],
+          group: Optional[str], preferred: Optional[str], preferred_why: str = "",
+          names: Optional[Dict[str, str]] = None, budget: float = BUDGET_SECONDS,
+          now: Optional[datetime] = None) -> Dict[str, Any]:
+    """{"options": [...], "why": [...], "tried": n}. `schedule_for(day)` is the published schedule covering a day,
+    `rules_for(schedule)` the rules it was built with (the same rules a repair of it uses)."""
+    started = time.monotonic()
+    names = names or {}
+    who = lambda ref: names.get(ref, ref)  # noqa: E731
+    windows = [h for h in hours if h.get("kind") == "bookable" and h["type"] == kind]
+    by_id = {r["id"]: r for r in rooms}
+    ref_of = {r["id"]: r["ref"] for r in rooms}
+    room_of_ref = {r["ref"]: r for r in rooms}
+    now = now or now_local(business["time_zone"])
+    w0 = max(w0, now)
+    fits: List[Dict[str, Any]] = []
+    tried = 0
+    scheds: Dict[Any, Tuple[Dict[str, Any], List[Dict[str, Any]], Dict[str, List[str]]]] = {}
+    no_schedule = set()
+
+    # 1. candidates: (start, end, room ref), earliest first
+    cands: List[Tuple[datetime, datetime, str]] = []
+    for h in windows:
+        n = length or h["length_minutes"]
+        refs = [ref_of[i] for i in h["room_ids"] if i in ref_of and (not room_ids or i in room_ids)]
+        if not refs:
+            continue
+        day, last = w0.date(), (w1 - timedelta(minutes=1)).date()
+        while day <= last:
+            got = schedule_for(day)
+            if got is None:
+                if R.DAYS[day.weekday()] in h["days"]:
+                    no_schedule.add(day)
+                day += timedelta(days=1)
+                continue
+            if got["id"] not in scheds:
+                scheds[got["id"]] = (got, *base(got))
+            _, slots, assign = scheds[got["id"]]
+            d0, d1 = max(w0, datetime.combine(day, datetime.min.time())), min(w1, datetime.combine(day + timedelta(days=1), datetime.min.time()))
+            taken = [{"resource": x["resource"], "start": x["start"], "end": x["end"]} for x in slots
+                     if x.get("resource") in refs and (assign.get(x["id"]) or x.get("required", True))]
+            free = F.free_slots({"resources": refs, "bookings": taken, "slot_length": n, "step": STEP_MINUTES,
+                                 "window": {"start": d0.isoformat(), "end": d1.isoformat()},
+                                 "open_hours": [{"days": h["days"], "from": h["from"], "to": h["to"]}],
+                                 **({"closed_on_holidays": business["country"]} if business.get("country") else {}),
+                                 "limit": 5000})["free"]
+            for f in free:
+                s = datetime.fromisoformat(f["start"])
+                if s >= w0 and s.minute % STEP_MINUTES == 0:
+                    cands.append((s, s + timedelta(minutes=n), f["resource"], got["id"]))
+            day += timedelta(days=1)
+    cands.sort(key=lambda c: (c[0], c[2]))
+
+    def honored(fit) -> bool:
+        return preferred is not None and preferred in fit["people"]
+
+    def enough() -> bool:
+        if len(fits) < OPTIONS:
+            return False
+        return preferred is None or any(honored(f) for f in fits)
+
+    # 2. each candidate: every staffing through the checker, existing assignments fixed
+    blocked: Counter = Counter()
+    for start, end, ref, sid in cands:
+        if enough() or time.monotonic() - started > budget:
+            break
+        if any(f["start"] < end and start < f["end"] for f in fits):   # alternatives don't overlap each other
+            continue
+        sched, slots, assign = scheds[sid]
+        new = {"id": NEW, "start": start.isoformat(timespec="minutes"), "end": end.isoformat(timespec="minutes"),
+               "type": kind, "resource": ref, **({"group": group} if group else {})}
+        req = request_with(sched["request"], slots, new, [])
+        send, _ = S.split_rules(rules_for(sched), req, known)
+        req["rules"] = [dict(r) for r in send]
+        if preferred:
+            req["rules"].append({"id": "place-prefer", "rule": "prefer", "person": preferred, "slots": [NEW],
+                                 "weight": PREFER_WEIGHT})
+        try:
+            p = parse(req)
+        except OperationError as exc:   # e.g. a rule naming a type nobody has: the same for every time
+            return {"status": "nothing_fits", "options": [], "why": [f"a rule can't be used: {exc}"], "tried": tried}
+        tried += 1
+        combos, none = staffings(p, NEW, busy_people(slots, assign, start, end))
+        if none:
+            blocked["staff:" + none] += 1
+            continue
+        best, fewest = None, None
+        for combo in combos:
+            rep = checker.check(p, {**assign, NEW: list(combo)})
+            bad = {v["rule"] for v in rep["violations"]}
+            if not bad:
+                score = rep["soft_score"]["score"]
+                key = (score, preferred in combo if preferred else False)
+                if best is None or key > best[0]:
+                    best = (key, combo, rep)
+            elif best is None and (fewest is None or len(bad) < len(fewest)):
+                fewest = bad
+        if best is None:
+            for rid in fewest or {"structure"}:
+                blocked[rid] += 1
+            continue
+        (_, combo, rep) = best
+        room = room_of_ref[ref]
+        if len(fits) >= OPTIONS and preferred not in combo:   # past 3: only a time with the preferred person counts
+            continue
+        fits.append({"start": start, "end": end, "room_id": room["id"], "room": room["name"],
+                     "location": room.get("location"), "people": list(combo), "schedule_id": str(sid),
+                     "soft_score": rep["soft_score"]})
+
+    # 3. the pick and the alternatives
+    options: List[Dict[str, Any]] = []
+    if fits:
+        first = next((f for f in fits if honored(f)), fits[0])
+        rest = [f for f in fits if f is not first and not (f["start"] < first["end"] and first["start"] < f["end"])]
+        picked = [first] + rest[:OPTIONS - 1]
+        for i, f in enumerate(picked):
+            staff = ", ".join(who(x) for x in f["people"])
+            place_ = f["room"] + (f" ({f['location']})" if f.get("location") else "")
+            words = f"{kind.capitalize()} with {staff}, {_fmt(f['start'])}-{f['end'].strftime('%H:%M')}, {place_}"
+            note = None
+            if preferred and preferred in f["people"] and preferred_why:
+                note = preferred_why
+            elif preferred and i == 0:
+                note = f"{who(preferred)} isn't free for this in that window"
+            options.append({"start": f["start"].isoformat(timespec="minutes"),
+                            "end": f["end"].isoformat(timespec="minutes"), "room_id": f["room_id"], "room": f["room"],
+                            "staff": [who(x) for x in f["people"]], "staff_refs": f["people"],
+                            "schedule_id": f["schedule_id"], "words": words, **({"note": note} if note else {})})
+        return {"status": "fits", "options": options, "tried": tried}
+
+    reasons: List[str] = []
+    if not windows:
+        reasons.append(f"{kind} has no bookable hours")
+    elif not cands and len(no_schedule) == 0:
+        reasons.append(f"no free time for a {kind} in that window: its rooms are taken, or the window is outside "
+                       f"its bookable hours ({_hours_words(windows, by_id)})")
+    rule_words = {r["id"]: r for _, (sc, _, _) in scheds.items() for r in rules_for(sc)}
+    for rid, n in blocked.most_common(3):
+        if rid.startswith("staff:"):
+            reasons.append(f"{rid[6:]} at {n} of the {tried} free times")
+        elif rid == "structure":
+            reasons.append(f"the staffing doesn't add up at {n} of the {tried} free times")
+        elif rid == "place-prefer":
+            continue
+        else:
+            r = rule_words.get(rid)
+            text = R.words(r, who, business.get("group_label") or "") if r else rid
+            reasons.append(f"\"{text}\" blocks {n} of the {tried} free times")
+    if no_schedule:
+        days = sorted(no_schedule)
+        span = days[0].isoformat() + (f" to {days[-1].isoformat()}" if len(days) > 1 else "")
+        reasons.append(f"no published schedule yet for {span}: build and publish those days first")
+    if time.monotonic() - started > budget and cands:
+        reasons.append(f"stopped after {tried} times ({budget:g} s); try a narrower window")
+    return {"status": "nothing_fits", "options": [], "why": reasons or ["nothing fits in that window"], "tried": tried}

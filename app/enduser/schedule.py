@@ -295,8 +295,10 @@ def events(business: Dict[str, Any], staff, rooms, rows: List[Dict[str, Any]],
             body["location"] = ", ".join(places)
         if person.get("email"):
             body["attendees"] = [{"email": person["email"], "displayName": person["name"]}]
+        seen = {"start": body["start"], "end": body["end"], "slots": [what(r) for r in sh["slots"]],
+                "where": body.get("location"), "guests": body.get("attendees", [])}
         out.append({"key": key, "kind": "staff", "owner_id": person["id"], "day": sh["day"], "body": body,
-                    "hash": _hash(body)})
+                    "hash": _hash(body), "guest_hash": _hash(seen)})
 
     by_slot: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for r in rows:
@@ -329,8 +331,10 @@ def events(business: Dict[str, Any], staff, rooms, rows: List[Dict[str, Any]],
                               for c in a["customers"]],
                 "guestsCanModify": False, "guestsCanInviteOthers": False, "guestsCanSeeOtherGuests": False,
                 "extendedProperties": {"private": {"cognex": "1", "cognex_key": key, "cognex_appointment": a["id"]}}}
+        seen = {"start": body["start"], "end": body["end"], "room": a.get("room_id"), "type": a["type"],
+                "guests": sorted(c["email"].lower() for c in a["customers"])}
         out.append({"key": key, "kind": "business", "owner_id": business["id"], "day": a["start"][:10],
-                    "body": body, "hash": _hash(body), "appointment_id": a["id"]})
+                    "body": body, "hash": _hash(body), "guest_hash": _hash(seen), "appointment_id": a["id"]})
     return out
 
 

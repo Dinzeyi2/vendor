@@ -97,15 +97,16 @@ def fake(monkeypatch, database_url):
     return f
 
 
-def start(return_to=f"{APP}/welcome", tz="Europe/Paris"):
-    return client.get("/app/v1/auth/google/start", params={"return_to": return_to, "tz": tz}, follow_redirects=False)
+def start(return_to=f"{APP}/welcome", tz="Europe/Paris", **more):
+    return client.get("/app/v1/auth/google/start", params={"return_to": return_to, "tz": tz, **more},
+                      follow_redirects=False)
 
 
-def sign_in(fake, sub=None, email=None, **grant):
+def sign_in(fake, sub=None, email=None, business_name=None, **grant):
     """The whole flow; returns (session token, the final redirect's query)."""
     sub = sub or "sub-" + secrets.token_hex(6)
     fake.grant(sub, email or f"{sub}@example.com", **grant)
-    r = start()
+    r = start(**({"business_name": business_name} if business_name else {}))
     assert r.status_code == 302, r.text
     loc = r.headers["location"]
     for _ in range(2):          # Google, then (at most once) Google again asking for consent

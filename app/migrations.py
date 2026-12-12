@@ -528,6 +528,17 @@ CREATE INDEX app_notifications_business ON app_notifications (business_id, creat
 """
 
 
+V16_ENDUSER_BUSINESS_NAME = """
+-- End-user app: the business name the owner sets (at sign-up or later; until then "<name>'s business",
+-- name_set false), the calendar names we last wrote (renamed in Google when the business is renamed), and a
+-- hash of each event's guest-visible content (a change only there notifies its guests; a rename never does).
+ALTER TABLE app_businesses ADD COLUMN name_set BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE app_oauth_states ADD COLUMN business_name TEXT;
+ALTER TABLE app_calendars ADD COLUMN summary TEXT;
+ALTER TABLE app_event_links ADD COLUMN guest_hash TEXT;
+"""
+
+
 MIGRATIONS: List[Tuple[int, str, str]] = [
     (1, "accounts_keys_usage", V1_ACCOUNTS_KEYS_USAGE),
     (2, "prepaid_credits", V2_PREPAID_CREDITS),
@@ -544,6 +555,7 @@ MIGRATIONS: List[Tuple[int, str, str]] = [
     (13, "enduser_accounts", V13_ENDUSER_ACCOUNTS),
     (14, "enduser_schedules", V14_ENDUSER_SCHEDULES),
     (15, "enduser_appointments", V15_ENDUSER_APPOINTMENTS),
+    (16, "enduser_business_name", V16_ENDUSER_BUSINESS_NAME),
 ]
 
 

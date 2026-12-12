@@ -23,14 +23,15 @@ def _now() -> datetime:
 
 
 # -- OAuth states and login codes -------------------------------------------------------------------
-def new_state(verifier: str, return_to: str, time_zone: Optional[str], force_consent: bool) -> str:
+def new_state(verifier: str, return_to: str, time_zone: Optional[str], force_consent: bool,
+              business_name: Optional[str] = None) -> str:
     state = secrets.token_urlsafe(32)
     with db.pool().connection() as conn:
         conn.execute("DELETE FROM app_oauth_states WHERE expires_at < now() - interval '1 day'")
         conn.execute("INSERT INTO app_oauth_states (state_hash, code_verifier, return_to, time_zone, force_consent, "
-                     "expires_at) VALUES (%s, %s, %s, %s, %s, %s)",
+                     "expires_at, business_name) VALUES (%s, %s, %s, %s, %s, %s, %s)",
                      (_hash(state), verifier, return_to, time_zone, force_consent,
-                      _now() + timedelta(seconds=config.STATE_SECONDS)))
+                      _now() + timedelta(seconds=config.STATE_SECONDS), business_name))
     return state
 
 
@@ -38,11 +39,12 @@ def take_state(state: str) -> Optional[Dict[str, Any]]:
     """The state's data, once: used, expired or unknown states give None."""
     with db.pool().connection() as conn:
         row = conn.execute("UPDATE app_oauth_states SET used_at = now() WHERE state_hash = %s AND used_at IS NULL "
-                           "AND expires_at > now() RETURNING code_verifier, return_to, time_zone, force_consent",
+                           "AND expires_at > now() RETURNING code_verifier, return_to, time_zone, force_consent, business_name",
                            (_hash(state),)).fetchone()
     if row is None:
         return None
-    return {"verifier": row[0], "return_to": row[1], "time_zone": row[2], "force_consent": row[3]}
+    return {"verifier": row[0], "return_to": row[1], "time_zone": row[2], "force_consent": row[3],
+            "business_name": row[4]}
 
 
 def new_login_code(user_id: uuid.UUID) -> str:
@@ -91,8 +93,10 @@ def end_session(token: str) -> None:
 
 
 # -- users and businesses -------------------------------------------------------------------------------
-def sign_in(sub: str, email: str, name: Optional[str], time_zone: str) -> Dict[str, Any]:
-    """The user (created on first sign-in) and their business (one per user, created with them)."""
+def sign_in(sub: str, email: str, name: Optional[str], time_zone: str,
+            business_name: Optional[str] = None) -> Dict[str, Any]:
+    """The user (created on first sign-in) and their business (one per user, created with them, named
+    `business_name` when the sign-up gave one, else "<name>'s business" until the owner names it)."""
     with db.pool().connection() as conn:
         row = conn.execute(
             "INSERT INTO app_users (id, google_sub, email, name) VALUES (%s, %s, %s, %s) "
@@ -103,22 +107,27 @@ def sign_in(sub: str, email: str, name: Optional[str], time_zone: str) -> Dict[s
         biz = conn.execute("SELECT id FROM app_businesses WHERE owner_id = %s", (user_id,)).fetchone()
         if biz is None:
             label = (name or email.split("@")[0]).strip()
-            biz = conn.execute("INSERT INTO app_businesses (id, owner_id, name, time_zone) VALUES (%s, %s, %s, %s) "
-                               "RETURNING id", (uuid.uuid4(), user_id, f"{label}'s business", time_zone)).fetchone()
+            given = (business_name or "").strip()
+            biz = conn.execute("INSERT INTO app_businesses (id, owner_id, name, time_zone, name_set) VALUES "
+                               "(%s, %s, %s, %s, %s) RETURNING id",
+                               (uuid.uuid4(), user_id, given or f"{label}'s business", time_zone,
+                                bool(given))).fetchone()
     return {"user_id": user_id, "business_id": biz[0], "new_user": bool(new_user)}
 
 
 def business(business_id: uuid.UUID) -> Dict[str, Any]:
     with db.pool().connection() as conn:
-        row = conn.execute("SELECT id, name, time_zone, country, group_label, created_at FROM app_businesses "
-                           "WHERE id = %s", (business_id,)).fetchone()
-    return {"id": str(row[0]), "name": row[1], "time_zone": row[2], "country": row[3], "group_label": row[4],
-            "created_at": row[5].isoformat()}
+        row = conn.execute("SELECT id, name, time_zone, country, group_label, created_at, name_set FROM "
+                           "app_businesses WHERE id = %s", (business_id,)).fetchone()
+    return {"id": str(row[0]), "name": row[1], "name_set": row[6], "time_zone": row[2], "country": row[3],
+            "group_label": row[4], "created_at": row[5].isoformat()}
 
 
 def update_business(business_id: uuid.UUID, fields: Dict[str, Any]) -> Dict[str, Any]:
     allowed = {"name", "time_zone", "country", "group_label"}
     sets = {k: v for k, v in fields.items() if k in allowed}
+    if "name" in sets:
+        sets["name_set"] = True
     if sets:
         with db.pool().connection() as conn:
             conn.execute(f"UPDATE app_businesses SET {', '.join(f'{k} = %s' for k in sets)} WHERE id = %s",
@@ -371,6 +380,28 @@ def mark_published(business_id: uuid.UUID, sid: uuid.UUID) -> None:
         conn.execute("UPDATE app_schedules SET status = 'published', published_at = now() WHERE id = %s", (sid,))
 
 
+def calendar_names(business_id: uuid.UUID) -> Dict[str, Optional[str]]:
+    """{Google calendar id: the name we last gave it}."""
+    with db.pool().connection() as conn:
+        rows = conn.execute("SELECT calendar_id, summary FROM app_calendars WHERE business_id = %s",
+                            (business_id,)).fetchall()
+    return {cid: s for cid, s in rows}
+
+
+def set_calendar_name(business_id: uuid.UUID, calendar_id: str, summary: str) -> None:
+    with db.pool().connection() as conn:
+        conn.execute("UPDATE app_calendars SET summary = %s WHERE business_id = %s AND calendar_id = %s",
+                     (summary, business_id, calendar_id))
+
+
+def published_schedules(business_id: uuid.UUID, from_day) -> List[uuid.UUID]:
+    """The published schedules that end on or after from_day, oldest first."""
+    with db.pool().connection() as conn:
+        rows = conn.execute("SELECT id FROM app_schedules WHERE business_id = %s AND status = 'published' AND "
+                            "to_date >= %s ORDER BY from_date", (business_id, from_day)).fetchall()
+    return [r[0] for r in rows]
+
+
 def calendars(business_id: uuid.UUID) -> Dict[tuple, str]:
     """{(owner_kind, owner_id): Google calendar id}."""
     with db.pool().connection() as conn:
@@ -379,11 +410,13 @@ def calendars(business_id: uuid.UUID) -> Dict[tuple, str]:
     return {(k, oid): cid for k, oid, cid in rows}
 
 
-def save_calendar(business_id: uuid.UUID, kind: str, owner_id: uuid.UUID, calendar_id: str) -> None:
+def save_calendar(business_id: uuid.UUID, kind: str, owner_id: uuid.UUID, calendar_id: str,
+                  summary: Optional[str] = None) -> None:
     with db.pool().connection() as conn:
-        conn.execute("INSERT INTO app_calendars (business_id, owner_kind, owner_id, calendar_id) VALUES (%s, %s, %s, %s) "
-                     "ON CONFLICT (business_id, owner_kind, owner_id) DO UPDATE SET calendar_id = EXCLUDED.calendar_id",
-                     (business_id, kind, owner_id, calendar_id))
+        conn.execute("INSERT INTO app_calendars (business_id, owner_kind, owner_id, calendar_id, summary) VALUES "
+                     "(%s, %s, %s, %s, %s) ON CONFLICT (business_id, owner_kind, owner_id) DO UPDATE SET "
+                     "calendar_id = EXCLUDED.calendar_id, summary = EXCLUDED.summary",
+                     (business_id, kind, owner_id, calendar_id, summary))
 
 
 def forget_calendars(business_id: uuid.UUID) -> None:
@@ -394,19 +427,20 @@ def forget_calendars(business_id: uuid.UUID) -> None:
 
 def event_links(business_id: uuid.UUID, first_day, last_day) -> Dict[str, Dict[str, Any]]:
     with db.pool().connection() as conn:
-        rows = conn.execute("SELECT key, day, calendar_id, event_id, content_hash FROM app_event_links "
+        rows = conn.execute("SELECT key, day, calendar_id, event_id, content_hash, guest_hash FROM app_event_links "
                             "WHERE business_id = %s AND day BETWEEN %s AND %s", (business_id, first_day, last_day)).fetchall()
-    return {k: {"day": d, "calendar_id": c, "event_id": e, "hash": h} for k, d, c, e, h in rows}
+    return {k: {"day": d, "calendar_id": c, "event_id": e, "hash": h, "guest_hash": g} for k, d, c, e, h, g in rows}
 
 
 def save_link(business_id: uuid.UUID, key: str, day, calendar_id: str, event_id: str, content_hash: str,
-              schedule_id: uuid.UUID) -> None:
+              schedule_id: uuid.UUID, guest_hash: Optional[str] = None) -> None:
     with db.pool().connection() as conn:
         conn.execute("INSERT INTO app_event_links (business_id, key, day, calendar_id, event_id, content_hash, "
-                     "schedule_id) VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (business_id, key) DO UPDATE SET "
-                     "day = EXCLUDED.day, calendar_id = EXCLUDED.calendar_id, event_id = EXCLUDED.event_id, "
-                     "content_hash = EXCLUDED.content_hash, schedule_id = EXCLUDED.schedule_id, updated_at = now()",
-                     (business_id, key, day, calendar_id, event_id, content_hash, schedule_id))
+                     "schedule_id, guest_hash) VALUES (%s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (business_id, key) "
+                     "DO UPDATE SET day = EXCLUDED.day, calendar_id = EXCLUDED.calendar_id, event_id = EXCLUDED.event_id, "
+                     "content_hash = EXCLUDED.content_hash, schedule_id = EXCLUDED.schedule_id, "
+                     "guest_hash = EXCLUDED.guest_hash, updated_at = now()",
+                     (business_id, key, day, calendar_id, event_id, content_hash, schedule_id, guest_hash))
 
 
 def drop_link(business_id: uuid.UUID, key: str) -> None:

@@ -31,13 +31,34 @@ def start(business_id: uuid.UUID, schedule_id: uuid.UUID, mode: str = "publish")
     return jid
 
 
-def send_for(kind: str, action: str, mode: str, first_invite: bool = False) -> str:
+def start_quiet(business_id: uuid.UUID, schedule_ids: List[uuid.UUID]) -> bool:
+    """Re-publishes these schedules one after another in the background (after a rename): only titles and
+    descriptions change, and no event's guest-visible content, so nobody is notified. False while busy."""
+    if store.publishing(business_id):
+        return False
+
+    def go() -> None:
+        for sid in schedule_ids:
+            jid = store.new_publish_job(business_id, sid, "publish")
+            if jid is None:
+                return
+            run(business_id, sid, jid, None, "publish")
+
+    threading.Thread(target=go, daemon=True, name=f"republish-{business_id}").start()
+    return True
+
+
+def send_for(kind: str, action: str, mode: str, first_invite: bool = False, seen_changed: bool = True) -> str:
     """Who Google notifies for one change (sendUpdates). Unchanged events are never written, so never notify.
       customer appointment events (kind "business"): the first creation invites its customers; later updates
         and the cancellation always reach them (they change only when the appointment's time, place or
         customers change, or it is cancelled); a re-creation after a hand delete doesn't re-invite
       staff shift events: only in a repair (create, update, delete), so the affected staff are told
-      room events (no guests) and everything in a normal publish: none"""
+      room events (no guests) and everything in a normal publish: none
+    An update that leaves the guest-visible content as it was (`seen_changed` False: e.g. only the business
+    name in a title changed) never notifies."""
+    if action == "update" and not seen_changed:
+        return "none"
     if kind == "business":
         return "all" if (action != "create" or first_invite) else "none"
     if kind == "staff" and mode == "repair":
@@ -77,32 +98,40 @@ def publish(business_id: uuid.UUID, schedule_id: uuid.UUID, client: gcal.Client,
     if any(a.get("customers") for a in appts):          # the customers' own calendar
         owners[("business", business["id"])] = business
     cals = {(k, str(o)): c for (k, o), c in store.calendars(business_id).items()}
+    named = store.calendar_names(business_id)
     lock = threading.Lock()
 
     def calendar_for(kind: str, owner_id: str, fresh: bool = False) -> str:
         with lock:
+            name = S.calendar_name(owners[(kind, owner_id)], business)
             if fresh or (kind, owner_id) not in cals:
-                cid = client.create_calendar(S.calendar_name(owners[(kind, owner_id)], business),
-                                             business["time_zone"], "Written by Cognex Scheduling")
-                store.save_calendar(business_id, kind, uuid.UUID(owner_id), cid)
+                cid = client.create_calendar(name, business["time_zone"], "Written by Cognex Scheduling")
+                store.save_calendar(business_id, kind, uuid.UUID(owner_id), cid, name)
                 cals[(kind, owner_id)] = cid
+                named[cid] = name
             return cals[(kind, owner_id)]
 
     links = store.event_links(business_id, sched["from"], sched["to"])
+    counts: Counter = Counter()
+
+    def count(what: str) -> None:
+        with lock:
+            counts[what] += 1
+
     for kind, owner_id in owners:                       # one calendar per staff member and per room
         cid = cals.get((kind, owner_id))
         if cid and not client.calendar_exists(cid):     # deleted by hand in Google: make it again, rewrite its events
             calendar_for(kind, owner_id, fresh=True)
             store.drop_calendar_links(business_id, cid)
             links = {k: v for k, v in links.items() if v["calendar_id"] != cid}
-        calendar_for(kind, owner_id)
+        cid = calendar_for(kind, owner_id)
+        name = S.calendar_name(owners[(kind, owner_id)], business)
+        if named.get(cid) != name:                      # renamed business or staff member: rename the calendar
+            client.rename_calendar(cid, name)
+            store.set_calendar_name(business_id, cid, name)
+            count("renamed")
     wanted = {e["key"]: e for e in S.events(business, [s for s in staff if s["active"]], rooms,
                                             sched["result"].get("schedule", []), appts)}
-    counts: Counter = Counter()
-
-    def count(what: str) -> None:
-        with lock:
-            counts[what] += 1
 
     def told(e_key: str, kind: str, action: str, send: str, guests: int) -> None:
         if send == "all" and guests:
@@ -119,9 +148,11 @@ def publish(business_id: uuid.UUID, schedule_id: uuid.UUID, client: gcal.Client,
             return
         if link and link["calendar_id"] == cid:
             try:
-                send = send_for(e["kind"], "update", mode)
+                seen = link.get("guest_hash") != e.get("guest_hash")    # unknown (older link): counts as changed
+                send = send_for(e["kind"], "update", mode, seen_changed=seen)
                 client.update_event(cid, link["event_id"], e["body"], send)
-                store.save_link(business_id, e["key"], e["day"], cid, link["event_id"], e["hash"], schedule_id)
+                store.save_link(business_id, e["key"], e["day"], cid, link["event_id"], e["hash"], schedule_id,
+                                e.get("guest_hash"))
                 told(e["key"], e["kind"], "update", send, guests)
                 count("updated")
                 return
@@ -138,7 +169,7 @@ def publish(business_id: uuid.UUID, schedule_id: uuid.UUID, client: gcal.Client,
             eid = client.insert_event(cid, e["body"], send)
         if first:                                       # invited once; a later re-creation doesn't invite again
             store.mark_invited(business_id, uuid.UUID(e["appointment_id"]))
-        store.save_link(business_id, e["key"], e["day"], cid, eid, e["hash"], schedule_id)
+        store.save_link(business_id, e["key"], e["day"], cid, eid, e["hash"], schedule_id, e.get("guest_hash"))
         told(e["key"], e["kind"], "invite" if e["kind"] == "business" else "update", send, guests)
         count("created")
 
@@ -157,7 +188,7 @@ def publish(business_id: uuid.UUID, schedule_id: uuid.UUID, client: gcal.Client,
         list(pool.map(put, wanted.values()))
         list(pool.map(drop, [k for k in links if k not in wanted]))
     store.mark_published(business_id, schedule_id)
-    return {**{k: 0 for k in ("created", "updated", "deleted", "unchanged", "notified")}, **dict(counts),
+    return {**{k: 0 for k in ("created", "updated", "deleted", "unchanged", "notified", "renamed")}, **dict(counts),
             "calendars": len(owners), "google_calls": client.calls}
 
 

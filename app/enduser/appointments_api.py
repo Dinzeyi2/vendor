@@ -198,3 +198,198 @@ def list_appointments(from_: Optional[str] = Query(None, alias="from"), to: Opti
                  if r["slot"] == S.slot_id(a["id"])] if sched else []
         out.append({**a, "staff": staff})
     return {"appointments": out}
+
+
+# -- step B: place an appointment (the earliest time that fits, changing nobody else) ------------------------
+class Window(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+    from_: str = Field(alias="from")
+    to: str
+
+
+class PlaceIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    type: str = Field(min_length=1, max_length=40)
+    window: Window
+    duration_minutes: Optional[int] = Field(None, ge=5, le=600)
+    room_ids: Optional[List[str]] = Field(None, max_length=50)
+    preferred_staff_id: Optional[str] = None
+    customers: List[Customer] = Field(default_factory=list, max_length=5)
+
+
+class PlaceConfirm(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    option: int = Field(0, ge=0, le=2)
+
+
+MAX_PLACE_DAYS = 31
+
+
+def _window(w: Window):
+    from datetime import date as _date, timedelta
+    try:
+        a = datetime.fromisoformat(w.from_) if "T" in w.from_ else datetime.combine(_date.fromisoformat(w.from_),
+                                                                                   datetime.min.time())
+        b = datetime.fromisoformat(w.to) if "T" in w.to else datetime.combine(_date.fromisoformat(w.to),
+                                                                             datetime.min.time()) + timedelta(days=1)
+    except ValueError:
+        raise AppError(400, "invalid_input", "window.from and window.to must be dates (2026-12-15) or local times "
+                                             "(2026-12-15T09:00)") from None
+    if a.tzinfo or b.tzinfo:
+        raise AppError(400, "invalid_input", "the window is the business's local time, without an offset")
+    if b <= a:
+        raise AppError(400, "invalid_input", "window.to must be after window.from")
+    if (b - a).days > MAX_PLACE_DAYS:
+        raise AppError(400, "invalid_input", f"the window can be at most {MAX_PLACE_DAYS} days")
+    return a, b
+
+
+def _last_staff(bid: uuid.UUID, kind: str, group: Optional[str], rules: List[Dict[str, Any]],
+                before: datetime) -> Optional[str]:
+    """The person who saw this customer last (with the skill a same-person rule names), when a rule says the
+    customer should keep the same person: that person is preferred for the new appointment."""
+    from datetime import date as _date
+    if not group:
+        return None
+    same = [r for r in rules if r.get("rule") == "prefer" and r.get("same_person")
+            and (r.get("all_groups") or r.get("group") == group) and r.get("slot_type") in (None, kind)]
+    if not same:
+        return None
+    skill = same[0].get("skill")
+    staff = {s["ref"]: s for s in _db(store.list_items, "staff", bid)}
+    past = [a for a in _db(store.appointments, bid, None, None) if S.customer_key(a) == group
+            and datetime.fromisoformat(a["start"]) < before]
+    for a in sorted(past, key=lambda a: a["start"], reverse=True):
+        sched = _db(store.latest_schedule, bid, _date.fromisoformat(a["start"][:10]), True)
+        for r in (sched or {}).get("result", {}).get("schedule", []):
+            if r["slot"] == S.slot_id(a["id"]) and r["person"] in staff and staff[r["person"]]["active"] and \
+                    (not skill or skill in staff[r["person"]]["skills"]):
+                return r["person"]
+    return None
+
+
+def _setup_all(bid: uuid.UUID):
+    return (_db(store.business, bid), _db(store.list_items, "staff", bid), _db(store.list_items, "rooms", bid),
+            _db(store.hours, bid))
+
+
+@router.post("/appointments/place")
+def place_appointment(body: PlaceIn, who: Dict[str, Any] = Depends(signed_in)):
+    """Finds the earliest time in `window` when an appointment of `type` fits: inside its bookable hours, on a
+    free room, keeping every rule, with every existing assignment unchanged. Returns it and up to two
+    alternatives (a proposal to confirm), or status "nothing_fits" with what blocks it."""
+    from app.enduser import place as P
+    bid = who["business_id"]
+    business, staff, rooms, hours = _setup_all(bid)
+    kind = body.type.strip().lower()
+    if not any(h.get("kind") == "bookable" and h["type"] == kind for h in hours):
+        types = sorted({h["type"] for h in hours if h.get("kind") == "bookable"})
+        raise AppError(400, "not_bookable", f"'{kind}' has no bookable hours" +
+                       (f"; bookable types: {', '.join(types)}" if types else "; add bookable hours for it first"))
+    w0, w1 = _window(body.window)
+    room_ids = body.room_ids or None
+    if room_ids and any(r not in {x["id"] for x in rooms} for r in room_ids):
+        raise AppError(400, "invalid_input", "room_ids must be your rooms")
+    customers = _check({"type": kind, "start": "2000-01-01T00:00", "end": "2000-01-01T00:01",
+                        "customers": [c.model_dump() for c in body.customers]}, {})["customers"]
+    group = S.customer_key({"customers": customers})
+    rs = _db(store.rule_set, bid)
+    rules = rs["rules"] if rs else []
+    names = {s["ref"]: s["name"] for s in staff}
+    preferred, why = None, ""
+    if body.preferred_staff_id:
+        match = [s for s in staff if s["id"] == body.preferred_staff_id and s["active"]]
+        if not match:
+            raise AppError(400, "invalid_input", "preferred_staff_id is not one of your active staff")
+        preferred, why = match[0]["ref"], "as asked"
+    else:
+        preferred = _last_staff(bid, kind, group, rules, w1)
+        if preferred:
+            whom = customers[0].get("name") or "this customer"
+            why = f"{names.get(preferred, preferred)} saw {whom} last time"
+    every = _db(store.appointments, bid, None, None, False)
+    known = S.known_names(hours, rooms, every + [{"type": kind}])
+    cache: Dict[Any, Any] = {}
+
+    def schedule_for(day):
+        if day not in cache:
+            cache[day] = _db(store.latest_schedule, bid, day, True)
+        return cache[day]
+
+    def rules_for(sched):
+        key = ("rules", sched["rule_set_id"])
+        if key not in cache:
+            built = _db(store.rule_set_by_id, bid, sched["rule_set_id"]) if sched["rule_set_id"] else None
+            cache[key] = built["rules"] if built else sched["request"].get("rules", [])
+        return cache[key]
+
+    out = P.place(business=business, rooms=rooms, hours=hours, rules_for=rules_for, known=known, schedule_for=schedule_for,
+                  kind=kind, length=body.duration_minutes, w0=w0, w1=w1, room_ids=room_ids, group=group,
+                  preferred=preferred, preferred_why=why, names=names)
+    if out["status"] != "fits":
+        return out
+    pid = _db(store.new_proposal, bid, "place", {"type": kind, "customers": customers}, out)
+    return {"proposal_id": str(pid), "status": "fits", "tried": out["tried"], "options": [
+        {k: v for k, v in o.items() if k not in ("staff_refs", "schedule_id")} for o in out["options"]]}
+
+
+@router.post("/appointments/place/{proposal_id}/confirm", status_code=201)
+def confirm_placement(proposal_id: str, body: Optional[PlaceConfirm] = None,
+                      who: Dict[str, Any] = Depends(signed_in)):
+    """Books the chosen option (0 = the pick, 1-2 the alternatives) exactly as proposed: the same time, room and
+    staff, every other assignment unchanged. It is checked again against the schedule as it is now; if that time
+    was taken meanwhile, nothing is booked (409 taken: place it again). The customers are invited."""
+    from datetime import date as _date
+    from app.enduser import place as P
+    from app.scheduling import check as checker
+    from app.scheduling.problem import parse
+    bid = who["business_id"]
+    choice = (body or PlaceConfirm()).option
+    prop = _db(store.proposal, bid, _id(proposal_id), "place")
+    if prop is None:
+        raise AppError(404, "not_found", "no such proposal (it may be used or expired)")
+    options = prop["result"]["options"]
+    if choice >= len(options):
+        raise AppError(400, "invalid_input", f"option must be 0-{len(options) - 1}")
+    o = options[choice]
+    if _db(store.publishing, bid):
+        raise AppError(409, "busy", "the calendars are being updated; try again in a moment")
+    business, staff, rooms, hours = _setup_all(bid)
+    sched = _db(store.latest_schedule, bid, _date.fromisoformat(o["start"][:10]), True)
+    if sched is None:
+        raise AppError(409, "taken", "that day's schedule is no longer published; place it again")
+    a = {"id": str(uuid.uuid4()), "type": prop["request"]["type"], "start": o["start"], "end": o["end"],
+         "room_id": o["room_id"], "customers": prop["request"]["customers"], "status": "booked", "source": "placed"}
+    slot = S.appointment_slots([a], rooms)[0]
+    slots, assign = P.base(sched)
+    rs = _db(store.rule_set_by_id, bid, sched["rule_set_id"])
+    req = P.request_with(sched["request"], slots, slot, [])
+    known = S.known_names(hours, rooms, _db(store.appointments, bid, None, None, False) + [a])
+    req["rules"], _ = S.split_rules(rs["rules"] if rs else sched["request"].get("rules", []), req, known)
+    p = parse(req)
+    people = o["staff_refs"]
+    start, end = datetime.fromisoformat(o["start"]), datetime.fromisoformat(o["end"])
+    clash = set(people) & P.busy_people(slots, assign, start, end)
+    room_taken = any(x.get("resource") == slot.get("resource") and (assign.get(x["id"]) or x.get("required", True))
+                     and datetime.fromisoformat(x["start"]) < end and start < datetime.fromisoformat(x["end"])
+                     for x in slots)
+    rep = checker.check(p, {**assign, slot["id"]: people})
+    if clash or room_taken or rep["violations"]:
+        raise AppError(409, "taken", "that time no longer fits the schedule as it is now; place it again")
+    if not _db(store.use_proposal, bid, prop["id"]):
+        raise AppError(409, "used", "this proposal was already confirmed")
+    saved = _db(store.save_appointment, bid, a)
+    names = {s["ref"]: s["name"] for s in staff}
+    s = p.slot[slot["id"]]
+    words = f"{P._fmt(s.start)} {s.type} ({s.resource}): now {', '.join(names.get(x, x) for x in people)}"
+    request = {**sched["request"], "slots": list(sched["request"].get("slots", [])) + [slot], "rules": req["rules"]}
+    result = {**sched["result"],
+              "schedule": sorted(sched["result"].get("schedule", []) + P.rows_for(p, slot["id"], people),
+                                 key=lambda x: (x["start"], x["slot"], x["person"])),
+              "changes": [{"slot": slot["id"], "start": o["start"], "removed": [], "added": sorted(people),
+                           "words": words}],
+              "changed_assignments": 0, "rules_met": rep["rules_met"], "soft_score": rep["soft_score"]}
+    sid = _db(store.save_schedule, bid, sched["from"], sched["to"], sched["rule_set_id"], "draft", request, result)
+    jid = _db(publish.start, bid, sid, "repair")
+    return {"appointment": saved, "scheduled": True, "schedule_id": str(sid), "job_id": str(jid) if jid else None,
+            "words": o["words"], "changes": [words]}

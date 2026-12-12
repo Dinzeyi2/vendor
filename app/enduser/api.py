@@ -73,20 +73,23 @@ def _zone(tz: Optional[str]) -> str:
         return "UTC"
 
 
-def _to_google(return_to: str, tz: Optional[str], force_consent: bool) -> RedirectResponse:
+def _to_google(return_to: str, tz: Optional[str], force_consent: bool,
+               business_name: Optional[str] = None) -> RedirectResponse:
     verifier, challenge = google.pkce()
-    state = _db(store.new_state, verifier, return_to, tz, force_consent)
+    state = _db(store.new_state, verifier, return_to, tz, force_consent, business_name)
     return RedirectResponse(google.auth_url(state, challenge, force_consent), status_code=302)
 
 
 # -- sign-in -----------------------------------------------------------------------------------------
 @router.get("/auth/google/start")
-def google_start(return_to: str = Query(..., max_length=2000), tz: Optional[str] = Query(None, max_length=64)):
-    """The "Continue with Google" link: redirects to Google's consent screen (account + calendar)."""
+def google_start(return_to: str = Query(..., max_length=2000), tz: Optional[str] = Query(None, max_length=64),
+                 business_name: Optional[str] = Query(None, max_length=120)):
+    """The "Continue with Google" link: redirects to Google's consent screen (account + calendar).
+    `business_name` (optional) names the business when this sign-in creates it; returning users keep theirs."""
     _configured()
     if not config.allowed_return_to(return_to):
         raise AppError(400, "bad_return_to", "return_to must be a page of the app (APP_FRONTEND_ORIGINS)")
-    return _to_google(return_to, _zone(tz), force_consent=False)
+    return _to_google(return_to, _zone(tz), force_consent=False, business_name=(business_name or "").strip() or None)
 
 
 @router.get("/auth/google/callback", include_in_schema=False)
@@ -108,7 +111,8 @@ def google_callback(state: str = "", code: str = "", error: str = ""):
         return RedirectResponse(_with_params(back, error="google_" + exc.code), status_code=302)
     if not google.email_verified(claims):
         return RedirectResponse(_with_params(back, error="email_not_verified"), status_code=302)
-    who = _db(store.sign_in, claims["sub"], claims["email"], claims.get("name"), st["time_zone"] or "UTC")
+    who = _db(store.sign_in, claims["sub"], claims["email"], claims.get("name"), st["time_zone"] or "UTC",
+              st.get("business_name"))
     bid = who["business_id"]
     scopes = google.scopes_of(tokens)
     refresh = tokens.get("refresh_token")
@@ -120,7 +124,7 @@ def google_callback(state: str = "", code: str = "", error: str = ""):
     elif current and current["has_token"] and current["status"] == "ok":
         _db(store.save_connection, bid, claims["email"], scopes, "ok", keep_token=True)
     elif not st["force_consent"]:   # no refresh token on file: once more through Google, asking for consent
-        return _to_google(back, st["time_zone"], force_consent=True)
+        return _to_google(back, st["time_zone"], force_consent=True, business_name=st.get("business_name"))
     else:
         _db(store.save_connection, bid, claims["email"], scopes, "needs_reconnect", keep_token=True)
     code_ = _db(store.new_login_code, who["user_id"])
@@ -202,12 +206,24 @@ class BusinessUpdate(BaseModel):
 
 @router.patch("/business")
 def update_business(body: BusinessUpdate, who: Dict[str, Any] = Depends(signed_in)):
+    """Name, time zone, country, group label. A new name is used in every calendar and event title: the
+    published schedules from today on are re-published at once, silently (nobody is emailed about a rename)."""
     fields = body.model_dump(exclude_unset=True)
     if "time_zone" in fields and _zone(fields["time_zone"]) != fields["time_zone"]:
         raise AppError(400, "bad_time_zone", "time_zone must be an IANA name such as Europe/London")
     if fields.get("country"):
         fields["country"] = fields["country"].upper()
-    return _db(store.update_business, who["business_id"], fields)
+    if "name" in fields:
+        fields["name"] = (fields["name"] or "").strip()
+        if not fields["name"]:
+            raise AppError(400, "invalid_input", "the business name can't be empty")
+    before = _db(store.business, who["business_id"])
+    out = _db(store.update_business, who["business_id"], fields)
+    if "name" in fields and fields["name"] != before["name"]:
+        from app.enduser import place, publish
+        sids = _db(store.published_schedules, who["business_id"], place.now_local(out["time_zone"]).date())
+        out = {**out, "republishing": bool(sids and publish.start_quiet(who["business_id"], sids))}
+    return out
 
 
 def _revoke(business_id) -> None:
