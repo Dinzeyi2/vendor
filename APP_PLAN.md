@@ -430,7 +430,7 @@ the honest equivalent within a time budget.
   who saw them last. The pick is that person's earliest fitting time; an earlier time with someone else is
   offered as an alternative. Without a preference, the earliest fitting time wins.
 - **Business name:** set at sign-up (`/auth/google/start?business_name=`) or later (`PATCH /app/v1/business
-  {name}`); `name_set` tells the app whether the owner named it. A rename renames our calendars and re-publishes
+  {name}`); `name_set` tells the app whether the owner named it. The name is trimmed and must be 1-60 characters with no link, web address or email (400 `bad_business_name` with the reason). A rename renames our calendars and re-publishes
   the schedules from today on: titles change, and nobody is emailed (an update notifies only when the event's
   guest-visible content changed: time, place, guests, appointment type).
 

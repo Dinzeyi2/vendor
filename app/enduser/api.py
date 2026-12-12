@@ -9,6 +9,7 @@ Errors are {"error": code, "message": text}.
 
 import logging
 import os
+import re
 import uuid
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlencode, urlsplit, urlunsplit, parse_qsl
@@ -73,6 +74,29 @@ def _zone(tz: Optional[str]) -> str:
         return "UTC"
 
 
+BUSINESS_NAME_MAX = 60
+_TLD = ("com|net|org|io|co|dev|app|ai|biz|info|me|us|uk|ca|de|fr|es|it|nl|au|in|xyz|shop|site|online|store|"
+        "link|ly|gl|ru|cn|tk|top|click")
+_LINK = re.compile(r"[a-z][a-z0-9+.-]*://"                       # https://, ftp://
+                   r"|\bwww\."                                    # www.
+                   r"|[^\s@]+@[^\s@]+\.[a-z]{2,}"                  # an email address
+                   r"|\b[a-z0-9-]+(\.[a-z0-9-]+)*\.(" + _TLD + r")\b", re.IGNORECASE)   # example.com
+
+
+def business_name(raw: Optional[str]) -> str:
+    """The business name as stored: trimmed (inner runs of spaces made one), 1-60 characters, no links. It is
+    shown in every calendar and event title, and customers see it in their invites."""
+    name = " ".join((raw or "").split())
+    if not name:
+        raise AppError(400, "bad_business_name", "the business name can't be empty")
+    if len(name) > BUSINESS_NAME_MAX:
+        raise AppError(400, "bad_business_name", f"the business name can be at most {BUSINESS_NAME_MAX} characters "
+                                                 f"(this one has {len(name)})")
+    if _LINK.search(name):
+        raise AppError(400, "bad_business_name", "the business name can't contain a link, web address or email")
+    return name
+
+
 def _to_google(return_to: str, tz: Optional[str], force_consent: bool,
                business_name: Optional[str] = None) -> RedirectResponse:
     verifier, challenge = google.pkce()
@@ -83,13 +107,15 @@ def _to_google(return_to: str, tz: Optional[str], force_consent: bool,
 # -- sign-in -----------------------------------------------------------------------------------------
 @router.get("/auth/google/start")
 def google_start(return_to: str = Query(..., max_length=2000), tz: Optional[str] = Query(None, max_length=64),
-                 business_name: Optional[str] = Query(None, max_length=120)):
+                 business_name: Optional[str] = Query(None, max_length=500)):
     """The "Continue with Google" link: redirects to Google's consent screen (account + calendar).
-    `business_name` (optional) names the business when this sign-in creates it; returning users keep theirs."""
+    `business_name` (optional) names the business when this sign-in creates it; returning users keep theirs.
+    It must be 1-60 characters without links (400 bad_business_name, before Google is asked)."""
     _configured()
     if not config.allowed_return_to(return_to):
         raise AppError(400, "bad_return_to", "return_to must be a page of the app (APP_FRONTEND_ORIGINS)")
-    return _to_google(return_to, _zone(tz), force_consent=False, business_name=(business_name or "").strip() or None)
+    name = globals()["business_name"](business_name) if business_name is not None and business_name.strip() else None
+    return _to_google(return_to, _zone(tz), force_consent=False, business_name=name)
 
 
 @router.get("/auth/google/callback", include_in_schema=False)
@@ -198,7 +224,7 @@ def me(who: Dict[str, Any] = Depends(signed_in)):
 
 class BusinessUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    name: Optional[str] = Field(None, min_length=1, max_length=120)
+    name: Optional[str] = Field(None, max_length=500)   # the rules: business_name()
     time_zone: Optional[str] = Field(None, max_length=64)
     country: Optional[str] = Field(None, min_length=2, max_length=2)
     group_label: Optional[str] = Field(None, max_length=40)
@@ -214,9 +240,7 @@ def update_business(body: BusinessUpdate, who: Dict[str, Any] = Depends(signed_i
     if fields.get("country"):
         fields["country"] = fields["country"].upper()
     if "name" in fields:
-        fields["name"] = (fields["name"] or "").strip()
-        if not fields["name"]:
-            raise AppError(400, "invalid_input", "the business name can't be empty")
+        fields["name"] = business_name(fields["name"])
     before = _db(store.business, who["business_id"])
     out = _db(store.update_business, who["business_id"], fields)
     if "name" in fields and fields["name"] != before["name"]:
@@ -269,7 +293,7 @@ class StaffIn(BaseModel):
 
 class StaffPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    name: Optional[str] = Field(None, min_length=1, max_length=120)
+    name: Optional[str] = Field(None, max_length=500)   # the rules: business_name()
     email: Optional[str] = Field(None, max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
     skills: Optional[List[str]] = Field(None, max_length=20)
     active: Optional[bool] = None
@@ -284,7 +308,7 @@ class RoomIn(BaseModel):
 
 class RoomPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    name: Optional[str] = Field(None, min_length=1, max_length=120)
+    name: Optional[str] = Field(None, max_length=500)   # the rules: business_name()
     type: Optional[str] = Field(None, max_length=60)
     location: Optional[str] = Field(None, max_length=120)
 

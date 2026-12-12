@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from app.enduser import place as P
 from app.enduser import store
 from app.main import app
-from test_enduser import FakeGoogle, auth, database_url, fake, sign_in  # noqa: F401  (fixtures)
+from test_enduser import FakeGoogle, auth, database_url, fake, sign_in, start  # noqa: F401  (fixtures)
 from test_enduser_m2 import WEEK, FakeCalendar, cal, model_says, blocks, publish  # noqa: F401
 from test_enduser_appts import sends, wait_job
 
@@ -174,6 +174,27 @@ def test_business_name_from_sign_up_or_later(fake):  # noqa: F811
     r = client.patch("/app/v1/business", headers=auth(token2), json={"name": "  Ana's Clinic "})
     assert r.status_code == 200 and r.json()["name"] == "Ana's Clinic" and r.json()["name_set"] is True
     assert client.patch("/app/v1/business", headers=auth(token2), json={"name": "   "}).status_code == 400
+
+
+def test_business_name_rules_trim_60_characters_no_links(fake):  # noqa: F811
+    token, _ = sign_in(fake, business_name="   Bright    Smiles  Dental ")
+    h = auth(token)
+    assert client.get("/app/v1/me", headers=h).json()["business"]["name"] == "Bright Smiles Dental"   # trimmed
+    ok = client.patch("/app/v1/business", headers=h, json={"name": " " + "A" * 60 + "  "})
+    assert ok.status_code == 200 and ok.json()["name"] == "A" * 60                       # 60 is the most
+    for bad, why in [("A" * 61, "at most 60 characters (this one has 61)"), ("   ", "can't be empty"),
+                     ("", "can't be empty"), ("Smile Dental https://smile.example", "link"),
+                     ("Book at smiledental.com", "link"), ("www.smile-dental.co.uk", "link"),
+                     ("Smile mail office@smile.example.org", "email")]:
+        r = client.patch("/app/v1/business", headers=h, json={"name": bad})
+        assert r.status_code == 400 and r.json()["error"] == "bad_business_name" and why in r.json()["message"], (bad, r.text)
+        s = start(business_name=bad) if bad.strip() else None                          # the same at sign-up,
+        if s is not None:                                                               # before Google is asked
+            assert s.status_code == 400 and s.json()["error"] == "bad_business_name", (bad, s.text)
+    for fine in ["Smith & Co. Dental", "St. Mary's Clinic", "Smiles @ Downtown", "Dental Care 24/7"]:
+        r = client.patch("/app/v1/business", headers=h, json={"name": fine})
+        assert r.status_code == 200 and r.json()["name"] == fine, (fine, r.text)
+    assert client.get("/app/v1/me", headers=h).json()["business"]["name"] == "Dental Care 24/7"
 
 
 def test_a_rename_updates_every_title_and_emails_nobody(fake, cal, monkeypatch):  # noqa: F811
