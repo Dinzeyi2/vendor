@@ -493,6 +493,41 @@ CREATE TABLE app_publish_jobs (
 """
 
 
+V15_ENDUSER_APPOINTMENTS = """
+-- End-user app, section 7 step 1: dated customer appointments, their own calendar ("Appointments · <business>",
+-- owner_kind 'business'), publish modes (a repair notifies the people it affects) and a log of who was notified.
+CREATE TABLE app_appointments (
+    id          UUID PRIMARY KEY,
+    business_id UUID NOT NULL REFERENCES app_businesses (id) ON DELETE CASCADE,
+    type        TEXT NOT NULL,
+    start_at    TIMESTAMP NOT NULL,              -- the business's local wall-clock time
+    end_at      TIMESTAMP NOT NULL,
+    room_id     UUID,
+    customers   JSONB NOT NULL DEFAULT '[]',     -- [{"email", "name"}]
+    status      TEXT NOT NULL CHECK (status IN ('booked', 'cancelled')),
+    source      TEXT NOT NULL DEFAULT 'manual',
+    invited_at  TIMESTAMPTZ,                     -- when the customers were first invited (never again after)
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX app_appointments_day ON app_appointments (business_id, start_at);
+ALTER TABLE app_calendars DROP CONSTRAINT app_calendars_owner_kind_check;
+ALTER TABLE app_calendars ADD CONSTRAINT app_calendars_owner_kind_check
+    CHECK (owner_kind IN ('staff', 'room', 'business'));
+ALTER TABLE app_publish_jobs ADD COLUMN mode TEXT NOT NULL DEFAULT 'publish';
+CREATE TABLE app_notifications (
+    id          BIGSERIAL PRIMARY KEY,
+    business_id UUID NOT NULL REFERENCES app_businesses (id) ON DELETE CASCADE,
+    job_id      UUID,
+    event_key   TEXT NOT NULL,
+    action      TEXT NOT NULL CHECK (action IN ('invite', 'update', 'cancel')),
+    recipients  INTEGER NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX app_notifications_business ON app_notifications (business_id, created_at DESC);
+"""
+
+
 MIGRATIONS: List[Tuple[int, str, str]] = [
     (1, "accounts_keys_usage", V1_ACCOUNTS_KEYS_USAGE),
     (2, "prepaid_credits", V2_PREPAID_CREDITS),
@@ -508,6 +543,7 @@ MIGRATIONS: List[Tuple[int, str, str]] = [
     (12, "catalog_collections", V12_CATALOG_COLLECTIONS),
     (13, "enduser_accounts", V13_ENDUSER_ACCOUNTS),
     (14, "enduser_schedules", V14_ENDUSER_SCHEDULES),
+    (15, "enduser_appointments", V15_ENDUSER_APPOINTMENTS),
 ]
 
 

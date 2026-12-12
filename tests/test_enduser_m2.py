@@ -21,7 +21,7 @@ class FakeCalendar:
     """Google Calendar in memory: calendars, events, and what each call sent."""
 
     def __init__(self):
-        self.cals, self.calls, self.rate_limit_next = {}, [], 0
+        self.cals, self.calls, self.rate_limit_next, self.sent = {}, [], 0, []
 
     def __call__(self, method, url, token, body=None, params=None):
         assert token == "ya29.x"
@@ -46,9 +46,9 @@ class FakeCalendar:
             return 200, {"id": cid, "summary": cal["summary"]}
         if len(parts) == 3:
             if method == "POST":
-                assert params == {"sendUpdates": "none"}
                 eid = "e" + secrets.token_hex(5)
                 cal["events"][eid] = body
+                self.sent.append(("create", cal["summary"], params["sendUpdates"], body))
                 return 200, {"id": eid}
             if method == "GET":
                 return 200, {"items": [{"id": k, **v} for k, v in cal["events"].items()]}
@@ -56,10 +56,11 @@ class FakeCalendar:
         if eid not in cal["events"]:
             return 410, {"error": {"message": "Gone"}}
         if method == "PUT":
-            assert params == {"sendUpdates": "none"}
             cal["events"][eid] = body
+            self.sent.append(("update", cal["summary"], params["sendUpdates"], body))
             return 200, {"id": eid}
         if method == "DELETE":
+            self.sent.append(("delete", cal["summary"], params["sendUpdates"], cal["events"][eid]))
             del cal["events"][eid]
             return 204, {}
         raise AssertionError(f"unexpected call {method} {path}")
@@ -92,8 +93,8 @@ def setup_clinic(fake, cal):  # noqa: F811
     client.patch("/app/v1/business", headers=h, json={"name": "Smile Dental", "time_zone": "America/New_York",
                                                       "country": "US"})
     staff = {}
-    for name, skills, email in (("Dr. Lee", ["dentist"], "lee@example.com"), ("Dr. Kim", ["dentist"], None),
-                                ("Hana", ["hygienist"], "hana@example.com")):
+    for name, skills, email in (("Dr. Lee", ["dentist"], "mpakaobed90+test1@gmail.com"), ("Dr. Kim", ["dentist"], None),
+                                ("Hana", ["hygienist"], "mpakaobed90+test2@gmail.com")):
         r = client.post("/app/v1/staff", headers=h, json={"name": name, "skills": skills, "email": email})
         staff[r.json()["ref"]] = r.json()
     room = client.post("/app/v1/rooms", headers=h, json={"name": "Chair 1", "type": "chair",
@@ -176,9 +177,10 @@ def test_describe_confirm_build_publish_and_check(fake, cal, monkeypatch):  # no
     assert len(room_events) == 15                                        # 3 appointments x 5 days
     invited = [e for e in cal.events() if "attendees" in e]
     assert invited and all(e["start"]["timeZone"] == "America/New_York" for e in invited)
-    assert {e["attendees"][0]["email"] for e in invited} <= {"lee@example.com", "hana@example.com"}   # Kim: no email
+    assert {e["attendees"][0]["email"] for e in invited} <= {"mpakaobed90+test1@gmail.com", "mpakaobed90+test2@gmail.com"}   # Kim: no email
+    assert {send for _, _, send, _ in cal.sent} == {"none"}           # a publish never notifies anyone
     # one event per shift, appointments listed inside
-    hana = [e for e in cal.events() if e.get("attendees", [{}])[0].get("email") == "hana@example.com"]
+    hana = [e for e in cal.events() if e.get("attendees", [{}])[0].get("email") == "mpakaobed90+test2@gmail.com"]
     assert len(hana) == 5 and "13:00-13:45 Cleaning · Chair 1 (Downtown)" in hana[0]["description"]
     # publishing the same schedule again changes nothing
     again = publish(h, out["schedule_id"])

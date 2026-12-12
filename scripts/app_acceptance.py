@@ -5,7 +5,7 @@
 BASE defaults to https://api.cognex.dev. The session is APP_TEST_SESSION from .env (get one from the test page:
 <BASE>/app/v1/auth/google/start?return_to=<BASE>/app/v1/auth/done%3Fshow%3Dsession, with APP_TEST_SESSIONS=1 on
 the server); it is never printed. Run on an empty business (it refuses if staff or rooms exist):
-  1. a small dental clinic: 3 dentists, 2 hygienists, 3 chairs at 2 locations, weekday hours
+  1. a small dental clinic: 4 dentists, 3 hygienists, 3 chairs (Dr. Lee is off on Fridays) at 2 locations, weekday hours
   2. the rules in plain English -> translate -> the words to confirm -> confirm
   3. build next week -> publish to Google Calendar -> wait for the job
   4. read the calendars back from Google: they match the schedule and break no rule
@@ -27,8 +27,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TEXT = ("Dr. Lee only works Monday to Thursday. Every exam needs a dentist and every cleaning needs a hygienist. "
         "Keep 15 minutes free after every appointment on each chair. Dr. Kim would rather not work Fridays.")
-STAFF = [("Dr. Lee", ["dentist"]), ("Dr. Kim", ["dentist"]), ("Dr. Ortiz", ["dentist"]),
-         ("Hana", ["hygienist"]), ("Ivy", ["hygienist"])]
+STAFF = [("Dr. Lee", ["dentist"]), ("Dr. Kim", ["dentist"]), ("Dr. Ortiz", ["dentist"]), ("Dr. Patel", ["dentist"]),
+         ("Hana", ["hygienist"]), ("Ivy", ["hygienist"]), ("Jon", ["hygienist"])]   # 3 chairs: 3 hygienists
 ROOMS = [("Downtown 1", "Downtown"), ("Downtown 2", "Downtown"), ("Northside 1", "Northside")]
 WEEKDAYS = ["MO", "TU", "WE", "TH", "FR"]
 

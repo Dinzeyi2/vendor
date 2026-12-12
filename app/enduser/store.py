@@ -274,6 +274,16 @@ def rule_set(business_id: uuid.UUID) -> Optional[Dict[str, Any]]:
     return {"id": row[0], "version": row[1], "rules": row[2], "text": row[3], "created_at": row[4].isoformat()}
 
 
+def rule_set_by_id(business_id: uuid.UUID, rid) -> Optional[Dict[str, Any]]:
+    if rid is None:
+        return None
+    with db.pool().connection() as conn:
+        row = conn.execute("SELECT id, version, rules, text, created_at FROM app_rule_sets WHERE id = %s AND "
+                           "business_id = %s", (rid, business_id)).fetchone()
+    return {"id": row[0], "version": row[1], "rules": row[2], "text": row[3], "created_at": row[4].isoformat()} \
+        if row else None
+
+
 def save_rule_set(business_id: uuid.UUID, rules: List[Dict[str, Any]], text: Optional[str]) -> Dict[str, Any]:
     with db.pool().connection() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"rules:{business_id}",))
@@ -409,7 +419,7 @@ def drop_calendar_links(business_id: uuid.UUID, calendar_id: str) -> None:
         conn.execute("DELETE FROM app_event_links WHERE business_id = %s AND calendar_id = %s", (business_id, calendar_id))
 
 
-def new_publish_job(business_id: uuid.UUID, schedule_id: uuid.UUID) -> Optional[uuid.UUID]:
+def new_publish_job(business_id: uuid.UUID, schedule_id: uuid.UUID, mode: str = "publish") -> Optional[uuid.UUID]:
     """A queued job, or None while another publish of this business is still running."""
     jid = uuid.uuid4()
     with db.pool().connection() as conn:
@@ -418,8 +428,8 @@ def new_publish_job(business_id: uuid.UUID, schedule_id: uuid.UUID) -> Optional[
                             "AND created_at > now() - interval '30 minutes'", (business_id,)).fetchone()
         if busy:
             return None
-        conn.execute("INSERT INTO app_publish_jobs (id, business_id, schedule_id, status) VALUES (%s, %s, %s, 'queued')",
-                     (jid, business_id, schedule_id))
+        conn.execute("INSERT INTO app_publish_jobs (id, business_id, schedule_id, status, mode) VALUES "
+                     "(%s, %s, %s, 'queued', %s)", (jid, business_id, schedule_id, mode))
     return jid
 
 
@@ -430,11 +440,84 @@ def set_job(jid: uuid.UUID, status: str, counts: Optional[Dict[str, Any]] = None
                      (status, json.dumps(counts) if counts is not None else None, error, status, jid))
 
 
+def publishing(business_id: uuid.UUID) -> bool:
+    with db.pool().connection() as conn:
+        return conn.execute("SELECT 1 FROM app_publish_jobs WHERE business_id = %s AND status IN ('queued', 'running') "
+                            "AND created_at > now() - interval '30 minutes'", (business_id,)).fetchone() is not None
+
+
 def job(business_id: uuid.UUID, jid: uuid.UUID) -> Optional[Dict[str, Any]]:
     with db.pool().connection() as conn:
-        row = conn.execute("SELECT id, schedule_id, status, counts, error, created_at, finished_at FROM app_publish_jobs "
-                           "WHERE id = %s AND business_id = %s", (jid, business_id)).fetchone()
+        row = conn.execute("SELECT id, schedule_id, status, counts, error, created_at, finished_at, mode "
+                           "FROM app_publish_jobs WHERE id = %s AND business_id = %s", (jid, business_id)).fetchone()
+        notes = conn.execute("SELECT event_key, action, recipients FROM app_notifications WHERE job_id = %s ORDER BY id",
+                             (jid,)).fetchall() if row else []
     if row is None:
         return None
     return {"id": str(row[0]), "schedule_id": str(row[1]), "status": row[2], "counts": row[3], "error": row[4],
-            "created_at": row[5].isoformat(), "finished_at": row[6].isoformat() if row[6] else None}
+            "created_at": row[5].isoformat(), "finished_at": row[6].isoformat() if row[6] else None,
+            "mode": row[7], "notified": [{"event": k, "action": a, "recipients": n} for k, a, n in notes]}
+
+
+# -- section 7: customer appointments and notifications -------------------------------------------------------
+APPT_COLS = "id, type, start_at, end_at, room_id, customers, status, source, invited_at, created_at, updated_at"
+
+
+def _appt(row) -> Dict[str, Any]:
+    return {"id": str(row[0]), "type": row[1], "start": row[2].isoformat(timespec="minutes"),
+            "end": row[3].isoformat(timespec="minutes"), "room_id": str(row[4]) if row[4] else None,
+            "customers": row[5], "status": row[6], "source": row[7],
+            "invited_at": row[8].isoformat() if row[8] else None, "created_at": row[9].isoformat(),
+            "updated_at": row[10].isoformat()}
+
+
+def appointments(business_id: uuid.UUID, first=None, last=None, booked_only: bool = True) -> List[Dict[str, Any]]:
+    """Appointments starting on [first, last] (dates), earliest first."""
+    where, args = "business_id = %s", [business_id]
+    if first is not None:
+        where += " AND start_at >= %s"
+        args.append(datetime.combine(first, datetime.min.time()))
+    if last is not None:
+        where += " AND start_at < %s"
+        args.append(datetime.combine(last, datetime.min.time()) + timedelta(days=1))
+    if booked_only:
+        where += " AND status = 'booked'"
+    with db.pool().connection() as conn:
+        rows = conn.execute(f"SELECT {APPT_COLS} FROM app_appointments WHERE {where} ORDER BY start_at, id", args).fetchall()
+    return [_appt(r) for r in rows]
+
+
+def appointment(business_id: uuid.UUID, aid: uuid.UUID) -> Optional[Dict[str, Any]]:
+    with db.pool().connection() as conn:
+        row = conn.execute(f"SELECT {APPT_COLS} FROM app_appointments WHERE id = %s AND business_id = %s",
+                           (aid, business_id)).fetchone()
+    return _appt(row) if row else None
+
+
+def save_appointment(business_id: uuid.UUID, a: Dict[str, Any]) -> Dict[str, Any]:
+    """Insert or update (by id) an appointment: {id, type, start, end, room_id, customers, status, source}."""
+    with db.pool().connection() as conn:
+        row = conn.execute(
+            f"INSERT INTO app_appointments (id, business_id, type, start_at, end_at, room_id, customers, status, source) "
+            f"VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (id) DO UPDATE SET type = EXCLUDED.type, "
+            f"start_at = EXCLUDED.start_at, end_at = EXCLUDED.end_at, room_id = EXCLUDED.room_id, "
+            f"customers = EXCLUDED.customers, status = EXCLUDED.status, updated_at = now() "
+            f"WHERE app_appointments.business_id = EXCLUDED.business_id RETURNING {APPT_COLS}",
+            (uuid.UUID(a["id"]), business_id, a["type"], datetime.fromisoformat(a["start"]),
+             datetime.fromisoformat(a["end"]), uuid.UUID(a["room_id"]) if a.get("room_id") else None,
+             json.dumps(a.get("customers", [])), a.get("status", "booked"), a.get("source", "manual"))).fetchone()
+    return _appt(row)
+
+
+def mark_invited(business_id: uuid.UUID, aid: uuid.UUID) -> bool:
+    """True the first time (the customers are invited once)."""
+    with db.pool().connection() as conn:
+        n = conn.execute("UPDATE app_appointments SET invited_at = now() WHERE id = %s AND business_id = %s AND "
+                         "invited_at IS NULL", (aid, business_id)).rowcount
+    return n > 0
+
+
+def note(business_id: uuid.UUID, job_id: Optional[uuid.UUID], key: str, action: str, recipients: int) -> None:
+    with db.pool().connection() as conn:
+        conn.execute("INSERT INTO app_notifications (business_id, job_id, event_key, action, recipients) VALUES "
+                     "(%s, %s, %s, %s, %s)", (business_id, job_id, key, action, recipients))

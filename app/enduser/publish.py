@@ -21,19 +21,35 @@ log = logging.getLogger("cognex.enduser.publish")
 WORKERS = 4
 
 
-def start(business_id: uuid.UUID, schedule_id: uuid.UUID) -> Optional[uuid.UUID]:
-    """Queue the job and run it in a background thread; None while another publish is running."""
-    jid = store.new_publish_job(business_id, schedule_id)
+def start(business_id: uuid.UUID, schedule_id: uuid.UUID, mode: str = "publish") -> Optional[uuid.UUID]:
+    """Queue the job and run it in a background thread; None while another publish is running.
+    mode "repair": the events a repair changed reach their guests (see `send_for`)."""
+    jid = store.new_publish_job(business_id, schedule_id, mode)
     if jid is not None:
-        threading.Thread(target=run, args=(business_id, schedule_id, jid), daemon=True,
+        threading.Thread(target=run, args=(business_id, schedule_id, jid, None, mode), daemon=True,
                          name=f"publish-{jid}").start()
     return jid
 
 
-def run(business_id: uuid.UUID, schedule_id: uuid.UUID, jid: uuid.UUID, client: Optional[gcal.Client] = None) -> None:
+def send_for(kind: str, action: str, mode: str, first_invite: bool = False) -> str:
+    """Who Google notifies for one change (sendUpdates). Unchanged events are never written, so never notify.
+      customer appointment events (kind "business"): the first creation invites its customers; later updates
+        and the cancellation always reach them (they change only when the appointment's time, place or
+        customers change, or it is cancelled); a re-creation after a hand delete doesn't re-invite
+      staff shift events: only in a repair (create, update, delete), so the affected staff are told
+      room events (no guests) and everything in a normal publish: none"""
+    if kind == "business":
+        return "all" if (action != "create" or first_invite) else "none"
+    if kind == "staff" and mode == "repair":
+        return "all"
+    return "none"
+
+
+def run(business_id: uuid.UUID, schedule_id: uuid.UUID, jid: uuid.UUID, client: Optional[gcal.Client] = None,
+        mode: str = "publish") -> None:
     store.set_job(jid, "running")
     try:
-        counts = publish(business_id, schedule_id, client or gcal.Client(business_id))
+        counts = publish(business_id, schedule_id, client or gcal.Client(business_id), mode, jid)
         store.set_job(jid, "done", counts)
     except connection.NeedsReconnect:
         store.set_job(jid, "error", error="needs_reconnect: sign in with Google again to reconnect the calendar")
@@ -48,13 +64,18 @@ def _owners(business_id: uuid.UUID):
     return staff, rooms
 
 
-def publish(business_id: uuid.UUID, schedule_id: uuid.UUID, client: gcal.Client) -> Dict[str, int]:
+def publish(business_id: uuid.UUID, schedule_id: uuid.UUID, client: gcal.Client, mode: str = "publish",
+            jid: Optional[uuid.UUID] = None) -> Dict[str, int]:
     business = store.business(business_id)
     sched = store.schedule(business_id, schedule_id)
     if sched is None or sched["status"] == "conflict":
         raise ValueError("this schedule can't be published")
     staff, rooms = _owners(business_id)
+    appts = store.appointments(business_id, sched["from"], sched["to"])
+    invited = {a["id"]: bool(a["invited_at"]) for a in appts}
     owners = {("staff", s["id"]): s for s in staff if s["active"]} | {("room", r["id"]): r for r in rooms}
+    if any(a.get("customers") for a in appts):          # the customers' own calendar
+        owners[("business", business["id"])] = business
     cals = {(k, str(o)): c for (k, o), c in store.calendars(business_id).items()}
     lock = threading.Lock()
 
@@ -76,49 +97,67 @@ def publish(business_id: uuid.UUID, schedule_id: uuid.UUID, client: gcal.Client)
             links = {k: v for k, v in links.items() if v["calendar_id"] != cid}
         calendar_for(kind, owner_id)
     wanted = {e["key"]: e for e in S.events(business, [s for s in staff if s["active"]], rooms,
-                                            sched["result"].get("schedule", []))}
+                                            sched["result"].get("schedule", []), appts)}
     counts: Counter = Counter()
 
     def count(what: str) -> None:
         with lock:
             counts[what] += 1
 
+    def told(e_key: str, kind: str, action: str, send: str, guests: int) -> None:
+        if send == "all" and guests:
+            store.note(business_id, jid, e_key, action, guests)
+            count("notified")
+
     def put(e: Dict[str, Any]) -> None:
         owner = (e["kind"], e["owner_id"])
         link = links.get(e["key"])
         cid = calendar_for(*owner)
+        guests = len(e["body"].get("attendees", []))
         if link and link["hash"] == e["hash"] and link["calendar_id"] == cid:
             count("unchanged")
             return
         if link and link["calendar_id"] == cid:
             try:
-                client.update_event(cid, link["event_id"], e["body"])
+                send = send_for(e["kind"], "update", mode)
+                client.update_event(cid, link["event_id"], e["body"], send)
                 store.save_link(business_id, e["key"], e["day"], cid, link["event_id"], e["hash"], schedule_id)
+                told(e["key"], e["kind"], "update", send, guests)
                 count("updated")
                 return
             except gcal.Gone:                           # deleted by hand: write it again
                 pass
         elif link:
             client.delete_event(link["calendar_id"], link["event_id"])
+        first = e["kind"] == "business" and not invited.get(e.get("appointment_id"))
+        send = send_for(e["kind"], "create", mode, first_invite=first)
         try:
-            eid = client.insert_event(cid, e["body"])
+            eid = client.insert_event(cid, e["body"], send)
         except gcal.Gone:                               # the calendar itself was deleted in Google
             cid = calendar_for(*owner, fresh=True)
-            eid = client.insert_event(cid, e["body"])
+            eid = client.insert_event(cid, e["body"], send)
+        if first:                                       # invited once; a later re-creation doesn't invite again
+            store.mark_invited(business_id, uuid.UUID(e["appointment_id"]))
         store.save_link(business_id, e["key"], e["day"], cid, eid, e["hash"], schedule_id)
+        told(e["key"], e["kind"], "invite" if e["kind"] == "business" else "update", send, guests)
         count("created")
 
     def drop(key: str) -> None:
         link = links[key]
-        client.delete_event(link["calendar_id"], link["event_id"])
+        kind = {"appt": "business", "staff": "staff", "room": "room"}.get(key.split(":", 1)[0], "room")
+        send = send_for(kind, "delete", mode)
+        client.delete_event(link["calendar_id"], link["event_id"], send)
         store.drop_link(business_id, key)
+        if send == "all":                               # Google tells the event's guests it was cancelled
+            store.note(business_id, jid, key, "cancel", 1)
+            count("notified")
         count("deleted")
 
     with ThreadPoolExecutor(WORKERS) as pool:
         list(pool.map(put, wanted.values()))
         list(pool.map(drop, [k for k in links if k not in wanted]))
     store.mark_published(business_id, schedule_id)
-    return {**{k: 0 for k in ("created", "updated", "deleted", "unchanged")}, **dict(counts),
+    return {**{k: 0 for k in ("created", "updated", "deleted", "unchanged", "notified")}, **dict(counts),
             "calendars": len(owners), "google_calls": client.calls}
 
 

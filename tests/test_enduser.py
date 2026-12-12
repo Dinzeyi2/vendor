@@ -251,7 +251,7 @@ def test_the_business_can_be_renamed_and_given_a_time_zone(fake):
 def test_staff_and_rooms_belong_to_one_business(fake):
     a, _ = sign_in(fake)
     b, _ = sign_in(fake)
-    r = client.post("/app/v1/staff", headers=auth(a), json={"name": "James", "email": "james@example.com",
+    r = client.post("/app/v1/staff", headers=auth(a), json={"name": "James", "email": "mpakaobed90+test3@gmail.com",
                                                             "skills": ["Hygienist", "hygienist", " dentist "]})
     assert r.status_code == 201 and r.json()["skills"] == ["hygienist", "dentist"]
     sid = r.json()["id"]

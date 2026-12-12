@@ -25,7 +25,10 @@ BUILD_SECONDS = 20
 
 # -- hours ------------------------------------------------------------------------------------------------
 def check_hours(slots: Any, room_ids: set) -> List[Dict[str, Any]]:
-    """The owner's recurring hours: [{"type", "room_id"?, "days": [...], "times": [{"start", "end"}]}]."""
+    """The owner's recurring hours. Each entry is
+      fixed (default): {"type", "room_id"?, "days", "times": [{"start", "end"}]}, slots that always run, or
+      bookable: {"type", "kind": "bookable", "room_ids"?, "days", "from", "to", "length_minutes"}, a window in
+        which appointments of that type may be placed (only booked appointments become slots)."""
     import re
     hhmm = re.compile(R.TIME["pattern"])
     if not isinstance(slots, list) or len(slots) > MAX_HOURS_ENTRIES:
@@ -33,8 +36,13 @@ def check_hours(slots: Any, room_ids: set) -> List[Dict[str, Any]]:
     out = []
     for i, s in enumerate(slots):
         where = f"slots[{i}]"
-        if not isinstance(s, dict) or set(s) - {"type", "room_id", "days", "times"}:
-            raise OperationError(f"{where} must be {{type, room_id, days, times}}")
+        if isinstance(s, dict) and s.get("kind") == "bookable":
+            out.append(_bookable(s, where, room_ids, hhmm))
+            continue
+        if not isinstance(s, dict) or set(s) - {"type", "room_id", "days", "times", "kind"} or \
+                s.get("kind", "fixed") != "fixed":
+            raise OperationError(f"{where} must be {{type, room_id, days, times}} or a bookable window "
+                                 f"{{type, kind: \"bookable\", room_ids, days, from, to, length_minutes}}")
         kind = s.get("type")
         if not isinstance(kind, str) or not 0 < len(kind.strip()) <= 40:
             raise OperationError(f"{where}.type must be a short name such as \"exam\" or \"shift\"")
@@ -52,9 +60,36 @@ def check_hours(slots: Any, room_ids: set) -> List[Dict[str, Any]]:
                     and hhmm.match(t["start"]) and hhmm.match(t["end"]) and t["start"] < t["end"]):
                 raise OperationError(f"{where}.times[{j}] must be {{\"start\": \"09:00\", \"end\": \"09:45\"}} "
                                      f"(start before end)")
-        out.append({"type": kind.strip().lower(), "room_id": room, "days": sorted(set(days), key=R.DAYS.index),
+        out.append({"kind": "fixed", "type": kind.strip().lower(), "room_id": room,
+                    "days": sorted(set(days), key=R.DAYS.index),
                     "times": [{"start": t["start"], "end": t["end"]} for t in times]})
     return out
+
+
+def _bookable(s: Dict[str, Any], where: str, room_ids: set, hhmm) -> Dict[str, Any]:
+    if set(s) - {"type", "kind", "room_ids", "days", "from", "to", "length_minutes"}:
+        raise OperationError(f"{where} must be {{type, kind: \"bookable\", room_ids, days, from, to, length_minutes}}")
+    kind = s.get("type")
+    if not isinstance(kind, str) or not 0 < len(kind.strip()) <= 40:
+        raise OperationError(f"{where}.type must be a short name such as \"cleaning\"")
+    days = s.get("days")
+    if not isinstance(days, list) or not days or any(d not in R.DAYS for d in days):
+        raise OperationError(f"{where}.days must list days such as [\"MO\", \"TU\"]")
+    rooms = s.get("room_ids") or []
+    if not isinstance(rooms, list) or any(r not in room_ids for r in rooms):
+        raise OperationError(f"{where}.room_ids must list your rooms")
+    a, b = s.get("from"), s.get("to")
+    if not (isinstance(a, str) and isinstance(b, str) and hhmm.match(a) and hhmm.match(b) and a < b):
+        raise OperationError(f"{where}: from and to must be times like 09:00 and 17:00 (from before to)")
+    n = s.get("length_minutes")
+    if not isinstance(n, int) or isinstance(n, bool) or not 5 <= n <= 600:
+        raise OperationError(f"{where}.length_minutes must be 5-600")
+    return {"kind": "bookable", "type": kind.strip().lower(), "room_ids": list(dict.fromkeys(rooms)),
+            "days": sorted(set(days), key=R.DAYS.index), "from": a, "to": b, "length_minutes": n}
+
+
+def fixed(hours: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [h for h in hours if h.get("kind", "fixed") == "fixed"]
 
 
 # -- the scheduling request --------------------------------------------------------------------------------
@@ -79,25 +114,81 @@ def translate_context(business: Dict[str, Any], staff, rooms, hours) -> Dict[str
     return {k: v for k, v in ctx.items() if v != []}
 
 
-def request(business: Dict[str, Any], staff, rooms, hours, rules, first: date, last: date) -> Dict[str, Any]:
+def slot_id(appointment_id: str) -> str:
+    return f"a-{appointment_id}"
+
+
+def customer_key(a: Dict[str, Any]) -> Optional[str]:
+    """The slot group of an appointment: its first customer (so "keep the same hygienist" follows them)."""
+    return ("c:" + a["customers"][0]["email"].lower())[:100] if a.get("customers") else None
+
+
+def appointment_slots(appts: List[Dict[str, Any]], rooms) -> List[Dict[str, Any]]:
+    room_ref = {r["id"]: r["ref"] for r in rooms}
+    out = []
+    for a in appts:
+        slot = {"id": slot_id(a["id"]), "start": a["start"], "end": a["end"], "type": a["type"]}
+        if a.get("room_id") in room_ref:
+            slot["resource"] = room_ref[a["room_id"]]
+        if customer_key(a):
+            slot["group"] = customer_key(a)
+        out.append(slot)
+    return out
+
+
+def request(business: Dict[str, Any], staff, rooms, hours, rules, first: date, last: date,
+            appts: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     if not people(staff):
         raise OperationError("add your staff first")
-    if not hours:
-        raise OperationError("set your hours first (which times each room or shift runs)")
+    if not fixed(hours) and not appts:
+        raise OperationError("set your hours first (which times each room or shift runs), or book appointments")
     room_ref = {r["id"]: r["ref"] for r in rooms}
     templates = []
-    for i, h in enumerate(hours):
+    for i, h in enumerate(fixed(hours)):
         for j, t in enumerate(h["times"]):
             templates.append({"id": f"h{i}t{j}", "repeat": "FREQ=WEEKLY;BYDAY=" + ",".join(h["days"]),
                               "from": first.isoformat(), "until": last.isoformat(), "start": t["start"],
                               "end": t["end"], "type": h["type"],
                               **({"resource": room_ref[h["room_id"]]} if h.get("room_id") in room_ref else {})})
     out = {"people": people(staff), "resources": resources(rooms), "slot_templates": templates,
-           "rules": rules or [], "time_limit_s": BUILD_SECONDS}
+           "slots": appointment_slots(appts or [], rooms), "rules": rules or [], "time_limit_s": BUILD_SECONDS}
+    if not templates:
+        del out["slot_templates"]
+    out["rules"] = applicable(out["rules"], out)
     if business.get("country"):
         out["closed_on_holidays"] = business["country"]
     if business.get("group_label"):
         out["group_label"] = business["group_label"]
+    return out
+
+
+def applicable(rules: List[Dict[str, Any]], req: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The rules that can apply to this request's slots. A rule about a slot type, location, customer group or
+    slot that has no slot here constrains nothing in it (e.g. "every cleaning needs a hygienist" before any
+    cleaning is booked), so it is left out of this request; it comes back as soon as such a slot does."""
+    loc_of = {r["id"]: r.get("location") for r in req.get("resources", [])}
+    types, locs, groups, ids = set(), set(), set(), set()
+    for t in req.get("slot_templates", []):
+        types.add(t.get("type"))
+        locs.add(t.get("location") or loc_of.get(t.get("resource")))
+    for s in req.get("slots", []):
+        types.add(s.get("type"))
+        locs.add(s.get("location") or loc_of.get(s.get("resource")))
+        groups.add(s.get("group"))
+        ids.add(s["id"])
+    out = []
+    for r in rules:
+        if r.get("slot_type") and r["slot_type"] not in types:
+            continue
+        if r.get("location") and r["location"] not in locs:
+            continue
+        if r.get("group") and r["group"] not in groups:
+            continue
+        if r.get("slot") and r["slot"] not in ids:
+            continue
+        if r.get("slots") and not set(r["slots"]) & ids:
+            continue
+        out.append(r)
     return out
 
 
@@ -148,17 +239,25 @@ def _hash(event: Dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(event, sort_keys=True).encode()).hexdigest()
 
 
-def events(business: Dict[str, Any], staff, rooms, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """The events that show this schedule: [{key, kind, owner_id, day, body, hash}]."""
+def events(business: Dict[str, Any], staff, rooms, rows: List[Dict[str, Any]],
+           appts: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+    """The events that show this schedule: [{key, kind, owner_id, day, body, hash}]. Kinds: staff (one per shift,
+    appointments listed inside, with the customer's name), room (one per slot, internal), business (one per
+    customer appointment, customers as the only guests: no staff, so a staff swap never reaches a customer)."""
     tz = business["time_zone"]
     by_ref = {s["ref"]: s for s in staff}
     room_by_ref = {r["ref"]: r for r in rooms}
+    by_slot = {slot_id(a["id"]): a for a in appts or []}
     out = []
 
     def what(r: Dict[str, Any]) -> str:
         room = room_by_ref.get(r.get("resource") or "")
         place = f" · {room['name']}" + (f" ({room['location']})" if room and room.get("location") else "") if room else ""
-        return f"{r['start'][11:16]}-{r['end'][11:16]} {(r.get('type') or 'booking').capitalize()}{place}"
+        a = by_slot.get(r["slot"])
+        who = ""
+        if a and a.get("customers"):
+            who = " · " + ", ".join(c.get("name") or c["email"].split("@")[0] for c in a["customers"])
+        return f"{r['start'][11:16]}-{r['end'][11:16]} {(r.get('type') or 'booking').capitalize()}{place}{who}"
 
     for sh in shifts(rows):
         person = by_ref.get(sh["person"])
@@ -198,10 +297,28 @@ def events(business: Dict[str, Any], staff, rooms, rows: List[Dict[str, Any]]) -
             body["location"] = room["location"]
         out.append({"key": key, "kind": "room", "owner_id": room["id"], "day": r0["start"][:10], "body": body,
                     "hash": _hash(body)})
+    rooms_by_id = {r["id"]: r for r in rooms}
+    for a in appts or []:
+        if a.get("status", "booked") != "booked" or not a.get("customers"):
+            continue
+        room = rooms_by_id.get(a.get("room_id") or "")
+        key = f"appt:{a['id']}"
+        body = {"summary": f"{a['type'].capitalize()} at {business['name']}",
+                "description": f"Your {a['type']} at {business['name']}.",
+                "start": _when(a["start"], tz), "end": _when(a["end"], tz),
+                "location": (room or {}).get("location") or business["name"],
+                "attendees": [{"email": c["email"], **({"displayName": c["name"]} if c.get("name") else {})}
+                              for c in a["customers"]],
+                "guestsCanModify": False, "guestsCanInviteOthers": False, "guestsCanSeeOtherGuests": False,
+                "extendedProperties": {"private": {"cognex": "1", "cognex_key": key, "cognex_appointment": a["id"]}}}
+        out.append({"key": key, "kind": "business", "owner_id": business["id"], "day": a["start"][:10],
+                    "body": body, "hash": _hash(body), "appointment_id": a["id"]})
     return out
 
 
 def calendar_name(owner: Dict[str, Any], business: Dict[str, Any]) -> str:
+    if owner.get("id") == business.get("id"):
+        return f"Appointments · {business['name']}"
     return f"{owner['name']} · {business['name']}"
 
 

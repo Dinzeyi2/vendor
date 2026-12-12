@@ -1,6 +1,6 @@
 # APP PLAN: the end-user scheduling app (backend)
 
-Status: **approved** (with one Google sign-in for the account and the calendar). Milestone 1 live on production (a real Google sign-in tested). Milestone 2 built. The frontend is built separately in Lovable; this plan covers only
+Status: **approved** (with one Google sign-in for the account and the calendar). Milestones 1-2 live on production (tested on a real Google account). Section 7 (customer appointments) approved; step 1 (Base + A) in progress. The frontend is built separately in Lovable; this plan covers only
 the backend it calls. The import engine stays frozen. The Cognex scheduling module (build, repair, free_slots,
 translate) is used as it is.
 
@@ -322,3 +322,165 @@ schedule and swap shifts), billing for the app.
 4. Staff calendars: one event per shift, with its appointments listed inside; `sendUpdates: none` (no email on
    each change). A daily summary email can come later.
 5. Domain: `cognex.dev` (homepage), `cognex.dev/privacy`, callback on `api.cognex.dev`.
+
+## 7. Customer appointments (approved; step 1 in progress)
+
+**Scope:** app logic only. The solver, the rule blocks and the checker don't change. The public booking page is
+not needed for this.
+
+### 7.0 What exists today (checked in the code)
+
+1. **Staff and customer appointments in one model: yes.** An appointment is a slot: fixed start and end, one room
+   (`resource`), a `type` and a `group`.
+   - **Skills:** per type through `requires` (e.g. "every cleaning needs 1 hygienist"), or for one appointment
+     through `requires` with `slot: <id>`. Two skills means two `requires` rules.
+   - **Buffers:** `buffer_after` works per room, room type, location or appointment type, not per individual
+     appointment (give it its own type to get its own buffer).
+   - **Staff working hours:** `available` rules. There is no separate staff-shift object.
+   - **Continuity:** the customer can be the slot's `group`, so "patients keep the same hygienist" works across a
+     customer's appointments.
+   - **Limit:** one room per appointment.
+2. **Repair's `add_slot` staffs a slot at a given time only.** Repair never moves a slot in time; it only
+   changes who works (fewest changed assignments). Moving an appointment is `remove_slot` + `add_slot` at the new
+   time.
+3. **`free_slots` doesn't know about staff or rules.** It looks at rooms, existing bookings, the buffer, opening
+   hours and closed days only.
+
+### 7.1 Appointments in the app (the base for A-D)
+
+- **New table `app_appointments`:** id, business, type, start, end, room, customers (`[{email, name}]`, at most
+  5), status (`booked`/`cancelled`), the staff assigned, source (`placed`, `chat`, `hand_edit`), created/updated.
+  It holds dated customer appointments, unlike the weekly `hours`.
+- **Hours** get a kind per entry:
+  - `fixed` (today's behaviour: slots that always run and are always staffed);
+  - `bookable` (a window when appointments of that type may be placed, e.g. cleanings Mon-Fri 09:00-17:00 on
+    the chairs, 45 minutes).
+
+  Only booked appointments become slots in a bookable window.
+- **Build** sends both: the fixed slots from hours, plus the booked appointments as slots, with `group` = the
+  appointment's customer.
+
+### A. Customer guests and targeted notifications (size: M, about 2 days)
+
+- **Appointment events.** Each appointment gets one event:
+  - on its room's calendar, or on an "Appointments" calendar for businesses without rooms;
+  - guests: the customers, plus the assigned staff who have an email;
+  - title "Cleaning with Hana"; location: the room and place.
+
+  Staff shift events stay as they are (no customers on them).
+- **Who is notified** (`sendUpdates`):
+
+  | Moment | Notified |
+  |---|---|
+  | First publish of a booked appointment | `all`: an invite to the customer (and its staff) |
+  | Re-publish, rebuild | `none` for everything, as today |
+  | Repair (chat, place/move/cancel, hand-edit repair) | `all` only on events whose guest-visible content changed; everything else `none` |
+  | Cancellation | the event is cancelled with `all` |
+  | Unchanged event | never touched, so never notified (content hash, as today) |
+
+  - **Guest-visible content:** time, place, the guest list and the title. Description and internal ids are
+    excluded, so an internal change never emails anyone.
+  - **"Only that customer and affected staff":** `sendUpdates: all` on one event notifies that event's guests
+    and nobody else, i.e. its customers, its new staff, and staff just removed (they get a cancellation).
+  - **Affected staff's own shift events** (in their staff calendars) are updated with `sendUpdates: all` in a
+    repair, so they see the change too. Untouched staff get nothing.
+- **Tracking:** each publish job records which events notified whom (`app_notifications`: event, recipients'
+  count, reason). The app can show "Ms. Jones was told about the new time".
+- **Tests:** fake calendar asserting `sendUpdates` per event (all/none) across publish, rebuild, repair, cancel;
+  nothing is sent for unchanged events.
+
+### B. Place an appointment (size: M, about 2-3 days)
+
+`POST /app/v1/appointments/place {type, duration?, window: {from, to}, preferred_staff?, customers}` returns a
+proposal: {start, end, room, staff, words: "Cleaning with Hana, Tue 16 Dec 10:00-10:45, Chair 2"}, or "nothing
+fits", with why.
+
+**How, with the existing model unchanged:**
+1. **Candidates (fast, no solver):** the bookable windows of that type within the requested window, on the
+   rooms that type uses, filtered by `free_slots` against the current schedule's bookings. This drops room
+   clashes, buffers, opening hours and holidays.
+2. **Order:** the preferred staff member's likely times first (their `available` rules prefiltered in the
+   app); then earliest; at most 3 starts per day to spread the options.
+3. **Check each candidate with repair** (the real model), as `add_slot` at that time, plus a soft `prefer` for
+   the preferred person, with the current schedule as the base. A candidate is accepted when repair is
+   optimal and **changes no existing assignment** (only the new slot is staffed). That is "keeps every rule,
+   changes nothing else", proven by the solver and re-checked by the checker.
+4. **Time budget:** about 10 s per request. Day-scoped problems are under 1 s each, so 5-15 candidates are
+   tried. The first that fits wins; a second and third are returned as alternatives if found within the budget.
+5. **Confirm:** the appointment is booked, the schedule is updated (the repair result becomes the new
+   published schedule), and A's publish runs (invite to the customer).
+
+A single-solve version (one model choosing among all candidates) would need a solver extension ("exactly one
+of these optional slots"). It's not part of this plan, because the solver stays unchanged. The candidate loop is
+the honest equivalent within a time budget.
+
+### C. Appointments in plain English (size: M, about 2 days)
+
+- **The translator learns a second output:** appointment requests (`add`, `move`, `cancel`) besides rule blocks.
+  - It gets today's date and the business's time zone, the appointment types, the staff, and the customer's
+    upcoming appointments (for move/cancel).
+  - It writes a structured request: type, a time window ("next Tuesday morning" becomes a dated window), the
+    preferred staff member, the customer, and which appointment (an enum of the request's own appointment ids,
+    as with rule blocks).
+- **Unclear things are asked, not guessed:** which customer, which appointment, an unclear time.
+- **Execution:**
+  - `add`: B
+  - `move`: B for the new time, then remove the old slot, as one proposal
+  - `cancel`: `remove_slot`
+- **Same flow as the rules:** `POST /app/v1/chat {text}` returns a proposal in words ("Move Ms. Jones's cleaning
+  from Tue 10:00 to Wed 14:00 with Hana. Ms. Jones will be notified."), then `POST /app/v1/chat/confirm`.
+- **Staff absence** ("Dr. Patel is sick tomorrow") goes through the same endpoint as `person_unavailable` +
+  repair: this was M3, and is now part of C.
+- **Evaluation:** about 30 more cases in `tests/translator_eval.json` (add, move, cancel, relative dates,
+  ambiguous customers, absences), with the same 90% bar.
+
+### D. Hand edits in Google Calendar (size: L, about 3-4 days)
+
+- **Watching:** `events.watch` on every calendar we created. The channels are renewed before they expire, and
+  each has its own secret token.
+- **The push endpoint** `POST /app/v1/google/push`:
+  - checks the channel token;
+  - runs an incremental sync with the stored sync token;
+  - gets the changed events of our calendars only.
+- **Interpreting each change** against `event_links`, ignoring our own writes (same etag or content hash):
+  - an appointment moved or deleted;
+  - a shift moved or deleted;
+  - a guest added or removed;
+  - an event we don't know (left alone).
+- **Re-check:** the change is applied to a copy of the schedule, and the independent checker runs.
+  - **Fine** (no rule broken): it's accepted. The schedule follows Google, and the customer was already told by
+    Google if the owner chose that.
+  - **Breaks a rule:** an alert with the broken rules in words and three options: keep anyway / undo (rewrite
+    our version) / repair (B or repair around the edit; notifications per A).
+- **Endpoints:** `GET /app/v1/alerts`, `POST /app/v1/alerts/{id}/resolve`.
+- **Note:** Google pushes only to a public HTTPS address (`api.cognex.dev`). Domain ownership in Search Console
+  (already needed for verification) may be required for the push address.
+
+### Order and sizes
+
+1. **7.1 + A** (appointments, customer guests, targeted notifications): M, about 2-3 days
+2. **B** (place an appointment): M, about 2-3 days
+3. **C** (appointments and absences in plain English; replaces M3): M, about 2 days
+4. **D** (hand edits; was M5): L, about 3-4 days
+
+Each step: unit tests with the fake Google Calendar, a CLEAN `staging_check`, merge, then a real run on your
+account (staff and customers with no email or your own `+test` addresses only).
+
+### Decisions (approved)
+
+1. **Invites:** a newly booked appointment invites its customers (`sendUpdates: all` when the event is first
+   created; never again if it is only rewritten, e.g. after a calendar was deleted by hand).
+2. **Staff stay out of the customer's event.**
+   - Customer events are on their own calendar, "Appointments · <business>": one event per appointment, the
+     customers as the only guests, the title "Cleaning at <business>", and the time and place.
+   - Staff see appointments only in their own shift events, with the customer's name.
+   - So a staff swap never notifies a customer. A customer event changes only when that appointment's time,
+     place or customers change, or it is cancelled, and then it is updated with `sendUpdates: all`.
+3. **Affected staff are notified through their shift events, only in repairs** (`sendUpdates: all` on shift
+   events a repair creates, changes or removes). Builds and re-publishes stay `none`.
+4. **Hours have a kind:** `fixed` (default, today's behaviour) or `bookable` (`{type, kind: "bookable",
+   room_ids, days, from, to, length_minutes}`, used by B). Existing hours stay `fixed`.
+5. **Tests:** customers and staff use only the owner's own `+test` addresses (mpakaobed90+testN@gmail.com), in
+   unit tests too.
+
+**Later (not now):** appointments that need more than one resource (a room and a machine).

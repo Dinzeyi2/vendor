@@ -87,15 +87,16 @@ class Client:
             pass
 
     # -- events -------------------------------------------------------------------------------------------
-    def insert_event(self, calendar_id: str, event: Dict[str, Any]) -> str:
-        return self.call("POST", f"/calendars/{_q(calendar_id)}/events", event, {"sendUpdates": "none"})["id"]
+    # send: Google's sendUpdates. "none" unless the app decides this one change must reach its guests.
+    def insert_event(self, calendar_id: str, event: Dict[str, Any], send: str = "none") -> str:
+        return self.call("POST", f"/calendars/{_q(calendar_id)}/events", event, {"sendUpdates": send})["id"]
 
-    def update_event(self, calendar_id: str, event_id: str, event: Dict[str, Any]) -> None:
-        self.call("PUT", f"/calendars/{_q(calendar_id)}/events/{_q(event_id)}", event, {"sendUpdates": "none"})
+    def update_event(self, calendar_id: str, event_id: str, event: Dict[str, Any], send: str = "none") -> None:
+        self.call("PUT", f"/calendars/{_q(calendar_id)}/events/{_q(event_id)}", event, {"sendUpdates": send})
 
-    def delete_event(self, calendar_id: str, event_id: str) -> None:
+    def delete_event(self, calendar_id: str, event_id: str, send: str = "none") -> None:
         try:
-            self.call("DELETE", f"/calendars/{_q(calendar_id)}/events/{_q(event_id)}", None, {"sendUpdates": "none"})
+            self.call("DELETE", f"/calendars/{_q(calendar_id)}/events/{_q(event_id)}", None, {"sendUpdates": send})
         except Gone:
             pass
 

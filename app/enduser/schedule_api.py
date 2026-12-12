@@ -190,7 +190,8 @@ def build_schedule(body: BuildIn, who: Dict[str, Any] = Depends(signed_in)):
     rs = _db(store.rule_set, bid)
     try:
         first, last = S.window(body.from_, body.to)
-        inputs = S.request(business, staff, rooms, hours, rs["rules"] if rs else [], first, last)
+        inputs = S.request(business, staff, rooms, hours, rs["rules"] if rs else [], first, last,
+                           _db(store.appointments, bid, first, last))
     except OperationError as exc:
         raise AppError(400, "invalid_input", str(exc)) from None
     result = _build(inputs)
