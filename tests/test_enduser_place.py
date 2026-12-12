@@ -30,7 +30,8 @@ def before_the_week(monkeypatch):
     monkeypatch.setattr(P, "now_local", lambda tz: datetime(2026, 3, 1, 8, 0))   # the test week is "next week"
 
 
-def clinic(fake, cal, monkeypatch, hygienists=(("Hana", HANA),), chairs=1, extra_rules=()):  # noqa: F811
+def clinic(fake, cal, monkeypatch, hygienists=(("Hana", HANA),), chairs=1, extra_rules=(),  # noqa: F811
+           bookable=("13:00", "17:00")):
     token, _ = sign_in(fake)
     h = auth(token)
     client.patch("/app/v1/business", headers=h, json={"name": "Smile Dental", "time_zone": "America/New_York"})
@@ -45,7 +46,7 @@ def clinic(fake, cal, monkeypatch, hygienists=(("Hana", HANA),), chairs=1, extra
         {"type": "exam", "room_id": rooms[0]["id"], "days": ["MO", "TU", "WE", "TH", "FR"],
          "times": [{"start": "09:00", "end": "09:45"}]},
         {"type": "cleaning", "kind": "bookable", "room_ids": [x["id"] for x in rooms],
-         "days": ["MO", "TU", "WE", "TH", "FR"], "from": "13:00", "to": "17:00", "length_minutes": 45}]})
+         "days": ["MO", "TU", "WE", "TH", "FR"], "from": bookable[0], "to": bookable[1], "length_minutes": 45}]})
     assert r.status_code == 200, r.text
     model_says(monkeypatch, blocks(*NEEDS, *extra_rules))
     text = ". ".join(r["quote"] for r in (*NEEDS, *extra_rules)) + "."
@@ -103,6 +104,13 @@ def test_place_picks_the_earliest_fit_with_two_alternatives_and_changes_nobody(f
     assert new["changed_assignments"] == 0
     # the proposal is used up
     assert confirm(h, out, option=0).status_code == 404
+
+
+def test_a_short_window_still_gives_two_alternatives(fake, cal, monkeypatch):  # noqa: F811
+    # 15:00-17:00 holds only two 45-minute times that don't overlap: the third is another free start time
+    h, _, _ = clinic(fake, cal, monkeypatch, bookable=("15:00", "17:00"))
+    out = place(h, "2026-03-03", "2026-03-03", [{"email": ANNA}])
+    assert [o["start"] for o in out["options"]] == ["2026-03-03T15:00", "2026-03-03T15:15", "2026-03-03T15:45"]
 
 
 def test_nothing_fits_says_which_rule_blocks_it(fake, cal, monkeypatch):  # noqa: F811

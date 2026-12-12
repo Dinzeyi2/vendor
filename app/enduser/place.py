@@ -172,11 +172,14 @@ def place(*, business: Dict[str, Any], rooms: List[Dict[str, Any]], hours: List[
 
     # 2. each candidate: every staffing through the checker, existing assignments fixed
     blocked: Counter = Counter()
-    for start, end, ref, sid in cands:
-        if enough() or time.monotonic() - started > budget:
-            break
-        if any(f["start"] < end and start < f["end"] for f in fits):   # alternatives don't overlap each other
-            continue
+    seen = set()
+
+    class _Unusable(Exception):
+        pass
+
+    def try_at(start, end, ref, sid):
+        nonlocal tried
+        seen.add((start, ref))
         sched, slots, assign = scheds[sid]
         new = {"id": NEW, "start": start.isoformat(timespec="minutes"), "end": end.isoformat(timespec="minutes"),
                "type": kind, "resource": ref, **({"group": group} if group else {})}
@@ -189,12 +192,12 @@ def place(*, business: Dict[str, Any], rooms: List[Dict[str, Any]], hours: List[
         try:
             p = parse(req)
         except OperationError as exc:   # e.g. a rule naming a type nobody has: the same for every time
-            return {"status": "nothing_fits", "options": [], "why": [f"a rule can't be used: {exc}"], "tried": tried}
+            raise _Unusable(str(exc))
         tried += 1
         combos, none = staffings(p, NEW, busy_people(slots, assign, start, end))
         if none:
             blocked["staff:" + none] += 1
-            continue
+            return None
         best, fewest = None, None
         for combo in combos:
             rep = checker.check(p, {**assign, NEW: list(combo)})
@@ -209,21 +212,44 @@ def place(*, business: Dict[str, Any], rooms: List[Dict[str, Any]], hours: List[
         if best is None:
             for rid in fewest or {"structure"}:
                 blocked[rid] += 1
-            continue
+            return None
         (_, combo, rep) = best
         room = room_of_ref[ref]
         if len(fits) >= OPTIONS and preferred not in combo:   # past 3: only a time with the preferred person counts
-            continue
-        fits.append({"start": start, "end": end, "room_id": room["id"], "room": room["name"],
-                     "location": room.get("location"), "people": list(combo), "schedule_id": str(sid),
-                     "soft_score": rep["soft_score"]})
+            return None
+        return {"start": start, "end": end, "room_id": room["id"], "room": room["name"],
+                "location": room.get("location"), "people": list(combo), "schedule_id": str(sid),
+                "soft_score": rep["soft_score"]}
+
+    # first times that don't overlap the ones found (spread out); then, if the window is too short for that,
+    # other free start times
+    try:
+        for spread in (True, False):
+            for start, end, ref, sid in cands:
+                if enough() or time.monotonic() - started > budget:
+                    break
+                if (start, ref) in seen:
+                    continue
+                if spread and any(f["start"] < end and start < f["end"] for f in fits):
+                    continue
+                if not spread and any(f["start"] == start for f in fits):
+                    continue
+                fit = try_at(start, end, ref, sid)
+                if fit:
+                    fits.append(fit)
+            if enough():
+                break
+    except _Unusable as exc:
+        return {"status": "nothing_fits", "options": [], "why": [f"a rule can't be used: {exc}"], "tried": tried}
 
     # 3. the pick and the alternatives
     options: List[Dict[str, Any]] = []
     if fits:
         first = next((f for f in fits if honored(f)), fits[0])
-        rest = [f for f in fits if f is not first and not (f["start"] < first["end"] and first["start"] < f["end"])]
-        picked = [first] + rest[:OPTIONS - 1]
+        rest = [f for f in fits if f is not first and f["start"] != first["start"]]
+        apart = [f for f in rest if not (f["start"] < first["end"] and first["start"] < f["end"])]
+        picked = [first] + sorted((apart + sorted((f for f in rest if f not in apart), key=lambda f: f["start"]))
+                                  [:OPTIONS - 1], key=lambda f: f["start"])
         for i, f in enumerate(picked):
             staff = ", ".join(who(x) for x in f["people"])
             place_ = f["room"] + (f" ({f['location']})" if f.get("location") else "")
