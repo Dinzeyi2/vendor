@@ -154,7 +154,7 @@ def request(business: Dict[str, Any], staff, rooms, hours, rules, first: date, l
            "slots": appointment_slots(appts or [], rooms), "rules": rules or [], "time_limit_s": BUILD_SECONDS}
     if not templates:
         del out["slot_templates"]
-    out["rules"] = applicable(out["rules"], out)
+    out["rules"], _ = split_rules(out["rules"], out, known_names(hours, rooms, appts))
     if business.get("country"):
         out["closed_on_holidays"] = business["country"]
     if business.get("group_label"):
@@ -162,34 +162,52 @@ def request(business: Dict[str, Any], staff, rooms, hours, rules, first: date, l
     return out
 
 
-def applicable(rules: List[Dict[str, Any]], req: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """The rules that can apply to this request's slots. A rule about a slot type, location, customer group or
-    slot that has no slot here constrains nothing in it (e.g. "every cleaning needs a hygienist" before any
-    cleaning is booked), so it is left out of this request; it comes back as soon as such a slot does."""
+def plural(word: str) -> str:
+    return word + ("es" if word.endswith(("s", "sh", "ch", "x", "z")) else "s")
+
+
+def known_names(hours, rooms, appts) -> Dict[str, set]:
+    """What the business actually has: appointment and slot types (from all hours, fixed and bookable, and from
+    its appointments) and locations (from its rooms)."""
+    return {"types": {h["type"] for h in hours} | {a["type"] for a in appts or []},
+            "locations": {r["location"] for r in rooms if r.get("location")}}
+
+
+def split_rules(rules: List[Dict[str, Any]], req: Dict[str, Any], known: Dict[str, set]):
+    """(the rules to send, the rules not active yet with why). A rule about a type or location the business has
+    but that has no slot in this request (e.g. "every cleaning needs a hygienist" before any cleaning is
+    booked) constrains nothing here, so it is left out and reported. A rule naming a type or location the
+    business doesn't have at all (a typo) is sent, and the build refuses it with the reason."""
     loc_of = {r["id"]: r.get("location") for r in req.get("resources", [])}
-    types, locs, groups, ids = set(), set(), set(), set()
+    types, locs, groups = set(), set(), set()
     for t in req.get("slot_templates", []):
         types.add(t.get("type"))
         locs.add(t.get("location") or loc_of.get(t.get("resource")))
-    for s in req.get("slots", []):
-        types.add(s.get("type"))
-        locs.add(s.get("location") or loc_of.get(s.get("resource")))
-        groups.add(s.get("group"))
-        ids.add(s["id"])
-    out = []
+    for x in req.get("slots", []):
+        types.add(x.get("type"))
+        locs.add(x.get("location") or loc_of.get(x.get("resource")))
+        groups.add(x.get("group"))
+    send, inactive = [], []
     for r in rules:
-        if r.get("slot_type") and r["slot_type"] not in types:
-            continue
-        if r.get("location") and r["location"] not in locs:
-            continue
-        if r.get("group") and r["group"] not in groups:
-            continue
-        if r.get("slot") and r["slot"] not in ids:
-            continue
-        if r.get("slots") and not set(r["slots"]) & ids:
-            continue
-        out.append(r)
-    return out
+        t, loc = r.get("slot_type"), r.get("location")
+        if t and t not in types and t in known["types"]:
+            inactive.append((r, f"no {plural(t)} booked"))
+        elif loc and loc not in locs and loc in known["locations"]:
+            inactive.append((r, f"nothing scheduled at {loc}"))
+        elif r.get("group") and r["group"] not in groups:
+            inactive.append((r, "no appointments for them"))
+        else:
+            send.append(r)
+    return send, inactive
+
+
+def status_request(hours, rooms, appts) -> Dict[str, Any]:
+    """What is scheduled now, as a request (for the rules screen): fixed hours and booked appointments."""
+    room_ref = {r["id"]: r["ref"] for r in rooms}
+    return {"resources": resources(rooms),
+            "slot_templates": [{"type": h["type"], **({"resource": room_ref[h["room_id"]]}
+                                                      if h.get("room_id") in room_ref else {})} for h in fixed(hours)],
+            "slots": appointment_slots(appts or [], rooms)}
 
 
 def window(first: Any, last: Any) -> Tuple[date, date]:

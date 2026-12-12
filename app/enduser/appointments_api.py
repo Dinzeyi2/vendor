@@ -92,7 +92,9 @@ def _apply(bid: uuid.UUID, day: str, changes: List[Dict[str, Any]], slots: List[
         raise AppError(409, "busy", "the calendars are being updated; try again in a moment")
     rs = _db(store.rule_set_by_id, bid, sched["rule_set_id"])
     request = {**sched["request"], "slots": slots}
-    request["rules"] = S.applicable(rs["rules"] if rs else sched["request"].get("rules", []), request)
+    rooms = _db(store.list_items, "rooms", bid)
+    known = S.known_names(_db(store.hours, bid), rooms, _db(store.appointments, bid, None, None, False))
+    request["rules"], _ = S.split_rules(rs["rules"] if rs else sched["request"].get("rules", []), request, known)
     result = _repair(sched, changes, request["rules"])
     if result.get("status") == "conflict":
         c = result.get("conflicts") or {}

@@ -172,3 +172,38 @@ def test_bad_appointments_are_refused(fake, cal, body, message):  # noqa: F811
     token, _ = sign_in(fake)
     r = client.post("/app/v1/appointments", headers=auth(token), json=body)
     assert r.status_code == 400 and message in r.json()["message"]
+
+
+def test_a_rule_for_a_type_with_no_bookings_yet_is_shown_as_not_active(fake, cal, monkeypatch):  # noqa: F811
+    h, room = clinic(fake, cal, monkeypatch)
+    rules = {r["words"]: r for r in client.get("/app/v1/rules", headers=h).json()["rules"]}
+    assert rules["Every exam needs 1 dentist"]["active"] is True
+    cleaning = rules["Every cleaning needs 1 hygienist"]
+    assert cleaning["active"] is False and cleaning["note"] == "not active yet: no cleanings booked"
+    b = client.post("/app/v1/schedule/build", headers=h, json={"from": WEEK[0], "to": WEEK[1]}).json()
+    assert b["not_active"] == [{"words": "Every cleaning needs 1 hygienist", "why": "no cleanings booked"}]
+    # describing a new rule about cleanings says so before the owner confirms it
+    model_says(monkeypatch, blocks({"rule": "max_per_period", "count": 3, "period": "day", "slot_type": "cleaning",
+                                    "quote": "At most 3 cleanings a day for each person"}))
+    p = client.post("/app/v1/rules/describe", headers=h, json={"text": "At most 3 cleanings a day for each person."}).json()
+    new = next(r for r in p["rules"] if r["id"] in p["added"])
+    assert new["active"] is False and new["note"] == "not active yet: no cleanings booked"
+    assert p["confirm"].endswith('is not active yet: no cleanings booked.')
+    # once a cleaning is booked, the rule is active and enforced (Hana, the hygienist, takes it)
+    a = client.post("/app/v1/appointments", headers=h, json={
+        "type": "cleaning", "start": "2026-03-03T15:00", "end": "2026-03-03T15:45", "room_id": room["id"],
+        "customers": [{"email": ANNA}]}).json()
+    assert a["changes"] == ["Tue 3 Mar 15:00 cleaning (chair-1): now Hana"]
+    wait_job(h, a["job_id"])
+
+
+def test_a_rule_naming_a_type_the_business_doesnt_have_is_refused(fake, cal, monkeypatch, database_url):  # noqa: F811
+    import uuid
+    from app.enduser import store
+    h, room = clinic(fake, cal, monkeypatch)
+    bid = uuid.UUID(client.get("/app/v1/me", headers=h).json()["business"]["id"])
+    rules = client.get("/app/v1/rules", headers=h).json()["rules"]
+    typo = {"id": "r9", "rule": "requires", "slot_type": "cleening", "count": 1, "skill": "hygienist"}
+    store.save_rule_set(bid, [r["block"] for r in rules] + [typo], None)
+    r = client.post("/app/v1/schedule/build", headers=h, json={"from": WEEK[0], "to": WEEK[1]})
+    assert r.status_code == 400 and "unknown slot type 'cleening'" in r.json()["message"]

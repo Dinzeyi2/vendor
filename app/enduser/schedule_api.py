@@ -57,9 +57,27 @@ def _translate(inputs: Dict[str, Any]) -> Dict[str, Any]:
         raise AppError(503, "translator_unavailable", str(exc)) from None
 
 
-def _proposal_view(pid: uuid.UUID, result: Dict[str, Any]) -> Dict[str, Any]:
-    return {"proposal_id": str(pid), "status": result["status"], "confirm": result["confirm"],
-            "rules": result["words"], "added": result["added"], "removed": result["removed"],
+def _inactive(bid: uuid.UUID, rules: List[Dict[str, Any]]) -> Dict[str, str]:
+    """{rule id: "not active yet: no cleanings booked"} for rules that constrain nothing right now."""
+    from datetime import date, timedelta
+    _, _, rooms, hours = _setup(bid)
+    upcoming = _db(store.appointments, bid, date.today() - timedelta(days=1), None)
+    every = _db(store.appointments, bid, None, None, False)
+    _, off = S.split_rules(rules, S.status_request(hours, rooms, upcoming), S.known_names(hours, rooms, every))
+    return {r["id"]: f"not active yet: {why}" for r, why in off}
+
+
+def _proposal_view(pid: uuid.UUID, result: Dict[str, Any], bid: Optional[uuid.UUID] = None) -> Dict[str, Any]:
+    notes = _inactive(bid, result["rules"]) if bid else {}
+    confirm = result["confirm"]
+    added_notes = [f"\"{w['words']}\" is {notes[w['id']]}" for w in result["words"]
+                   if w["id"] in notes and w["id"] in result["added"]]
+    if confirm and added_notes:
+        confirm += "\n\nNote: " + "; ".join(added_notes) + "."
+    return {"proposal_id": str(pid), "status": result["status"], "confirm": confirm,
+            "rules": [{**w, "active": w["id"] not in notes, **({"note": notes[w["id"]]} if w["id"] in notes else {})}
+                      for w in result["words"]],
+            "added": result["added"], "removed": result["removed"],
             "questions": result["questions"], "not_rules": result["not_rules"],
             "unsupported": result["unsupported"], "warnings": result["warnings"]}
 
@@ -86,7 +104,7 @@ def describe_rules(body: DescribeIn, who: Dict[str, Any] = Depends(signed_in)):
            "rules": _rules_now(_bid(who)), "answers": []}
     result = _translate({k: v for k, v in req.items() if v or k == "text"} | {"context": req["context"]})
     pid = _db(store.new_proposal, _bid(who), "rules", req, result)
-    return _proposal_view(pid, result)
+    return _proposal_view(pid, result, _bid(who))
 
 
 class Answer(BaseModel):
@@ -117,7 +135,7 @@ def answer_rules(body: AnswersIn, who: Dict[str, Any] = Depends(signed_in)):
                                                 for a in body.answers]
     result = _translate({k: v for k, v in req.items() if v or k in ("text", "context")})
     _db(store.update_proposal, p["id"], req, result)
-    return _proposal_view(p["id"], result)
+    return _proposal_view(p["id"], result, _bid(who))
 
 
 class ConfirmIn(BaseModel):
@@ -145,8 +163,10 @@ def _rules_view(rs: Optional[Dict[str, Any]], who: Dict[str, Any]) -> Dict[str, 
         return {"version": 0, "rules": []}
     business, staff, _, _ = _setup(_bid(who))
     names = {s["ref"]: s["name"] for s in staff}
+    notes = _inactive(_bid(who), rs["rules"])
     return {"version": rs["version"], "rules": [
         {"id": r["id"], "words": R.words(r, lambda x: names.get(x, x), business.get("group_label") or ""),
+         "active": r["id"] not in notes, **({"note": notes[r["id"]]} if r["id"] in notes else {}),
          "block": r} for r in rs["rules"]]}
 
 
@@ -195,10 +215,16 @@ def build_schedule(body: BuildIn, who: Dict[str, Any] = Depends(signed_in)):
     except OperationError as exc:
         raise AppError(400, "invalid_input", str(exc)) from None
     result = _build(inputs)
+    _, off = S.split_rules(rs["rules"] if rs else [], inputs,
+                           S.known_names(hours, rooms, _db(store.appointments, bid, None, None, False)))
     status = "conflict" if result.get("status") == "conflict" else "draft"
     sid = _db(store.save_schedule, bid, first, last, rs["id"] if rs else None, status, inputs, result)
+    from app.scheduling import rules as R
+    names = {s["ref"]: s["name"] for s in staff}
     return {"schedule_id": str(sid), "from": first.isoformat(), "to": last.isoformat(),
-            **S.summary(result, staff, rooms)}
+            **S.summary(result, staff, rooms),
+            "not_active": [{"words": R.words(r, lambda x: names.get(x, x), business.get("group_label") or ""),
+                            "why": why} for r, why in off]}
 
 
 @router.get("/schedule")
