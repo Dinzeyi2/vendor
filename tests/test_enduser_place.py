@@ -84,7 +84,7 @@ def test_place_picks_the_earliest_fit_with_two_alternatives_and_changes_nobody(f
     assert [o["start"] for o in out["options"]] == ["2026-03-03T13:00", "2026-03-03T13:45", "2026-03-03T14:30"]
     assert out["options"][0]["words"] == "Cleaning with Hana, Tue 3 Mar 13:00-13:45, Chair 1 (Downtown)"
     assert all(o["staff"] == ["Hana"] and o["room_id"] == rooms[0]["id"] for o in out["options"])
-    before = client.get("/app/v1/schedule", headers=h, params={"date": "2026-03-03"}).json()
+    before = client.get("/app/v1/schedule", headers=h, params={"day": "2026-03-03"}).json()
     r = confirm(h, out, option=1)
     assert r.status_code == 201, r.text
     booked = r.json()

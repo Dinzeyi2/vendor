@@ -83,7 +83,7 @@ def test_apply_to_future_weeks_rebuilds_empty_weeks_and_repairs_booked_ones(fake
     assert tried["2026-03-02"]["status"] == "built" and tried["2026-03-09"]["status"] == "built", tried
     weeks = client.get("/app/v1/future", headers=h).json()["weeks"]
     assert all(w["up_to_date"] for w in weeks if w["starts_after_today"]), weeks
-    day = client.get("/app/v1/schedule", headers=h, params={"date": "2026-03-10"}).json()
+    day = client.get("/app/v1/schedule", headers=h, params={"day": "2026-03-10"}).json()
     starts = sorted(a["start"] for d in day["days"] if d["date"] == "2026-03-10" for sh in d["shifts"]
                     for a in sh["appointments"])
     assert starts == ["09:00", "11:00", "13:00"], starts               # the new exam, and Anna's cleaning kept
@@ -102,15 +102,15 @@ def test_a_week_that_cant_be_scheduled_is_not_published_and_needs_the_owner(fake
     items = client.get("/app/v1/needs-you", headers=h).json()["items"]
     [nope] = [i for i in items if i["kind"] == "week_not_scheduled" and i["from"] == "2026-03-09"]
     assert nope["words"].startswith("The week of Monday 9 Mar couldn't be scheduled: "), nope
-    assert client.get("/app/v1/schedule", headers=h, params={"date": "2026-03-10"}).json().get("schedule_id") is None \
-        or client.get("/app/v1/schedule", headers=h, params={"date": "2026-03-10"}).json().get("status") != "published"
+    assert client.get("/app/v1/schedule", headers=h, params={"day": "2026-03-10"}).json().get("schedule_id") is None \
+        or client.get("/app/v1/schedule", headers=h, params={"day": "2026-03-10"}).json().get("status") != "published"
     # applying the new hours to the published week can't work either: it keeps its schedule and is reported
-    before = client.get("/app/v1/schedule", headers=h, params={"date": "2026-03-03"}).json()["schedule_id"]
+    before = client.get("/app/v1/schedule", headers=h, params={"day": "2026-03-03"}).json()["schedule_id"]
     assert client.post("/app/v1/future/apply", headers=h).status_code == 202
     wait_apply(h)
     tried = {w["from"]: w for w in client.get("/app/v1/future", headers=h).json()["tried"]}
     assert tried["2026-03-02"]["status"] == "conflict", tried
-    assert client.get("/app/v1/schedule", headers=h, params={"date": "2026-03-03"}).json()["schedule_id"] == before
+    assert client.get("/app/v1/schedule", headers=h, params={"day": "2026-03-03"}).json()["schedule_id"] == before
 
 
 def test_the_job_can_be_limited_to_some_businesses(monkeypatch):

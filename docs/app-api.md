@@ -161,7 +161,7 @@ GET /app/v1/schedule/publish/7312f713-...
 ```
 
 A build that can't keep every rule returns `status: "conflict"` with `conflict` (the clashing rules in words) and
-`suggestions`. `GET /app/v1/schedule?date=2026-03-03` shows the published schedule covering a day. After the first
+`suggestions`. `GET /app/v1/schedule?day=2026-03-03` shows the newest schedule covering a day (with its `status`). After the first
 publish, the server keeps the business published 8 weeks ahead by itself (section 9).
 
 ## 6. Requests in plain English: chat -> (answer) -> confirm
