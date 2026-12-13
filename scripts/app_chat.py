@@ -78,7 +78,7 @@ def main() -> int:
     fri = monday + timedelta(days=4)
 
     # 1. add
-    st, out = say(f"book Test Customer ({T(10)}) for a cleaning next Tuesday afternoon")
+    st, out = say(f"book Test Customer ({T(10)}) for a cleaning on Tuesday afternoon")
     ok("add: a proposal with who is emailed", st == 200 and out.get("status") == "ready" and out.get("kind") == "add"
        and "(invite)" in out.get("words", ""))
     if out.get("status") != "ready":
@@ -92,7 +92,7 @@ def main() -> int:
                         .get("appointments", []) if x["id"] == first.get("id")), None)
 
     # 2. same as last time
-    st, out = say("book Test Customer again next Wednesday afternoon, same hygienist as last time")
+    st, out = say("book Test Customer again on Wednesday afternoon, same hygienist as last time")
     pick = (out.get("options") or [{}])[0]
     ok(f"same as last time: {first_staff} again (or who is out, said)", st == 200 and out.get("status") == "ready"
        and (pick.get("staff") == first_staff or "is out" in (pick.get("note") or "")), pick.get("words", ""))
@@ -127,7 +127,7 @@ def main() -> int:
     mine = next((x for x in got if fri_ids and x["id"] == fri_ids[0]), None)
     if mine and mine.get("staff"):
         who = mine["staff"][0]
-        st, out = say(f"{who} is sick next Friday")
+        st, out = say(f"{who} is sick on Friday")
         unc = out.get("uncovered") or []
         for u in unc:
             print(f"  can't be covered: {u['words']} ({u['why']})")

@@ -63,7 +63,7 @@ def staff_of(h, day, appt_id):
 
 def test_add_books_the_earliest_fit_and_says_who_is_emailed(fake, cal, monkeypatch):  # noqa: F811
     h, staff, rooms = clinic(fake, cal, monkeypatch)
-    out = chat(h, monkeypatch, f"book Anna Test ({ANNA}) for a cleaning next Tuesday afternoon",
+    out = chat(h, monkeypatch, f"book Anna Test ({ANNA}) for a cleaning on Tuesday afternoon",
                says(type="cleaning", customer="new", customer_words="Anna Test", new_customer_name="Anna Test",
                     new_customer_email=ANNA, from_day="2026-03-03", to_day="2026-03-03", day_part="afternoon"))
     assert out["status"] == "ready" and out["kind"] == "add", out
@@ -301,12 +301,33 @@ def test_the_day_a_request_names_is_computed_not_left_to_the_model():
     from datetime import date
     from app.enduser.chat import said_day
     sun = date(2026, 12, 13)                                   # a Sunday (the real run's "next Wednesday" miss)
-    cases = {"book her next Wednesday afternoon": "2026-12-16", "next Tuesday": "2026-12-15",
+    cases = {"book her Wednesday afternoon": "2026-12-16", "this Wednesday": "2026-12-16",
              "on Friday": "2026-12-18", "this Sunday": "2026-12-13", "next Sunday": "2026-12-20",
              "Dr. Patel is sick tomorrow": "2026-12-14", "today at 4": "2026-12-13", "Thurs morning": "2026-12-17",
              "Tuesday or Wednesday": None, "move his Wednesday cleaning to Thursday": None, "on the 18th": None,
              "next week": None, "in two weeks": None, "on December 18": None, "sometime soon": None,
              "every month": None}
     for text, want in cases.items():
-        got = said_day(text, sun)
-        assert (got.isoformat() if got else None) == want, (text, got)
+        got, other = said_day(text, sun)
+        assert (got.isoformat() if got else None) == want and other is None, (text, got, other)
+    # "next <weekday>" while that weekday is still this week (Sunday to Saturday) has two readings: asked
+    assert said_day("next Wednesday", sun) == (date(2026, 12, 16), date(2026, 12, 23))
+    thu = date(2026, 12, 10)
+    assert said_day("next Friday", thu) == (date(2026, 12, 11), date(2026, 12, 18))
+    assert said_day("next Tuesday", thu) == (date(2026, 12, 15), None)      # Tuesday 15 is next week: clear
+    assert said_day("next Thursday", thu) == (date(2026, 12, 17), None)
+
+
+def test_next_weekday_still_this_week_is_asked_and_the_answer_settles_it(fake, cal, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(P, "now_local", lambda tz: datetime(2026, 3, 1, 8, 0))   # Sunday 1 March
+    h, _, _ = clinic(fake, cal, monkeypatch)
+    raw = says(type="cleaning", customer="new", customer_words="Anna Test", new_customer_name="Anna Test",
+               new_customer_email=ANNA, from_day="2026-03-11", to_day="2026-03-11")
+    out = chat(h, monkeypatch, "book Anna Test for a cleaning next Wednesday", raw)
+    assert out["status"] == "needs_answers"
+    [q] = out["questions"]
+    assert q["question"] == "Wed 4 Mar or Wed 11 Mar?" and q["options"] == ["Wed 4 Mar", "Wed 11 Mar"], q
+    model_says(monkeypatch, raw)
+    r = client.post("/app/v1/chat/answer", headers=h, json={"proposal_id": out["proposal_id"],
+                                                             "answers": [{"question_id": q["id"], "answer": "Wed 4 Mar"}]})
+    assert r.json()["status"] == "ready" and "Wed 4 Mar" in r.json()["words"], r.json()

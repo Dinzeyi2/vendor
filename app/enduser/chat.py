@@ -148,24 +148,38 @@ _EXPLICIT = re.compile(r"\b\d{1,2}(st|nd|rd|th)\b|\b(jan|feb|mar|apr|may|jun|jul
                        r"|\b\d{4}-\d{2}-\d{2}\b|\bweeks?\b|\bmonth\b", re.IGNORECASE)
 
 
-def said_day(text: str, today: date) -> Optional[date]:
-    """The one day the words name, computed here (the model never does date arithmetic): today, tomorrow, or a
-    weekday ("Tuesday", "on Tuesday", "next Tuesday", "this Tuesday" = the first Tuesday after today; "this" may
-    be today). None when the words name no day, several days, or a date or week this can't read."""
+def _week(d: date) -> date:
+    return d - timedelta(days=(d.weekday() + 1) % 7)          # weeks run Sunday to Saturday
+
+
+def said_day(text: str, today: date) -> Tuple[Optional[date], Optional[date]]:
+    """The one day the words name, computed here (the model never does date arithmetic): (day, other reading).
+    today, tomorrow, or a weekday ("Tuesday", "on Tuesday", "this Tuesday" = the first Tuesday after today;
+    "this" may be today). "next Tuesday" is that one too, unless it falls in this week (Sunday to Saturday): then
+    it could mean the one a week later, and the other reading is returned so the owner is asked. (None, None)
+    when the words name no day, several days, or a date or week this can't read."""
     if _EXPLICIT.search(text):
-        return None
-    found = set()
+        return None, None
+    found: Dict[date, Optional[date]] = {}
     for m in _DAYWORD.finditer(text):
         if m.group(3):
-            found.add(today + timedelta(days=0 if m.group(3).lower() in ("today", "tonight") else 1))
+            found[today + timedelta(days=0 if m.group(3).lower() in ("today", "tonight") else 1)] = None
             continue
-        word = m.group(2).lower()
+        word, how = m.group(2).lower(), (m.group(1) or "").lower()
         wd = next(i for i, w in enumerate(WEEKDAYS) if w.startswith(word[:3]))
         ahead = (wd - today.weekday()) % 7
-        if ahead == 0 and (m.group(1) or "").lower() != "this":
+        if ahead == 0 and how != "this":
             ahead = 7
-        found.add(today + timedelta(days=ahead))
-    return found.pop() if len(found) == 1 else None
+        day = today + timedelta(days=ahead)
+        found[day] = day + timedelta(days=7) if how == "next" and _week(day) == _week(today) else found.get(day)
+    if len(found) != 1:
+        return None, None
+    (day, other), = found.items()
+    return day, other
+
+
+def _short(d: date) -> str:
+    return f"{d:%a} {d.day} {d:%b}"
 
 
 def _mentions(a: Dict[str, Any], said: set) -> bool:
@@ -299,14 +313,27 @@ def check(ctx: Dict[str, Any], raw: Dict[str, Any], text: str, answers: List[Dic
     # when
     if kind in ("add", "move", "absence"):
         d0, d1 = raw.get("from_day") or "", raw.get("to_day") or ""
-        one = said_day(text, date.fromisoformat(ctx["today"]))
+        one, other = said_day(text, date.fromisoformat(ctx["today"]))
+        day_q = False
         if one is not None and d0 == d1:            # the words name one day: computed here, not by the model
             d0 = d1 = one.isoformat()
+            if other is not None:                   # "next Wednesday" while Wednesday is still this week: ask
+                q = f"{_short(one)} or {_short(other)}?"
+                said = [set(_tokens(a["answer"])) for a in answers if a["question"] == q]
+                hit = [d for d in (one, other) if any(str(d.day) in t for t in said)]
+                if len(hit) == 1:
+                    d0 = d1 = hit[0].isoformat()
+                else:
+                    questions.append(_q(f"next {one:%A}", q, [_short(one), _short(other)]))
+                    d0 = d1 = ""
+                    day_q = True
         if not d0 and d1:
             d0 = d1
         if d0 and not d1:
             d1 = d0
-        if not d0:
+        if not d0 and day_q:
+            pass
+        elif not d0:
             questions.append(_q("when", "Which day or days?" if kind != "absence" else "Which days are they away?", []))
         elif d1 < d0:
             questions.append(_q("when", "The last day is before the first one: which days did you mean?", []))
