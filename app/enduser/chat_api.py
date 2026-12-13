@@ -155,6 +155,12 @@ def _diff_words(old: List[Dict[str, Any]], new: List[Dict[str, Any]], names: Dic
         if slot in skip:
             continue
         o, n = a.get(slot, (None, set()))[1], b.get(slot, (None, set()))[1]
+        if slot in a and slot in b and a[slot][0]["start"] != b[slot][0]["start"]:     # the same appointment, moved
+            r0, r1 = a[slot][0], b[slot][0]
+            words.append(f"{r1.get('type') or 'slot'} moved from {P._fmt(datetime.fromisoformat(r0['start']))} to "
+                         f"{P._fmt(datetime.fromisoformat(r1['start']))}" +
+                         (f" ({r1['resource']})" if r1.get("resource") else "") + f": {who(n)}")
+            continue
         if o == n:
             continue
         row = (b.get(slot) or a.get(slot))[0]
@@ -611,7 +617,7 @@ def chat_confirm(body: ChatConfirm, who: Dict[str, Any] = Depends(signed_in)):
             remove = {S.slot_id(a["id"])} if prop.get("_in_home") else set()
         a.update({"start": o["start"], "end": o["end"], "room_id": o["room_id"]})
         done = commit(bid, setup, p["id"], day=o["start"], remove=remove, add=[(a, o["staff_refs"])], saves=[a])
-        return {**done, "appointment": done["saved"][0], "words": o["words"], "emails": o["emails"],
+        return {**_public(done), "appointment": done["saved"][0], "words": o["words"], "emails": o["emails"],
                 "emails_words": email_words(o["emails"])}
     if kind == "cancel":
         a = {**prop["_appointment"], "status": "cancelled"}
@@ -621,7 +627,7 @@ def chat_confirm(body: ChatConfirm, who: Dict[str, Any] = Depends(signed_in)):
             return {"appointment": _db(store.save_appointment, bid, a), "scheduled": False, "emails": prop["emails"],
                     "emails_words": email_words(prop["emails"])}
         done = commit(bid, setup, p["id"], day=a["start"], base=prop["_base"], expect=prop["_expect"], saves=[a])
-        return {**done, "appointment": done["saved"][0], "emails": prop["emails"],
+        return {**_public(done), "appointment": done["saved"][0], "emails": prop["emails"],
                 "emails_words": email_words(prop["emails"])}
     # absence
     items = prop.get("uncovered", [])
@@ -655,8 +661,12 @@ def chat_confirm(body: ChatConfirm, who: Dict[str, Any] = Depends(signed_in)):
     _db(store.save_absence, bid, prop["_rule"], left)      # the record; what was left open comes back with it
     staff = setup[1]
     emails = _emails(staff, done["touched"], customers)
-    return {**{k: v for k, v in done.items() if k != "saved"}, "words": prop["words"].split(" Changes:")[0],
+    return {**_public(done), "words": prop["words"].split(" Changes:")[0],
             "emails": emails, "emails_words": email_words(emails)}
+
+
+def _public(done: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: v for k, v in done.items() if k not in ("saved", "touched")}
 
 
 def commit(bid: uuid.UUID, setup, pid: Optional[uuid.UUID], *, day: str, base: Optional[Dict[str, Any]] = None,
@@ -777,5 +787,5 @@ def delete_absence(absence_id: str, who: Dict[str, Any] = Depends(signed_in)):
     done = commit(bid, setup, None, day=found["from"], base=base, expect=str(sched["id"]), skip_absence=absence_id)
     _db(store.delete_absence, bid, absence_id)
     emails = _emails(staff, set(done["touched"]), [])
-    return {**{k: v for k, v in done.items() if k != "saved"}, "removed": absence_id, "emails": emails,
+    return {**_public(done), "removed": absence_id, "emails": emails,
             "emails_words": email_words(emails), "reopened": len(back)}

@@ -1,0 +1,333 @@
+# Cognex Scheduling app: the endpoints for Lovable
+
+Base URL: `https://api.cognex.dev`. Every path below starts with `/app/v1`. Bodies are JSON. After sign-in, send the
+session token on every call:
+
+```
+Authorization: Bearer <token>
+```
+
+Errors are always `{"error": "<code>", "message": "<a sentence you can show>"}`. Common codes:
+`not_signed_in` (401: sign in again), `invalid_input` (400), `not_found` (404), `busy` (409: the calendars are being
+updated, try again in a moment), `ai_limit` (429: today's plain-English requests are used; everything still works by
+hand), `translator_unavailable` (503: try again).
+
+The examples are real responses (fake Google, the owner's own `+test` addresses); long lists are cut with `...`.
+
+---
+
+## 1. Sign-in ("Continue with Google")
+
+**Start.** Make the button a plain link (the browser goes to Google and comes back):
+
+```
+GET /app/v1/auth/google/start?return_to=https://<your app>/welcome&tz=America/New_York&business_name=Smile%20Dental
+```
+
+- `return_to`: a page of your app (its origin must be in the server's `APP_FRONTEND_ORIGINS`).
+- `tz`: the browser's time zone (`Intl.DateTimeFormat().resolvedOptions().timeZone`).
+- `business_name` (optional, first sign-in only): 1-60 characters, no links. A bad one: 400 `bad_business_name`
+  before Google is asked.
+
+Google sends the user back to `return_to` with `?login_code=<one-time code>` (or `?error=...`). Turn the code into a
+session right away:
+
+```
+POST /app/v1/auth/session
+{"login_code": "cgX1tDQc-UqrKXlCpMmcpzrThj4gNOb49jerglo46sE"}
+
+200 {"token": "cas_esHyH10UNDoA90Qz4RzLZTjlNWqZvtvLzDFSw13jGVk", "expires_at": "2027-01-12T14:37:44.899735+00:00"}
+```
+
+Keep the token (30 days idle, 90 days at most). `POST /app/v1/auth/logout` ends it.
+
+**Who is signed in:**
+
+```
+GET /app/v1/me
+
+200 {"user": {"id": "9db053f6-...", "email": "mpakaobed90@gmail.com", "name": "Ana Owner"},
+     "business": {"id": "273bb9be-...", "name": "Smile Dental", "name_set": true, "time_zone": "America/New_York",
+                  "country": null, "group_label": "", "created_at": "2026-12-13T14:37:44Z", "horizon_weeks": 8},
+     "calendar": {"status": "ok", "email": "mpakaobed90@gmail.com"},
+     "ai_today": {"used": 0, "limit": 100, "day": "2026-03-01"}}
+```
+
+`calendar.status`: `ok`, `not_granted` (calendar access unticked), `needs_reconnect`, `disconnected`: for anything but
+`ok`, show "Reconnect Google" (the same start link). `name_set: false` means the owner hasn't named the business yet.
+
+## 2. The business (name, time zone, how far ahead)
+
+```
+PATCH /app/v1/business
+{"name": "Smile Dental Downtown"}
+
+200 {"id": "273bb9be-...", "name": "Smile Dental Downtown", "name_set": true, "time_zone": "America/New_York",
+     "country": null, "group_label": "", "horizon_weeks": 8, "republishing": false}
+```
+
+Fields (all optional): `name` (trimmed, 1-60 characters, no links), `time_zone`, `country` (2 letters, for public
+holidays), `group_label` (what a customer is called, e.g. "patient"), `horizon_weeks` (0-26: published this many
+weeks ahead; 0 = off). A rename renames the calendars and re-publishes quietly (`republishing: true`).
+
+```
+PATCH /app/v1/business  {"name": "Book at smiledental.com"}
+400 {"error": "bad_business_name", "message": "the business name can't contain a link, web address or email"}
+```
+
+## 3. Staff, rooms, hours
+
+```
+POST /app/v1/staff  {"name": "Hana", "skills": ["hygienist"], "email": "mpakaobed90+test2@gmail.com"}
+201 {"id": "0dcd0a19-...", "ref": "hana", "name": "Hana", "email": "mpakaobed90+test2@gmail.com",
+     "skills": ["hygienist"], "active": true, "created_at": "..."}
+
+POST /app/v1/rooms  {"name": "Chair 1", "type": "chair", "location": "Downtown"}
+201 {"id": "1fa21031-...", "ref": "chair-1", "name": "Chair 1", "type": "chair", "location": "Downtown", "created_at": "..."}
+```
+
+Also `GET /app/v1/staff`, `PATCH /app/v1/staff/{id}`, `DELETE /app/v1/staff/{id}` (same for `/rooms`). Staff without
+an email get a calendar but no emails.
+
+Hours are fixed times (shifts that always run) or bookable windows (where customers are placed):
+
+```
+PUT /app/v1/hours
+{"slots": [
+  {"type": "exam", "room_id": "1fa21031-...", "days": ["MO","TU","WE","TH","FR"],
+   "times": [{"start": "09:00", "end": "09:45"}]},
+  {"type": "cleaning", "kind": "bookable", "room_ids": ["1fa21031-...", "db0c4137-..."],
+   "days": ["MO","TU","WE","TH","FR"], "from": "13:00", "to": "17:00", "length_minutes": 45}]}
+
+200 {"slots": [{"kind": "fixed", "type": "exam", ...}, {"kind": "bookable", "type": "cleaning", ...}]}
+```
+
+`GET /app/v1/hours` returns the same list.
+
+## 4. Rules: describe -> (answer) -> confirm
+
+```
+POST /app/v1/rules/describe
+{"text": "Every exam needs a dentist, every cleaning needs a hygienist, patients keep the same hygienist, and not too many Saturdays."}
+
+200 {"proposal_id": "79130724-...", "status": "needs_answers",
+     "confirm": "Is this right?\nAdd:\n1. Every exam needs 1 dentist\n2. Every cleaning needs 1 hygienist\n3. Prefer that each group keeps the same hygienist (weight 10)\n\nNote: \"Every cleaning needs 1 hygienist\" is not active yet: no cleanings booked.",
+     "rules": [{"id": "r1", "words": "Every exam needs 1 dentist", "active": true},
+               {"id": "r2", "words": "Every cleaning needs 1 hygienist", "active": false,
+                "note": "not active yet: no cleanings booked"}, ...],
+     "added": ["r1", "r2", "r3"], "removed": [],
+     "questions": [{"id": "q1", "about": "not too many Saturdays", "question": "How many Saturdays a month at most?",
+                    "options": ["1", "2", "3"]}],
+     "not_rules": [], "unsupported": [], "warnings": []}
+```
+
+Show `confirm` (or `rules[].words`) and the questions (buttons for `options`, else a text box). Answer:
+
+```
+POST /app/v1/rules/answer
+{"proposal_id": "79130724-...", "answers": [{"question_id": "q1", "answer": "2"}]}
+
+200 {"proposal_id": "79130724-...", "status": "ready",
+     "confirm": "Is this right?\nAdd:\n1. Every exam needs 1 dentist\n...\n4. At most 2 Sats per month for each person", ...}
+```
+
+When `status` is `ready`, the owner confirms:
+
+```
+POST /app/v1/rules/confirm  {"proposal_id": "79130724-..."}
+200 {"version": 1, "rules": [{"id": "r1", "words": "Every exam needs 1 dentist", "active": true,
+                              "block": {"id": "r1", "rule": "requires", "count": 1, "skill": "dentist", "slot_type": "exam"}}, ...]}
+```
+
+`GET /app/v1/rules` returns the same; `DELETE /app/v1/rules/{id}` removes one. Each `rules/describe` and
+`rules/answer` counts as one plain-English request.
+
+## 5. The schedule: build, publish
+
+```
+POST /app/v1/schedule/build  {"from": "2026-03-02", "to": "2026-03-08"}
+200 {"schedule_id": "6f4e9a93-...", "from": "2026-03-02", "to": "2026-03-08", "status": "optimal",
+     "days": [{"date": "2026-03-02", "shifts": [{"staff_id": "42179a95-...", "name": "Dr. Lee", "start": "09:00",
+               "end": "09:45", "appointments": [{"start": "09:00", "end": "09:45", "type": "exam", "room": "chair-1"}]}]}, ...],
+     "unstaffed": [], "rules": [{"words": "Every exam needs 1 dentist", "met": true}, ...],
+     "not_active": [{"words": "Every cleaning needs 1 hygienist", "why": "no cleanings booked"}]}
+
+POST /app/v1/schedule/publish  {"schedule_id": "6f4e9a93-..."}
+202 {"job_id": "7312f713-...", "status": "queued"}
+
+GET /app/v1/schedule/publish/7312f713-...
+200 {"status": "done", "mode": "publish", "counts": {"created": 10, "updated": 0, "deleted": 0, "unchanged": 0,
+     "notified": 0, "calendars": 5, ...}, "notified": [], "error": null, ...}
+```
+
+A build that can't keep every rule returns `status: "conflict"` with `conflict` (the clashing rules in words) and
+`suggestions`. `GET /app/v1/schedule?date=2026-03-03` shows the published schedule covering a day. After the first
+publish, the server keeps the business published 8 weeks ahead by itself (section 9).
+
+## 6. Requests in plain English: chat -> (answer) -> confirm
+
+One box for appointments and absences ("book Anna for a cleaning Tuesday afternoon, same hygienist as last time",
+"move Ben's cleaning to Thursday", "cancel Carla's appointment", "Dr. Patel is sick tomorrow").
+
+```
+POST /app/v1/chat
+{"text": "book Anna Test (mpakaobed90+test10@gmail.com) for a cleaning on Tuesday afternoon"}
+
+200 {"proposal_id": "c4b1c4fd-...", "kind": "add", "status": "ready",
+     "words": "Book Anna Test for a cleaning: Cleaning with Hana, Tue 3 Mar 13:00-13:45, Chair 1 (Downtown). Emails: Anna Test <mpakaobed90+test10@gmail.com> (invite); Hana <mpakaobed90+test2@gmail.com> (shift update).",
+     "options": [
+       {"start": "2026-03-03T13:00", "end": "2026-03-03T13:45", "room_id": "1fa21031-...", "room": "Chair 1",
+        "staff": ["Hana"], "words": "Cleaning with Hana, Tue 3 Mar 13:00-13:45, Chair 1 (Downtown)",
+        "emails": [{"name": "Anna Test", "email": "mpakaobed90+test10@gmail.com", "what": "invite"},
+                   {"name": "Hana", "email": "mpakaobed90+test2@gmail.com", "what": "shift update"}]},
+       {"start": "2026-03-03T13:45", ..., "words": "Cleaning with Hana, Tue 3 Mar 13:45-14:30, Chair 1 (Downtown)", ...},
+       {"start": "2026-03-03T14:30", ..., "words": "Cleaning with Hana, Tue 3 Mar 14:30-15:15, Chair 1 (Downtown)", ...}],
+     "emails": [...the pick's...], "emails_words": "Emails: Anna Test <...> (invite); Hana <...> (shift update)."}
+```
+
+Show `words`, then the options as choices (option 0 is the pick; each option has its own `note`, e.g.
+"Mia is out, booked with Hana", and its own `emails`). Confirm with the option chosen:
+
+```
+POST /app/v1/chat/confirm  {"proposal_id": "c4b1c4fd-...", "option": 0}
+
+201 {"scheduled": true, "schedule_id": "6f5d840c-...", "job_id": "a16921e2-...",
+     "changes": ["Tue 3 Mar 13:00 cleaning (chair-1): now Hana"],
+     "appointment": {"id": "95a19ec1-...", "type": "cleaning", "start": "2026-03-03T13:00", "end": "2026-03-03T13:45",
+                     "room_id": "1fa21031-...", "customers": [{"name": "Anna Test", "email": "mpakaobed90+test10@gmail.com"}],
+                     "status": "booked", "source": "chat", ...},
+     "words": "Cleaning with Hana, Tue 3 Mar 13:00-13:45, Chair 1 (Downtown)",
+     "emails": [...], "emails_words": "Emails: Anna Test <...> (invite); Hana <...> (shift update)."}
+```
+
+`job_id` is the calendar update (`GET /app/v1/schedule/publish/{job_id}`, `notified` lists who Google told).
+
+**Questions** (`status: "needs_answers"`): asked, never guessed (a name two customers share, a new customer without
+an email, which appointment, "next Wednesday" while Wednesday is still this week, an unknown staff name, no day):
+
+```
+POST /app/v1/chat  {"text": "book Ben Test for a cleaning on Tuesday afternoon"}
+200 {"proposal_id": "22caec47-...", "kind": "add", "status": "needs_answers",
+     "questions": [{"id": "q1", "about": "Ben Test",
+                    "question": "What is Ben Test's email address? (The invite goes there.)", "options": []}]}
+
+POST /app/v1/chat/answer
+{"proposal_id": "22caec47-...", "answers": [{"question_id": "q1", "answer": "mpakaobed90+test11@gmail.com"}]}
+200 {"proposal_id": "22caec47-...", "kind": "add", "status": "ready",
+     "words": "Book Ben Test for a cleaning: Cleaning with Mia, Tue 3 Mar 13:00-13:45, Chair 2 (Downtown). Emails: Ben Test <...> (invite); Mia <...> (shift update).",
+     "options": [...], ...}
+```
+
+**An absence nobody can fully cover**: each appointment that can't be covered gets new times (pick + 2), each slot
+of the fixed hours that nobody can take can only be left open that day. The owner chooses one per item:
+
+```
+POST /app/v1/chat  {"text": "Mia is sick on Tuesday"}
+
+200 {"proposal_id": "8d5d11b2-...", "kind": "absence", "status": "ready",
+     "words": "Mia is out Tuesday 3 Mar. Can't be covered: Ben Test's cleaning on Tue 3 Mar 13:00 (no hygienist free); new time: Cleaning with Hana, Tue 3 Mar 13:45-14:30, Chair 1 (Downtown) (Mia is out, booked with Hana). Emails: Ben Test <...> (update: new time); Hana <...> (shift update); Mia <...> (shift update).",
+     "changes": [],
+     "uncovered": [{"ref": "u1", "appointment_id": "64b04bff-...", "words": "Ben Test's cleaning on Tue 3 Mar 13:00",
+                    "why": "no hygienist free",
+                    "options": [{"start": "2026-03-03T13:45", ..., "words": "Cleaning with Hana, Tue 3 Mar 13:45-14:30, Chair 1 (Downtown)",
+                                 "note": "Mia is out, booked with Hana", "emails": [...]}, ...],
+                    "cancel_emails": [{"name": "Ben Test", "email": "mpakaobed90+test11@gmail.com", "what": "cancellation"}]}],
+     "emails": [...], "emails_words": "..."}
+```
+
+A slot of the fixed hours appears as `{"ref": "u2", "shift": true, "slot_id": "...", "words": "Fri 18 Dec
+10:00-10:45 cleaning in Downtown 2 (from your hours)", "why": "no hygienist free", "options": []}`.
+
+```
+POST /app/v1/chat/confirm  {"proposal_id": "8d5d11b2-..."}
+400 {"error": "choose", "message": "for each slot that can't be covered, choose a new time (0-2) or \"cancel\" (an appointment), or \"leave_open\" (a slot of your hours): u1 (Ben Test's cleaning on Tue 3 Mar 13:00)"}
+
+POST /app/v1/chat/confirm  {"proposal_id": "8d5d11b2-...", "choices": {"u1": 0}}
+201 {"scheduled": true, "job_id": "6a5f490b-...",
+     "changes": ["cleaning moved from Tue 3 Mar 13:00 to Tue 3 Mar 13:45 (chair-1): Hana"],
+     "words": "Mia is out Tuesday 3 Mar. ...", "emails": [...], "emails_words": "Emails: Ben Test <...> (update: new time); ..."}
+```
+
+Other `status` values: `nothing_fits` (with `why`: e.g. "Saturday 19 Dec is outside cleaning hours (Mon-Fri
+15:00-17:00)", "no 45-minute gap on Tuesday 3 Mar 15:00-17:00: Chair 1 is taken 15:00-15:45, 16:00-16:45"),
+`not_found` ("Carla Test has no upcoming appointment to cancel."), `cant` (with `words`), `rule`:
+
+```
+POST /app/v1/chat  {"text": "Hana never works Fridays"}
+200 {"proposal_id": "33dedd72-...", "kind": "rule", "status": "rule", "questions": [],
+     "message": "This sounds like a rule for every week, not one appointment: add it on the rules screen."}
+```
+
+and `not_understood` (with `message`). Each `chat` and `chat/answer` counts as one plain-English request.
+
+## 7. Absences
+
+```
+GET /app/v1/absences
+200 {"absences": [{"id": "absence-mia-20260303T0000", "person": "Mia", "from": "2026-03-03T00:00",
+                   "to": "2026-03-04T00:00", "words": "Mia is out Tue 3 Mar 00:00 to Wed 4 Mar 00:00", "left_open": []}]}
+
+DELETE /app/v1/absences/absence-mia-20260303T0000          (they are back)
+200 {"scheduled": true, "job_id": "dd374b12-...", "changes": [], "removed": "absence-mia-20260303T0000",
+     "reopened": 0, "emails": [], "emails_words": "Nobody is emailed."}
+```
+
+`left_open` lists the slots of the hours left open because of the absence (e.g. `["Fri 18 Dec 10:00 cleaning"]`);
+removing the absence brings them back (`reopened`), staffed. Nobody is moved back automatically.
+
+## 8. Needs you
+
+The owner's to-do list. Show it on the home screen (empty list: nothing to do).
+
+```
+GET /app/v1/needs-you
+200 {"items": [
+  {"kind": "reconnect_google", "words": "Reconnect Google: Cognex can't write your calendars until you sign in with Google again.",
+   "action": {"method": "GET", "path": "/app/v1/auth/google/start"}},
+  {"kind": "week_not_scheduled", "from": "2026-03-09", "to": "2026-03-15",
+   "words": "The week of Monday 9 Mar couldn't be scheduled: Every exam needs 1 dentist; ...",
+   "action": "change a rule or your hours; it is tried again every hour"},
+  {"kind": "future_weeks_outdated", "weeks": [{"from": "2026-03-02", "to": "2026-03-08"}, ...],
+   "words": "2 published weeks still follow your old hours.", "action": {"method": "POST", "path": "/app/v1/future/apply"}},
+  {"kind": "left_open", "absence_id": "absence-jon-20261218T0000",
+   "words": "Fri 18 Dec 10:00 cleaning is left open (Jon is out)."},
+  {"kind": "publish_failed", "words": "The last calendar update failed: ...", "job_id": "..."},
+  {"kind": "ai_limit", "words": "Today's 100 plain-English requests are used; they come back tomorrow. Everything can still be changed by hand."}]}
+```
+
+(The items above are each kind's real wording, gathered from different runs.)
+
+## 9. Weeks ahead (rolling horizon) and applying changes to future weeks
+
+The server keeps the business published `horizon_weeks` ahead (default 8), quietly, after its first publish.
+
+```
+GET /app/v1/future
+200 {"horizon_weeks": 8, "applying": false,
+     "weeks": [{"schedule_id": "d1e41ac3-...", "from": "2026-03-02", "to": "2026-03-08", "starts_after_today": true,
+                "up_to_date": true, "follows_old": [], "bookings": true}, ...],
+     "tried": [{"from": "2026-03-09", "to": "2026-03-15", "status": "built", "words": [], "updated_at": "..."}, ...]}
+
+POST /app/v1/future/apply          (after a change of rules or hours: "Apply to future weeks")
+202 {"started": true}
+```
+
+Poll `GET /app/v1/future` until `applying` is false; `tried` says what happened to each week (`built`, or
+`conflict` with `words`). Weeks without bookings are rebuilt quietly; weeks with bookings are repaired with the
+fewest changes (the staff whose shifts change are emailed).
+
+## 10. Appointments by hand (optional screens)
+
+- `GET /app/v1/appointments?from=2026-03-02&to=2026-03-08`: booked appointments with their `staff`.
+- `POST /app/v1/appointments/place {"type": "cleaning", "window": {"from": "2026-03-03", "to": "2026-03-03"},
+  "customers": [{"email": "...", "name": "..."}], "preferred_staff_id": "..."}` -> `{proposal_id, status: "fits",
+  options: [...]}` or `{status: "nothing_fits", why: [...]}`; then `POST /app/v1/appointments/place/{proposal_id}/confirm
+  {"option": 0}`.
+- `POST /app/v1/appointments` (a given time), `PATCH /app/v1/appointments/{id}` (move), `DELETE
+  /app/v1/appointments/{id}` (cancel).
+
+## Limits
+
+- Plain-English requests (rules describe/answer, chat/answer): 100 per business per day (its own date). `GET /me`
+  -> `ai_today`. Over: 429 `ai_limit`.
+- Placing searches at most 31 days at once.
