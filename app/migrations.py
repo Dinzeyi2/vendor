@@ -555,6 +555,23 @@ ALTER TABLE app_event_links ADD COLUMN guests INTEGER;
 """
 
 
+V19_ENDUSER_HORIZON = """
+-- End-user app: a rolling horizon. Each business is kept published horizon_weeks ahead (built and published
+-- quietly by a background job); app_week_status says what happened to each week the job (or "apply to future
+-- weeks") tried: built, or not, with the reasons, for the owner's "needs you" list.
+ALTER TABLE app_businesses ADD COLUMN horizon_weeks INTEGER NOT NULL DEFAULT 8 CHECK (horizon_weeks BETWEEN 0 AND 26);
+CREATE TABLE app_week_status (
+    business_id UUID NOT NULL REFERENCES app_businesses (id) ON DELETE CASCADE,
+    first_day   DATE NOT NULL,
+    last_day    DATE NOT NULL,
+    status      TEXT NOT NULL CHECK (status IN ('built', 'conflict', 'error')),
+    words       JSONB NOT NULL DEFAULT '[]',
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (business_id, first_day)
+);
+"""
+
+
 V16_ENDUSER_BUSINESS_NAME = """
 -- End-user app: the business name the owner sets (at sign-up or later; until then "<name>'s business",
 -- name_set false), the calendar names we last wrote (renamed in Google when the business is renamed), and a
@@ -585,6 +602,7 @@ MIGRATIONS: List[Tuple[int, str, str]] = [
     (16, "enduser_business_name", V16_ENDUSER_BUSINESS_NAME),
     (17, "enduser_absences", V17_ENDUSER_ABSENCES),
     (18, "enduser_event_guests", V18_ENDUSER_EVENT_GUESTS),
+    (19, "enduser_horizon", V19_ENDUSER_HORIZON),
 ]
 
 

@@ -1,0 +1,365 @@
+"""The rolling horizon (APP_PLAN.md section 7, after step C): every business stays published `horizon_weeks` ahead
+(default 8), so customers can be placed weeks ahead.
+
+- The job (`Loop`, hourly, one server at a time through a Postgres advisory lock) finds the days of the horizon that
+  no published schedule (or a draft the owner made in the last week) covers, builds them week by week (Monday to
+  Sunday, up to WEEKS_PER_TICK weeks per business per tick, so a first fill is spread out) and publishes them
+  quietly (nobody is emailed). It never rebuilds a published week. A week that can't be built is not saved: its
+  reasons are recorded (app_week_status) and shown in the owner's "needs you" list; the next tick tries again.
+  Only businesses that are connected to Google and have published at least once are kept up.
+- Phase 2, "apply to future weeks" (`apply_future`): published weeks starting after today that follow old rules or
+  old hours are brought up to date: a week with no appointments and no absences is rebuilt and published quietly;
+  a week with them is repaired (the fewest changed assignments) and published as a repair (the staff whose shifts
+  change are told, as in every repair). A week that can't be brought up to date keeps its schedule and is reported.
+"""
+from __future__ import annotations
+
+import logging
+import threading
+import uuid
+from datetime import date, datetime, timedelta
+from typing import Any, Dict, List, Optional, Tuple
+
+from app import db
+from app.enduser import absences as AB
+from app.enduser import publish, schedule as S, store
+from app.errors import OperationError
+
+log = logging.getLogger("cognex.enduser.horizon")
+
+WEEKS_PER_TICK = 2
+TICK_SECONDS = 3600
+DRAFT_DAYS = 7            # a draft newer than this covers its days (the owner is working on it)
+MAX_CHANGES = 20          # repair's limit per call
+
+
+def _d(x: Any) -> date:
+    return x if isinstance(x, date) and not isinstance(x, datetime) else date.fromisoformat(str(x)[:10])
+
+
+def _today(business: Dict[str, Any]) -> date:
+    from app.enduser import place as P
+    return P.now_local(business["time_zone"]).date()
+
+
+def _setup(bid: uuid.UUID):
+    return (store.business(bid), store.list_items("staff", bid), store.list_items("rooms", bid), store.hours(bid))
+
+
+# -- which days are missing ------------------------------------------------------------------------------------
+def gaps(bid: uuid.UUID, today: date, weeks: int) -> List[Tuple[date, date]]:
+    """The uncovered days of [today, today + weeks), as ranges inside Monday-Sunday weeks, earliest first."""
+    if weeks <= 0:
+        return []
+    end = today + timedelta(days=7 * weeks - 1)
+    end += timedelta(days=6 - end.weekday())                   # whole weeks: to the Sunday
+    fresh = datetime.now().astimezone() - timedelta(days=DRAFT_DAYS)
+    covered = set()
+    for s in store.schedules_between(bid, today, end):
+        if s["status"] == "draft" and s["created_at"] < fresh:
+            continue
+        d = max(_d(s["from"]), today)
+        while d <= min(_d(s["to"]), end):
+            covered.add(d)
+            d += timedelta(days=1)
+    out: List[Tuple[date, date]] = []
+    d = today
+    while d <= end:
+        if d in covered:
+            d += timedelta(days=1)
+            continue
+        first = d
+        while d + timedelta(days=1) <= end and d + timedelta(days=1) not in covered and (d + timedelta(days=1)).weekday() != 0:
+            d += timedelta(days=1)
+        out.append((first, d))
+        d += timedelta(days=1)
+    return out
+
+
+# -- building one range ------------------------------------------------------------------------------------------
+def build_range(bid: uuid.UUID, first: date, last: date, setup=None) -> Tuple[str, Optional[uuid.UUID], List[str]]:
+    """Builds [first, last] like the owner's build (absences kept): ("built", schedule id, []) or ("conflict",
+    None, reasons). Days with no fixed hours and no appointments get an empty schedule (so customers can be placed)."""
+    from app.enduser.appointments_api import _repair
+    from app.enduser.schedule_api import _build
+    business, staff, rooms, hours = setup or _setup(bid)
+    rs = store.rule_set(bid)
+    appts = store.appointments(bid, first, last)
+    try:
+        inputs = S.request(business, staff, rooms, hours, rs["rules"] if rs else [], first, last, appts)
+    except OperationError as exc:
+        if not S.people(staff):
+            return "conflict", None, [str(exc)]
+        inputs = {"people": S.people(staff), "resources": S.resources(rooms), "slots": [], "rules": []}
+        result = {"status": "optimal", "schedule": [], "rules_met": [], "soft_score": None}
+        sid = store.save_schedule(bid, first, last, rs["id"] if rs else None, "draft", inputs, result)
+        return "built", sid, []
+    from app.scheduling.problem import with_templates
+    try:
+        empty = not with_templates(inputs)
+    except OperationError:                            # "the slot templates make no slots"
+        empty = True
+    if empty:                                         # no fixed hours on these days and nothing booked: empty
+        inputs = {**{k: v for k, v in inputs.items() if k != "slot_templates"}, "slots": []}
+        result = {"status": "optimal", "schedule": [], "rules_met": [], "soft_score": None}
+        sid = store.save_schedule(bid, first, last, rs["id"] if rs else None, "draft", inputs, result)
+        return "built", sid, []
+    try:
+        inputs, result = AB.apply_to_build(bid, {**inputs, "_first": first, "_last": last}, _build, _repair)
+    except Exception as exc:  # noqa: BLE001 - AppError from the worker: reported, tried again next tick
+        return "error", None, [getattr(exc, "message", None) or str(exc)[:300]]
+    if result.get("status") == "conflict":
+        c = result.get("conflicts") or {}
+        return "conflict", None, list(c.get("words", [])) or ["the rules can't all hold"]
+    sid = store.save_schedule(bid, first, last, rs["id"] if rs else None, "draft", inputs, result)
+    return "built", sid, []
+
+
+def publish_now(bid: uuid.UUID, sid: uuid.UUID, mode: str = "publish") -> Dict[str, Any]:
+    """Publishes in this thread (the job and "apply to future weeks" go one week at a time)."""
+    jid = store.new_publish_job(bid, sid, mode)
+    if jid is None:
+        return {"status": "busy"}
+    publish.run(bid, sid, jid, None, mode)
+    return store.job(bid, jid) or {"status": "error"}
+
+
+def extend(bid: uuid.UUID, weeks_per_tick: int = WEEKS_PER_TICK) -> List[Dict[str, Any]]:
+    """Fills up to `weeks_per_tick` missing weeks of this business's horizon."""
+    setup = _setup(bid)
+    business = setup[0]
+    done = []
+    for first, last in gaps(bid, _today(business), business["horizon_weeks"])[:weeks_per_tick]:
+        status, sid, words = build_range(bid, first, last, setup)
+        if status == "built":
+            job = publish_now(bid, sid)
+            if job.get("status") != "done":
+                status, words = "error", [job.get("error") or "the calendars were busy; tried again later"]
+        store.set_week_status(bid, first, last, status, words)
+        done.append({"from": first.isoformat(), "to": last.isoformat(), "status": status, "words": words})
+        if status == "error" and "busy" in " ".join(words):
+            break
+    return done
+
+
+def tick() -> Dict[str, Any]:
+    """One pass over every business the horizon keeps up (only one server at a time)."""
+    out: Dict[str, Any] = {}
+    with db.pool().connection() as conn:
+        if not conn.execute("SELECT pg_try_advisory_lock(727301)").fetchone()[0]:
+            return {"skipped": "another server is running the horizon"}
+        try:
+            for bid in store.horizon_businesses():
+                try:
+                    out[str(bid)] = extend(bid)
+                except Exception:  # noqa: BLE001 - one business never stops the others
+                    log.exception("horizon failed for %s", bid)
+                    out[str(bid)] = "error"
+        finally:
+            conn.execute("SELECT pg_advisory_unlock(727301)")
+    return out
+
+
+class Loop(threading.Thread):
+    def __init__(self) -> None:
+        super().__init__(daemon=True, name="horizon")
+        self.stop = threading.Event()
+
+    def run(self) -> None:
+        while not self.stop.wait(60 if not getattr(self, "_ran", False) else TICK_SECONDS):
+            self._ran = True
+            try:
+                tick()
+            except Exception:  # noqa: BLE001 - the database may be down; next tick tries again
+                log.exception("horizon tick failed")
+
+
+# -- phase 2: bring future weeks up to date ----------------------------------------------------------------------
+def _key(x: Dict[str, Any]) -> Tuple:
+    return AB.slot_key(x)
+
+
+def _slots(request: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """with_templates, but [] when the templates make no slot on these days (e.g. a Sunday with no hours)."""
+    from app.scheduling.problem import with_templates
+    try:
+        return [dict(x) for x in with_templates(request)]
+    except OperationError:
+        return [dict(x) for x in request.get("slots", [])]
+
+
+def _fixed_now(bid: uuid.UUID, sched: Dict[str, Any], setup) -> List[Dict[str, Any]]:
+    """The fixed-hours slots the current hours give this schedule's days (absences' left-open slots out)."""
+    from app.scheduling.problem import with_templates
+    business, staff, rooms, hours = setup
+    first, last = _d(sched["from"]), _d(sched["to"])
+    try:
+        req = S.request(business, staff, rooms, hours, [], first, last, [{"id": "x", "type": "x", "start":
+                        f"{first}T00:00", "end": f"{first}T00:01", "customers": []}])
+    except OperationError:
+        return []
+    found = store.absences(bid, first, last)
+    gone = {_key(x) for a in found for x in a.get("left_open", [])}
+    return [x for x in _slots({k: v for k, v in req.items() if k != "slots"}) if _key(x) not in gone]
+
+
+def _fixed_in(sched: Dict[str, Any]) -> List[Dict[str, Any]]:
+    from app.scheduling.problem import with_templates
+    return [x for x in _slots(sched["request"]) if not str(x.get("id", "")).startswith("a-")]
+
+
+def outdated(bid: uuid.UUID, sched: Dict[str, Any], setup, rs: Optional[Dict[str, Any]]) -> List[str]:
+    """Why a published schedule no longer follows the business's rules or hours ([] = it does)."""
+    why = []
+    if (rs["id"] if rs else None) != sched.get("rule_set_id"):
+        why.append("rules")
+    if {_key(x) for x in _fixed_now(bid, sched, setup)} != {_key(x) for x in _fixed_in(sched)}:
+        why.append("hours")
+    return why
+
+
+def future(bid: uuid.UUID) -> List[Dict[str, Any]]:
+    """The published weeks from today on: up to date or not, and what happened when they were last tried."""
+    setup = _setup(bid)
+    business = setup[0]
+    today = _today(business)
+    rs = store.rule_set(bid)
+    out = []
+    for sid in store.published_schedules(bid, today):
+        sched = store.schedule(bid, sid)
+        why = outdated(bid, sched, setup, rs)
+        out.append({"schedule_id": str(sid), "from": str(sched["from"]), "to": str(sched["to"]),
+                    "starts_after_today": _d(sched["from"]) > today, "up_to_date": not why, "follows_old": why,
+                    "bookings": any(str(x.get("id", "")).startswith("a-") for x in sched["request"].get("slots", []))})
+    return out
+
+
+def _rule_changes(old: List[Dict[str, Any]], new: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    o = {r["id"]: r for r in old if not str(r.get("id", "")).startswith(S.ABSENCE)}
+    n = {r["id"]: r for r in new if not str(r.get("id", "")).startswith(S.ABSENCE)}
+    return ([{"remove_rule": i} for i in o if i not in n] + [{"add_rule": n[i]} for i in n if i not in o] +
+            [{"replace_rule": n[i]} for i in n if i in o and o[i] != n[i]])
+
+
+def repair_to_current(bid: uuid.UUID, sched: Dict[str, Any], setup) -> Tuple[str, Optional[uuid.UUID], List[str]]:
+    """A booked week: the current rules and hours applied by repair (fewest changed assignments)."""
+    from app.enduser.appointments_api import _repair
+    business, staff, rooms, hours = setup
+    rs = store.rule_set(bid)
+    expanded = {k: v for k, v in sched["request"].items() if k != "slot_templates"}
+    from app.scheduling.problem import with_templates
+    expanded["slots"] = _slots(sched["request"])
+    want = _fixed_now(bid, sched, setup)
+    have = {_key(x): x for x in _fixed_in(sched)}
+    wanted = {_key(x): x for x in want}
+    ids = {x["id"] for x in expanded["slots"]}
+    adds = []
+    for i, (k, x) in enumerate(sorted(wanted.items(), key=lambda kv: str(kv[0]))):
+        if k not in have:
+            x = {**x, "id": f"f{i}-{x['start'][:10]}"}
+            while x["id"] in ids:
+                x["id"] += "x"
+            ids.add(x["id"])
+            adds.append({"add_slot": x})
+    changes = [{"remove_slot": x["id"]} for k, x in have.items() if k not in wanted] + adds
+    known = S.known_names(hours, rooms, store.appointments(bid, None, None, False))
+    absent = AB.for_schedule(bid, sched)
+    new_rules, _ = S.split_rules(rs["rules"] if rs else [], {**expanded, "slots": expanded["slots"] +
+                                 [c["add_slot"] for c in adds]}, known)
+    old_rules = [r for r in expanded.get("rules", []) if not str(r.get("id", "")).startswith(S.ABSENCE)]
+    changes = _rule_changes(old_rules, new_rules) + changes
+    if not changes:
+        return "built", None, []
+    req, rows = {**expanded, "rules": old_rules + absent}, sched["result"].get("schedule", [])
+    result: Dict[str, Any] = {}
+    for n in range(0, len(changes), MAX_CHANGES):
+        chunk = changes[n:n + MAX_CHANGES]
+        try:
+            result = _repair({"request": req, "result": {"schedule": rows}}, chunk, req["rules"])
+        except Exception as exc:  # noqa: BLE001
+            return "error", None, [getattr(exc, "message", None) or str(exc)[:300]]
+        if result.get("status") == "conflict":
+            c = result.get("conflicts") or {}
+            return "conflict", None, list(c.get("words", [])) or ["the rules can't all hold"]
+        rows = result.get("schedule", [])
+        for c in chunk:                                   # the request as the repair left it, for the next chunk
+            (kind, v), = c.items()
+            if kind == "remove_slot":
+                req = {**req, "slots": [x for x in req["slots"] if x["id"] != v]}
+            elif kind == "add_slot":
+                req = {**req, "slots": req["slots"] + [v]}
+            elif kind == "remove_rule":
+                req = {**req, "rules": [r for r in req["rules"] if r.get("id") != v]}
+            elif kind == "add_rule":
+                req = {**req, "rules": req["rules"] + [v]}
+            elif kind == "replace_rule":
+                req = {**req, "rules": [v if r.get("id") == v["id"] else r for r in req["rules"]]}
+    sid = store.save_schedule(bid, sched["from"], sched["to"], rs["id"] if rs else None, "draft", req,
+                              {**sched["result"], **{k: v for k, v in result.items() if k != "applied"}})
+    return "built", sid, []
+
+
+def apply_future(bid: uuid.UUID) -> List[Dict[str, Any]]:
+    """Brings every published week that starts after today up to the current rules and hours (see the module)."""
+    setup = _setup(bid)
+    business = setup[0]
+    today = _today(business)
+    rs = store.rule_set(bid)
+    done = []
+    for sid in store.published_schedules(bid, today + timedelta(days=1)):
+        sched = store.schedule(bid, sid)
+        if _d(sched["from"]) <= today or not outdated(bid, sched, setup, rs):
+            continue
+        first, last = _d(sched["from"]), _d(sched["to"])
+        booked = any(str(x.get("id", "")).startswith("a-") for x in sched["request"].get("slots", [])) or \
+            bool(store.absences(bid, first, last))
+        if booked:
+            status, new, words = repair_to_current(bid, sched, setup)
+            mode = "repair"
+        else:
+            status, new, words = build_range(bid, first, last, setup)
+            mode = "publish"
+        if status == "built" and new is not None:
+            job = publish_now(bid, new, mode)
+            if job.get("status") != "done":
+                status, words = "error", [job.get("error") or "the calendars were busy; try again"]
+        store.set_week_status(bid, first, last, status, words)
+        done.append({"from": first.isoformat(), "to": last.isoformat(), "how": "repaired" if booked else "rebuilt",
+                     "status": status, "words": words})
+    return done
+
+
+# -- what needs the owner ----------------------------------------------------------------------------------------
+def needs_you(bid: uuid.UUID) -> List[Dict[str, Any]]:
+    from app.enduser import place as P
+    business = store.business(bid)
+    today = _today(business)
+    items: List[Dict[str, Any]] = []
+    conn = store.connection(bid)
+    if conn is None or conn["status"] != "ok":
+        items.append({"kind": "reconnect_google", "words": "Reconnect Google: Cognex can't write your calendars "
+                      "until you sign in with Google again.", "action": {"method": "GET", "path": "/app/v1/auth/google/start"}})
+    failed = store.last_publish_error(bid)
+    if failed:
+        items.append({"kind": "publish_failed", "words": f"The last calendar update failed: {failed['error']}",
+                      "job_id": failed["id"]})
+    for w in store.week_statuses(bid, today):
+        if w["status"] in ("conflict", "error"):
+            f = date.fromisoformat(w["from"])
+            items.append({"kind": "week_not_scheduled", "from": w["from"], "to": w["to"],
+                          "words": f"The week of {P._day(f)} couldn't be scheduled: " + "; ".join(w["words"]),
+                          "action": "change a rule or your hours; it is tried again every hour"})
+    old = [w for w in future(bid) if w["starts_after_today"] and not w["up_to_date"]]
+    if old:
+        what = sorted({x for w in old for x in w["follows_old"]})
+        items.append({"kind": "future_weeks_outdated", "weeks": [{"from": w["from"], "to": w["to"]} for w in old],
+                      "words": f"{len(old)} published week{'s' if len(old) > 1 else ''} still follow{'' if len(old) > 1 else 's'} "
+                               f"your old {' and '.join(what)}.",
+                      "action": {"method": "POST", "path": "/app/v1/future/apply"}})
+    names = {s["ref"]: s["name"] for s in store.list_items("staff", bid)}
+    for a in store.absences(bid, today, None):
+        for x in a.get("left_open", []):
+            items.append({"kind": "left_open", "absence_id": a["id"],
+                          "words": f"{P._fmt(datetime.fromisoformat(x['start']))} {x.get('type') or 'slot'} is left "
+                                   f"open ({names.get(a['person'], a['person'])} is out)."})
+    return items

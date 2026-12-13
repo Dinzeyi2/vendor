@@ -117,14 +117,14 @@ def sign_in(sub: str, email: str, name: Optional[str], time_zone: str,
 
 def business(business_id: uuid.UUID) -> Dict[str, Any]:
     with db.pool().connection() as conn:
-        row = conn.execute("SELECT id, name, time_zone, country, group_label, created_at, name_set FROM "
-                           "app_businesses WHERE id = %s", (business_id,)).fetchone()
+        row = conn.execute("SELECT id, name, time_zone, country, group_label, created_at, name_set, horizon_weeks "
+                           "FROM app_businesses WHERE id = %s", (business_id,)).fetchone()
     return {"id": str(row[0]), "name": row[1], "name_set": row[6], "time_zone": row[2], "country": row[3],
-            "group_label": row[4], "created_at": row[5].isoformat()}
+            "group_label": row[4], "created_at": row[5].isoformat(), "horizon_weeks": row[7]}
 
 
 def update_business(business_id: uuid.UUID, fields: Dict[str, Any]) -> Dict[str, Any]:
-    allowed = {"name", "time_zone", "country", "group_label"}
+    allowed = {"name", "time_zone", "country", "group_label", "horizon_weeks"}
     sets = {k: v for k, v in fields.items() if k in allowed}
     if "name" in sets:
         sets["name_set"] = True
@@ -595,3 +595,48 @@ def delete_absence(business_id: uuid.UUID, absence_id: str) -> bool:
     with db.pool().connection() as conn:
         return conn.execute("DELETE FROM app_absences WHERE business_id = %s AND id = %s",
                             (business_id, absence_id)).rowcount > 0
+
+
+# -- the rolling horizon (migration 19) ----------------------------------------------------------------------------
+def horizon_businesses() -> List[uuid.UUID]:
+    """Businesses the horizon job keeps published: Google connected, and published at least once."""
+    with db.pool().connection() as conn:
+        rows = conn.execute("SELECT b.id FROM app_businesses b JOIN app_google_connections g ON g.business_id = b.id "
+                            "WHERE g.status = 'ok' AND b.horizon_weeks > 0 AND EXISTS (SELECT 1 FROM app_schedules s "
+                            "WHERE s.business_id = b.id AND s.status = 'published') ORDER BY b.created_at").fetchall()
+    return [r[0] for r in rows]
+
+
+def schedules_between(business_id: uuid.UUID, first, last) -> List[Dict[str, Any]]:
+    """Published and draft schedules overlapping [first, last] (no request/result)."""
+    with db.pool().connection() as conn:
+        rows = conn.execute("SELECT id, from_date, to_date, status, created_at, rule_set_id FROM app_schedules "
+                            "WHERE business_id = %s AND status IN ('published', 'draft') AND from_date <= %s AND "
+                            "to_date >= %s ORDER BY from_date", (business_id, last, first)).fetchall()
+    return [{"id": r[0], "from": r[1], "to": r[2], "status": r[3], "created_at": r[4], "rule_set_id": r[5]}
+            for r in rows]
+
+
+def set_week_status(business_id: uuid.UUID, first, last, status: str, words: List[str]) -> None:
+    with db.pool().connection() as conn:
+        conn.execute("INSERT INTO app_week_status (business_id, first_day, last_day, status, words) VALUES "
+                     "(%s, %s, %s, %s, %s) ON CONFLICT (business_id, first_day) DO UPDATE SET last_day = "
+                     "EXCLUDED.last_day, status = EXCLUDED.status, words = EXCLUDED.words, updated_at = now()",
+                     (business_id, first, last, status, json.dumps(words)))
+
+
+def week_statuses(business_id: uuid.UUID, from_day) -> List[Dict[str, Any]]:
+    with db.pool().connection() as conn:
+        rows = conn.execute("SELECT first_day, last_day, status, words, updated_at FROM app_week_status WHERE "
+                            "business_id = %s AND last_day >= %s ORDER BY first_day", (business_id, from_day)).fetchall()
+    return [{"from": r[0].isoformat(), "to": r[1].isoformat(), "status": r[2], "words": r[3],
+             "updated_at": r[4].isoformat()} for r in rows]
+
+
+def last_publish_error(business_id: uuid.UUID) -> Optional[Dict[str, Any]]:
+    """The newest publish job of the last day, if it failed."""
+    with db.pool().connection() as conn:
+        row = conn.execute("SELECT id, status, error, created_at FROM app_publish_jobs WHERE business_id = %s AND "
+                           "created_at > now() - interval '1 day' ORDER BY created_at DESC LIMIT 1",
+                           (business_id,)).fetchone()
+    return {"id": str(row[0]), "error": row[2], "at": row[3].isoformat()} if row and row[1] == "error" else None

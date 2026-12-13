@@ -40,7 +40,7 @@ async def lifespan(_app: FastAPI):
     loop = asyncio.get_running_loop()
     for name in warm_list():  # optional pre-start, in the background so /health is up immediately
         loop.run_in_executor(_executor, _warm, name)
-    maintenance = importer = None
+    maintenance = importer = horizon_loop = None
     if db.configured():  # migrate at boot; failures are retried on first use
         loop.run_in_executor(_executor, _init_db)
         loop.run_in_executor(_executor, _mark_lost_jobs)
@@ -49,11 +49,17 @@ async def lifespan(_app: FastAPI):
         if import_jobs.enabled():
             importer = import_jobs.ImportWorker()  # customer GitHub imports, one at a time
             importer.start()
+        if os.environ.get("APP_HORIZON", "on") != "off":
+            from app.enduser import horizon
+            horizon_loop = horizon.Loop()  # keeps every app business published weeks ahead (hourly)
+            horizon_loop.start()
     yield
     if maintenance is not None:
         maintenance.stop.set()
     if importer is not None:
         importer.stop.set()
+    if horizon_loop is not None:
+        horizon_loop.stop.set()
     for worker in WORKERS.values():
         worker.kill()
     # Swap in a fresh pool so the app object stays usable if it is started again (tests).
@@ -326,6 +332,13 @@ def admin_chat_interpret(body: Dict[str, Any] = Body(...)):
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from None
     except (KeyError, TypeError, ValueError) as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=f"bad context: {exc}") from None
+
+
+@app.post("/v1/admin/app/horizon/run", dependencies=[Depends(require_operator)], include_in_schema=False)
+def admin_horizon_run():
+    """One pass of the end-user app's rolling horizon now (operator; it also runs hourly by itself)."""
+    from app.enduser import horizon
+    return horizon.tick()
 
 
 @app.get("/v1/admin/collections", dependencies=[Depends(require_operator)], include_in_schema=False)

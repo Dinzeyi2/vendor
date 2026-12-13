@@ -486,6 +486,19 @@ the honest equivalent within a time budget.
   `scripts/translator_eval.py --category appointments` against staging (operator endpoint
   `/v1/admin/app/chat-interpret`, read only). Bar: exact >= 90%, valid 100%, asked 100%.
 
+**The rolling horizon (after C, approved option A + phase 2):**
+- Every business that is connected to Google and has published once stays published `horizon_weeks` ahead (default
+  8; `PATCH /app/v1/business {"horizon_weeks": 0-26}`, 0 = off). An hourly job builds the missing Monday-Sunday
+  weeks (absences kept, slots left open stay out) and publishes them quietly, at most 2 weeks per business per hour,
+  so a first fill is spread over a few hours; it never rebuilds a published week and skips days a recent draft
+  covers. A week that can't be built isn't published: its reasons go to the "needs you" list and it is tried again.
+- Phase 2: after a change of rules or hours, `GET /app/v1/future` shows which published weeks follow the old ones;
+  `POST /app/v1/future/apply` brings the weeks starting after today up to date (no bookings: rebuilt quietly; with
+  bookings or absences: repaired with the fewest changes, the staff whose shifts change are told). A week that
+  can't be brought up to date keeps its schedule and is reported.
+- `GET /app/v1/needs-you`: reconnect Google, a failed calendar update, weeks that couldn't be scheduled, published
+  weeks following old rules or hours, slots left open because someone is out.
+
 ### D. Hand edits in Google Calendar (size: L, about 3-4 days)
 
 - **Watching:** `events.watch` on every calendar we created. The channels are renewed before they expire, and

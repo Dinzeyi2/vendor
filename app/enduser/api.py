@@ -228,6 +228,7 @@ class BusinessUpdate(BaseModel):
     time_zone: Optional[str] = Field(None, max_length=64)
     country: Optional[str] = Field(None, min_length=2, max_length=2)
     group_label: Optional[str] = Field(None, max_length=40)
+    horizon_weeks: Optional[int] = Field(None, ge=0, le=26)   # kept published this many weeks ahead (0: off)
 
 
 @router.patch("/business")
@@ -409,3 +410,4 @@ async def cors(request: Request, call_next):
 from app.enduser import schedule_api  # noqa: E402,F401  (milestone 2 routes on the same router)
 from app.enduser import appointments_api  # noqa: E402,F401  (section 7: customer appointments)
 from app.enduser import chat_api  # noqa: E402,F401  (section 7 step C: requests in plain English)
+from app.enduser import horizon_api  # noqa: E402,F401  (the rolling horizon and the needs-you list)
