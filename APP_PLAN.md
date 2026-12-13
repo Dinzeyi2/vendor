@@ -454,6 +454,33 @@ the honest equivalent within a time budget.
 - **Evaluation:** about 30 more cases in `tests/translator_eval.json` (add, move, cancel, relative dates,
   ambiguous customers, absences), with the same 90% bar.
 
+**C as built:**
+- `POST /app/v1/chat {text}` -> `{proposal_id, status, kind, words, options, emails, changes, uncovered, questions,
+  why}`; `POST /app/v1/chat/answer {proposal_id, answers: [{question_id, answer}]}`; `POST /app/v1/chat/confirm
+  {proposal_id, option, choices}`. Status: `ready`, `needs_answers`, `nothing_fits` (B's reasons), `not_found`,
+  `cant`, `rule` (sent to the rules screen), `not_understood`.
+- Reading (`app/enduser/chat.py`): one structured call; names are enums of the business's own ids, dates come from
+  a dated list of the next 90 days, day parts morning < 12:00, afternoon 12:00-17:00, evening from 17:00 (cut to
+  the type's hours). Asked, whatever the model guessed: a customer name two customers share or nobody has, a new
+  customer without an email, which appointment (unless its type, weekday or date is in the words), an unknown or
+  shared staff name, a missing day, the type when several are bookable.
+- add: B (the pick + 2 alternatives); "same as last time" = the customer's last person for that type; if they are
+  out, someone else and the proposal says so ("Mia is out, booked with Hana"). move: B with the appointment taken
+  out, the same appointment id at the new time (one update email); only within its published week for now.
+  cancel: repair, held in the proposal.
+- Absence: repair with the person away; if that fails, their appointments are taken out and put back one at a
+  time; those that can't go back are "can't be covered" with B's new times from their own day on (the next one is
+  placed around the previous pick); the owner picks one per appointment or cancels it; the customer gets one
+  update (or a cancellation). The absence is saved in the schedule (an internal `unavailable` rule) so every later
+  change keeps it; `GET /app/v1/absences`, `DELETE /app/v1/absences/{id}` (they are back: repaired, nobody moved
+  back automatically).
+- Every proposal lists who is emailed: the customers (invite, update: new time, cancellation) and the staff whose
+  shifts change (shift update), from the schedule the confirm saves.
+- Eval: 38 cases (`clinic_appts` in `tests/translator_eval.json`): add 15 (8 bookings + 7 relative dates), move 4,
+  cancel 2, absence 7 (3 where nobody can cover), must ask 8, an answer settling a question 1, rule 1, other 1.
+  `scripts/translator_eval.py --category appointments` against staging (operator endpoint
+  `/v1/admin/app/chat-interpret`, read only). Bar: exact >= 90%, valid 100%, asked 100%.
+
 ### D. Hand edits in Google Calendar (size: L, about 3-4 days)
 
 - **Watching:** `events.watch` on every calendar we created. The channels are renewed before they expire, and

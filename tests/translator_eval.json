@@ -1,5 +1,5 @@
 {
- "about": "Translator evaluation: plain English -> rule blocks. Blocks are compared without ids, order or default values. scripts/translator_eval.py runs it against a server.",
+ "about": "Translator evaluation: plain English -> rule blocks. Blocks are compared without ids, order or default values. scripts/translator_eval.py runs it against a server. Cases in the clinic_appts context are appointment requests (APP_PLAN.md section 7 step C): they go to /v1/admin/app/chat-interpret and are compared on the request fields they list.",
  "contexts": {
   "dental": {
    "people": [
@@ -237,6 +237,163 @@
    "slot_types": [
     "day",
     "night"
+   ]
+  },
+  "clinic_appts": {
+   "today": "2026-12-10",
+   "time_zone": "America/New_York",
+   "types": [
+    {
+     "type": "cleaning",
+     "bookable": true,
+     "length_minutes": 45,
+     "hours": "Mon-Fri 15:00-17:00"
+    },
+    {
+     "type": "exam",
+     "bookable": false
+    },
+    {
+     "type": "whitening",
+     "bookable": true,
+     "length_minutes": 60,
+     "hours": "Tue, Thu 09:00-12:00"
+    }
+   ],
+   "staff": [
+    {
+     "id": "hana",
+     "name": "Hana",
+     "skills": [
+      "hygienist"
+     ]
+    },
+    {
+     "id": "ivy",
+     "name": "Ivy",
+     "skills": [
+      "hygienist"
+     ]
+    },
+    {
+     "id": "jon",
+     "name": "Jon",
+     "skills": [
+      "hygienist"
+     ]
+    },
+    {
+     "id": "kim",
+     "name": "Dr. Kim",
+     "skills": [
+      "dentist"
+     ]
+    },
+    {
+     "id": "lee",
+     "name": "Dr. Lee",
+     "skills": [
+      "dentist"
+     ]
+    },
+    {
+     "id": "patel",
+     "name": "Dr. Patel",
+     "skills": [
+      "dentist"
+     ]
+    },
+    {
+     "id": "tia",
+     "name": "Tia",
+     "skills": [
+      "trainee"
+     ]
+    }
+   ],
+   "customers": [
+    {
+     "id": "c1",
+     "name": "Anna Berg",
+     "email": "mpakaobed90+test12@gmail.com"
+    },
+    {
+     "id": "c2",
+     "name": "Anna Test",
+     "email": "mpakaobed90+test10@gmail.com"
+    },
+    {
+     "id": "c3",
+     "name": "Ben Test",
+     "email": "mpakaobed90+test11@gmail.com"
+    },
+    {
+     "id": "c4",
+     "name": "Carla Test",
+     "email": "mpakaobed90+test13@gmail.com"
+    },
+    {
+     "id": "c5",
+     "name": "Dan Test",
+     "email": "mpakaobed90+test14@gmail.com"
+    }
+   ],
+   "appointments": [
+    {
+     "id": "a1",
+     "customer": "c4",
+     "type": "cleaning",
+     "start": "2026-12-14T16:00",
+     "end": "2026-12-14T16:45",
+     "staff": [
+      "Jon"
+     ],
+     "room": "Downtown 2"
+    },
+    {
+     "id": "a2",
+     "customer": "c2",
+     "type": "cleaning",
+     "start": "2026-12-15T15:00",
+     "end": "2026-12-15T15:45",
+     "staff": [
+      "Hana"
+     ],
+     "room": "Downtown 1"
+    },
+    {
+     "id": "a3",
+     "customer": "c3",
+     "type": "cleaning",
+     "start": "2026-12-16T15:00",
+     "end": "2026-12-16T15:45",
+     "staff": [
+      "Ivy"
+     ],
+     "room": "Downtown 1"
+    },
+    {
+     "id": "a4",
+     "customer": "c3",
+     "type": "whitening",
+     "start": "2026-12-17T09:00",
+     "end": "2026-12-17T10:00",
+     "staff": [
+      "Dr. Kim"
+     ],
+     "room": "Downtown 3"
+    },
+    {
+     "id": "a5",
+     "customer": "c1",
+     "type": "cleaning",
+     "start": "2026-12-18T15:45",
+     "end": "2026-12-18T16:30",
+     "staff": [
+      "Hana"
+     ],
+     "room": "Northside 1"
+    }
    ]
   }
  },
@@ -1317,6 +1474,602 @@
      }
     ],
     "remove": []
+   }
+  },
+  {
+   "id": "ap-add-known",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Book Carla Test for a cleaning next Tuesday afternoon",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "add",
+     "customer": {
+      "id": "c4"
+     },
+     "type": "cleaning",
+     "from_day": "2026-12-15",
+     "to_day": "2026-12-15",
+     "part": "afternoon"
+    }
+   }
+  },
+  {
+   "id": "ap-add-same-as-last",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "book Anna Test for a cleaning next Tuesday afternoon, same hygienist as last time",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "add",
+     "customer": {
+      "id": "c2"
+     },
+     "type": "cleaning",
+     "from_day": "2026-12-15",
+     "to_day": "2026-12-15",
+     "part": "afternoon",
+     "same_as_last": true
+    }
+   }
+  },
+  {
+   "id": "ap-add-new-with-email",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Book a cleaning for Eva Test, mpakaobed90+test15@gmail.com, on Monday",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "add",
+     "customer": {
+      "new": true,
+      "email": "mpakaobed90+test15@gmail.com"
+     },
+     "type": "cleaning",
+     "from_day": "2026-12-14",
+     "to_day": "2026-12-14"
+    }
+   }
+  },
+  {
+   "id": "ap-add-with-staff",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Put Dan Test in with Jon for a cleaning on Friday",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "add",
+     "customer": {
+      "id": "c5"
+     },
+     "type": "cleaning",
+     "staff": "jon",
+     "from_day": "2026-12-11",
+     "to_day": "2026-12-11"
+    }
+   }
+  },
+  {
+   "id": "ap-add-after-time",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Book Ben for a cleaning tomorrow after 4pm",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "add",
+     "customer": {
+      "id": "c3"
+     },
+     "type": "cleaning",
+     "from_day": "2026-12-11",
+     "to_day": "2026-12-11",
+     "part": [
+      "16:00-24:00",
+      "16:00-17:00"
+     ]
+    }
+   }
+  },
+  {
+   "id": "ap-add-whitening",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Carla wants a whitening next Thursday morning",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "add",
+     "customer": {
+      "id": "c4"
+     },
+     "type": "whitening",
+     "from_day": "2026-12-17",
+     "to_day": "2026-12-17",
+     "part": "morning"
+    }
+   }
+  },
+  {
+   "id": "ap-add-next-week",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Find Dan a cleaning sometime next week",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "add",
+     "customer": {
+      "id": "c5"
+     },
+     "type": "cleaning",
+     "from_day": "2026-12-14",
+     "to_day": "2026-12-20"
+    }
+   }
+  },
+  {
+   "id": "ap-add-by-email",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Book mpakaobed90+test11@gmail.com for a cleaning on Wednesday",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "add",
+     "customer": {
+      "id": "c3"
+     },
+     "type": "cleaning",
+     "from_day": "2026-12-16",
+     "to_day": "2026-12-16"
+    }
+   }
+  },
+  {
+   "id": "ap-date-the-18th",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Book Carla for a cleaning on the 18th",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "add",
+     "customer": {
+      "id": "c4"
+     },
+     "from_day": "2026-12-18",
+     "to_day": "2026-12-18"
+    }
+   }
+  },
+  {
+   "id": "ap-date-two-weeks",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Book Dan a cleaning in two weeks",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "add",
+     "customer": {
+      "id": "c5"
+     },
+     "from_day": "2026-12-24",
+     "to_day": "2026-12-24"
+    }
+   }
+  },
+  {
+   "id": "ap-date-this-friday",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Can you fit Ben Test in for a cleaning this Friday?",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "add",
+     "customer": {
+      "id": "c3"
+     },
+     "from_day": "2026-12-11",
+     "to_day": "2026-12-11"
+    }
+   }
+  },
+  {
+   "id": "ap-date-january",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Book Carla for a cleaning on January 5th",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "add",
+     "customer": {
+      "id": "c4"
+     },
+     "from_day": "2027-01-05",
+     "to_day": "2027-01-05"
+    }
+   }
+  },
+  {
+   "id": "ap-date-after-christmas",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Book Dan Test a cleaning the week after Christmas",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "add",
+     "customer": {
+      "id": "c5"
+     },
+     "from_day": "2026-12-28",
+     "to_day": "2027-01-03"
+    }
+   }
+  },
+  {
+   "id": "ap-date-monday-morning",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Anna Test needs a cleaning Monday morning",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "add",
+     "customer": {
+      "id": "c2"
+     },
+     "from_day": "2026-12-14",
+     "to_day": "2026-12-14",
+     "part": "morning"
+    }
+   }
+  },
+  {
+   "id": "ap-move-basic",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Move Carla's cleaning to Wednesday afternoon",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "move",
+     "customer": {
+      "id": "c4"
+     },
+     "appointment": "a1",
+     "from_day": "2026-12-16",
+     "to_day": "2026-12-16",
+     "part": "afternoon"
+    }
+   }
+  },
+  {
+   "id": "ap-move-by-type",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Move Ben's whitening to next Tuesday",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "move",
+     "customer": {
+      "id": "c3"
+     },
+     "appointment": "a4",
+     "from_day": "2026-12-15",
+     "to_day": "2026-12-15"
+    }
+   }
+  },
+  {
+   "id": "ap-move-asks-which",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Move Ben Test to next Friday",
+   "expect": {
+    "status": "needs_answers",
+    "asks_about": "appointment"
+   }
+  },
+  {
+   "id": "ap-move-with-staff",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Move Anna Test's cleaning to Thursday and give her to Ivy",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "move",
+     "customer": {
+      "id": "c2"
+     },
+     "appointment": "a2",
+     "staff": "ivy",
+     "from_day": "2026-12-17",
+     "to_day": "2026-12-17"
+    }
+   }
+  },
+  {
+   "id": "ap-move-later-same-day",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Push Anna Berg's cleaning on the 18th to 4pm or later",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "move",
+     "customer": {
+      "id": "c1"
+     },
+     "appointment": "a5",
+     "from_day": "2026-12-18",
+     "to_day": "2026-12-18",
+     "part": [
+      "16:00-24:00",
+      "16:00-17:00"
+     ]
+    }
+   }
+  },
+  {
+   "id": "ap-cancel-basic",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Cancel Carla's appointment",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "cancel",
+     "customer": {
+      "id": "c4"
+     },
+     "appointment": "a1"
+    }
+   }
+  },
+  {
+   "id": "ap-cancel-by-type",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Cancel Ben's whitening",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "cancel",
+     "customer": {
+      "id": "c3"
+     },
+     "appointment": "a4"
+    }
+   }
+  },
+  {
+   "id": "ap-cancel-asks-which",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Cancel Ben Test's appointment",
+   "expect": {
+    "status": "needs_answers",
+    "asks_about": "appointment"
+   }
+  },
+  {
+   "id": "ap-cancel-which-anna",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Cancel Anna's cleaning",
+   "expect": {
+    "status": "needs_answers",
+    "asks_about": "anna"
+   }
+  },
+  {
+   "id": "ap-absence-tomorrow",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Dr. Patel is sick tomorrow",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "absence",
+     "staff": "patel",
+     "from_day": "2026-12-11",
+     "to_day": "2026-12-11"
+    }
+   }
+  },
+  {
+   "id": "ap-absence-next-week",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Hana is off all next week",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "absence",
+     "staff": "hana",
+     "from_day": "2026-12-14",
+     "to_day": "2026-12-20"
+    }
+   }
+  },
+  {
+   "id": "ap-absence-from-2pm",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Ivy has to leave early on Tuesday, she's out from 2pm",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "absence",
+     "staff": "ivy",
+     "from_day": "2026-12-15",
+     "to_day": "2026-12-15",
+     "part": "14:00-24:00"
+    }
+   }
+  },
+  {
+   "id": "ap-absence-range",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Jon is on vacation from the 21st to the 24th",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "absence",
+     "staff": "jon",
+     "from_day": "2026-12-21",
+     "to_day": "2026-12-24"
+    }
+   }
+  },
+  {
+   "id": "ap-absence-uncovered-1",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Hana called in sick for Tuesday. If nobody can take her patients, find them new times",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "absence",
+     "staff": "hana",
+     "from_day": "2026-12-15",
+     "to_day": "2026-12-15"
+    }
+   }
+  },
+  {
+   "id": "ap-absence-uncovered-2",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Hana won't be in Tuesday or Wednesday; whoever can't be covered needs a new time",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "absence",
+     "staff": "hana",
+     "from_day": "2026-12-15",
+     "to_day": "2026-12-16"
+    }
+   }
+  },
+  {
+   "id": "ap-absence-uncovered-3",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Ivy is out Wednesday afternoon, reschedule anyone we can't cover",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "absence",
+     "staff": "ivy",
+     "from_day": "2026-12-16",
+     "to_day": "2026-12-16",
+     "part": "afternoon"
+    }
+   }
+  },
+  {
+   "id": "ap-ask-email",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Book Eva Test for a cleaning on Monday",
+   "expect": {
+    "status": "needs_answers",
+    "asks_about": "email"
+   }
+  },
+  {
+   "id": "ap-ask-which-anna",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Book Anna for a cleaning on Monday",
+   "expect": {
+    "status": "needs_answers",
+    "asks_about": "anna"
+   }
+  },
+  {
+   "id": "ap-ask-type",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Book Anna Test in on Wednesday",
+   "expect": {
+    "status": "needs_answers",
+    "asks_about": "kind of appointment"
+   }
+  },
+  {
+   "id": "ap-ask-when",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Book Carla a cleaning soon",
+   "expect": {
+    "status": "needs_answers",
+    "asks_about": "day"
+   }
+  },
+  {
+   "id": "ap-ask-unknown-staff",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Book Dan a cleaning with Sarah on Friday",
+   "expect": {
+    "status": "needs_answers",
+    "asks_about": "sarah"
+   }
+  },
+  {
+   "id": "ap-answer-email",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Book Eva Test for a cleaning on Monday",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "add",
+     "customer": {
+      "new": true,
+      "email": "mpakaobed90+test15@gmail.com"
+     },
+     "from_day": "2026-12-14",
+     "to_day": "2026-12-14"
+    }
+   },
+   "answers": [
+    {
+     "question": "What is Eva Test's email address? (The invite goes there.)",
+     "answer": "mpakaobed90+test15@gmail.com"
+    }
+   ]
+  },
+  {
+   "id": "ap-rule",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Hana never works Fridays",
+   "expect": {
+    "status": "rule"
+   }
+  },
+  {
+   "id": "ap-other",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "What's the weather like tomorrow?",
+   "expect": {
+    "status": "not_understood"
    }
   }
  ]

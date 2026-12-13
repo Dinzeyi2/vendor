@@ -10,6 +10,11 @@ Each case sends its text (plus its context, rules and answers) to POST /v1/sched
   - valid: every returned block passes the build checks against the case's context.
   - asked: every case that must ask did ask (and named no block it should not have).
 Acceptance (PLAN.md 11.4): exact >= 90%, valid 100%, asked 100%.
+
+Cases in the clinic_appts context are appointment requests (APP_PLAN.md section 7, step C): they go to the operator
+endpoint POST /v1/admin/app/chat-interpret (read only: nothing is booked) and are compared on the request fields
+they list (kind, customer, appointment, type, days, time of day, staff, same_as_last). --category appointments
+runs only those.
 """
 from __future__ import annotations
 
@@ -88,7 +93,44 @@ def judge(case: dict, res: dict, context: dict) -> dict:
             "blocks_ok": blocks_ok, "removed_ok": removed_ok, "asked_ok": asked_ok, "invalid": invalid}
 
 
-def post(base: str, key: str, body: dict) -> tuple:
+APPT_CONTEXT = "clinic_appts"
+
+
+def judge_appt(case: dict, res: dict, context: dict) -> dict:
+    exp = case["expect"]
+    req = res.get("request") or {}
+    status_ok = res.get("status") == exp["status"]
+    wrong = []
+    for k, want in (exp.get("request") or {}).items():
+        got = req.get(k)
+        if k == "customer":
+            ok = (bool(got) and got.get("new") and (got.get("email") or "").lower() == want["email"].lower())                 if want.get("new") else got == want
+        elif k == "part":
+            ok = (got or {}).get("name") in (want if isinstance(want, list) else [want])
+        else:
+            ok = got == want
+        if not ok:
+            wrong.append(f"{k}: got {got!r}, want {want!r}")
+    asked_ok = True
+    if "asks_about" in exp:
+        words = exp["asks_about"].lower()
+        asked_ok = any(words in (q.get("about", "") + " " + q.get("question", "")).lower()
+                       for q in res.get("questions", []))
+    invalid = []
+    ids = {"customer": {c["id"] for c in context["customers"]}, "appointment": {a["id"] for a in context["appointments"]},
+           "staff": {p["id"] for p in context["staff"]}, "type": {t["type"] for t in context["types"]}}
+    for k, allowed in ids.items():
+        v = req.get(k)
+        v = v.get("id") if isinstance(v, dict) else v
+        if v and v not in allowed:
+            invalid.append(f"{k} {v!r} is not in the context")
+    if req.get("from_day") and req.get("to_day") and req["to_day"] < req["from_day"]:
+        invalid.append("to_day is before from_day")
+    return {"exact": status_ok and not wrong and asked_ok, "status_ok": status_ok, "fields_ok": not wrong,
+            "wrong": wrong, "asked_ok": asked_ok, "invalid": invalid}
+
+
+def post(base: str, key: str, body: dict, path: str = "/v1/schedule/translate") -> tuple:
     host = urllib.parse.urlparse(base).hostname
     for _ in range(10):                      # ride out local DNS blips
         try:
@@ -96,7 +138,7 @@ def post(base: str, key: str, body: dict) -> tuple:
             break
         except OSError:
             time.sleep(3)
-    req = urllib.request.Request(base + "/v1/schedule/translate", data=json.dumps(body).encode(), method="POST",
+    req = urllib.request.Request(base + path, data=json.dumps(body).encode(), method="POST",
                                  headers={"Content-Type": "application/json", "X-API-Key": key})
     t = time.monotonic()
     try:
@@ -110,6 +152,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("base", nargs="?")
     ap.add_argument("--only", action="append", help="case id (repeatable)")
+    ap.add_argument("--category", action="append", help="only these categories (repeatable), e.g. appointments")
     ap.add_argument("--report", default=str(ROOT / ".staging-runs" / "translator_eval.json"))
     a = ap.parse_args()
     dot = _dotenv()
@@ -119,24 +162,33 @@ def main() -> int:
         print("set STAGING_BASE and API_KEY in .env")
         return 2
     data = json.loads(EVAL.read_text(encoding="utf-8"))
-    cases = [c for c in data["cases"] if not a.only or c["id"] in a.only]
+    cases = [c for c in data["cases"] if (not a.only or c["id"] in a.only)
+             and (not a.category or c["category"] in a.category)]
     rows = []
     for c in cases:
         ctx = data["contexts"][c["context"]]
         body = {"text": c["text"], "context": ctx, **{k: c[k] for k in ("rules", "answers") if k in c}}
-        st, res, secs = post(base, key, body)
+        appt = c["context"] == APPT_CONTEXT
+        st, res, secs = post(base, key, body, "/v1/admin/app/chat-interpret" if appt else "/v1/schedule/translate")
         if st != 200:
             row = {"id": c["id"], "category": c["category"], "http": st, "error": res, "seconds": round(secs, 1),
                    "exact": False, "invalid": [], "asked_ok": "asks_about" not in c["expect"]}
         else:
             row = {"id": c["id"], "category": c["category"], "http": st, "seconds": round(secs, 1),
-                   **judge(c, res, ctx), "response": res}
+                   **(judge_appt if appt else judge)(c, res, ctx), "response": res}
         rows.append(row)
         mark = "PASS" if row["exact"] else "MISS"
         print(f"[{mark}] {c['id']:22s} {row['seconds']:5.1f}s  {c['text'][:70]}", flush=True)
         if not row["exact"]:
             if st != 200:
                 print(f"         HTTP {st}: {res}")
+            elif appt:
+                print(f"         got {res.get('status')}: {json.dumps(res.get('request'))}")
+                for w in row["wrong"]:
+                    print(f"         wrong {w}")
+                for q in res.get("questions", []):
+                    print(f"         asked: {q['question']}")
+                print(f"         want {c['expect']}")
             else:
                 added = [r for r in res["rules"] if r["id"] in res["added"]]
                 print(f"         got {res['status']}: add {[normal(b) for b in added]} remove {res['removed']}")

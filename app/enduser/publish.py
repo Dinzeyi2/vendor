@@ -218,7 +218,7 @@ def check(business_id: uuid.UUID, schedule_id: uuid.UUID, client: Optional[gcal.
     for r in sched["result"].get("schedule", []):
         want.setdefault(r["slot"], []).append(r["person"])
     same = {k: sorted(v) for k, v in got.items()} == {k: sorted(v) for k, v in want.items()}
-    p = parse(sched["request"])
+    p = parse(sched["request"], internal=True)   # absences are internal unavailable rules
     local = checker.check(p, got)
     return {"events_read": found, "matches_schedule": same,
             "rules_broken": [v["words"] for v in local["violations"]],

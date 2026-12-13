@@ -408,3 +408,4 @@ async def cors(request: Request, call_next):
 
 from app.enduser import schedule_api  # noqa: E402,F401  (milestone 2 routes on the same router)
 from app.enduser import appointments_api  # noqa: E402,F401  (section 7: customer appointments)
+from app.enduser import chat_api  # noqa: E402,F401  (section 7 step C: requests in plain English)

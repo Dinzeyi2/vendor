@@ -1,0 +1,252 @@
+"""Appointments and absences in plain English (APP_PLAN.md section 7, step C): add, move, cancel and staff
+absences through POST /app/v1/chat -> confirm. The model is faked (its structured answer is given); the names,
+questions, placing, repairs, "can't be covered" with new times, and who gets emailed are the real code.
+Fake Google Calendar; staff and customers use only the owner's +test addresses."""
+from datetime import datetime
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.enduser import place as P
+from app.main import app
+from test_enduser import FakeGoogle, auth, database_url, fake, sign_in  # noqa: F401  (fixtures)
+from test_enduser_m2 import FakeCalendar, cal, model_says  # noqa: F401
+from test_enduser_appts import sends, wait_job
+from test_enduser_place import ANNA, BEN, HANA, MIA, SAME, clinic
+
+client = TestClient(app)
+ZOE = "mpakaobed90+test12@gmail.com"
+
+
+@pytest.fixture(autouse=True)
+def before_the_week(monkeypatch):
+    monkeypatch.setattr(P, "now_local", lambda tz: datetime(2026, 3, 1, 8, 0))   # Sunday; the test week is next week
+
+
+def says(**kw):
+    out = {"kind": "add", "type": "", "customer": "", "customer_words": "", "new_customer_name": "",
+           "new_customer_email": "", "appointment": "", "from_day": "", "to_day": "", "day_part": "any",
+           "earliest_time": "", "latest_time": "", "staff": "", "staff_words": "", "same_as_last": False,
+           "questions": []}
+    out.update(kw)
+    return out
+
+
+def chat(h, monkeypatch, text, *answers):
+    model_says(monkeypatch, *answers)
+    r = client.post("/app/v1/chat", headers=h, json={"text": text})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def confirm(h, out, **body):
+    return client.post("/app/v1/chat/confirm", headers=h, json={"proposal_id": out["proposal_id"], **body})
+
+
+def two_hygienists(fake, cal, monkeypatch):  # noqa: F811
+    return clinic(fake, cal, monkeypatch, hygienists=(("Hana", HANA), ("Mia", MIA)), chairs=2, extra_rules=(SAME,))
+
+
+def book(h, rooms, start, end, email, name, room=0):
+    r = client.post("/app/v1/appointments", headers=h, json={
+        "type": "cleaning", "start": start, "end": end, "room_id": rooms[room]["id"],
+        "customers": [{"email": email, "name": name}]})
+    assert r.status_code == 201, r.text
+    wait_job(h, r.json()["job_id"])
+    return r.json()["appointment"]
+
+
+def staff_of(h, day, appt_id):
+    got = client.get("/app/v1/appointments", headers=h, params={"from": day, "to": day}).json()["appointments"]
+    return next(a for a in got if a["id"] == appt_id)
+
+
+def test_add_books_the_earliest_fit_and_says_who_is_emailed(fake, cal, monkeypatch):  # noqa: F811
+    h, staff, rooms = clinic(fake, cal, monkeypatch)
+    out = chat(h, monkeypatch, f"book Anna Test ({ANNA}) for a cleaning next Tuesday afternoon",
+               says(type="cleaning", customer="new", customer_words="Anna Test", new_customer_name="Anna Test",
+                    new_customer_email=ANNA, from_day="2026-03-03", to_day="2026-03-03", day_part="afternoon"))
+    assert out["status"] == "ready" and out["kind"] == "add", out
+    assert out["words"] == ("Book Anna Test for a cleaning: Cleaning with Hana, Tue 3 Mar 13:00-13:45, Chair 1 "
+                            f"(Downtown). Emails: Anna Test <{ANNA}> (invite); Hana <{HANA}> (shift update).")
+    assert [o["start"] for o in out["options"]] == ["2026-03-03T13:00", "2026-03-03T13:45", "2026-03-03T14:30"]
+    assert all("staff_refs" not in o for o in out["options"])
+    r = confirm(h, out, option=1)
+    assert r.status_code == 201, r.text
+    done = r.json()
+    assert done["appointment"]["start"] == "2026-03-03T13:45" and done["appointment"]["source"] == "chat"
+    wait_job(h, done["job_id"])
+    assert sends(cal, "Appointments") == [("create", "Appointments · Smile Dental", "all")]
+    assert confirm(h, out).status_code == 404                                   # used up
+
+
+def test_a_new_customer_without_an_email_is_asked_for_it(fake, cal, monkeypatch):  # noqa: F811
+    h, _, _ = clinic(fake, cal, monkeypatch)
+    raw = says(type="cleaning", customer="new", customer_words="Zoe", new_customer_name="Zoe",
+               from_day="2026-03-04", to_day="2026-03-04")
+    out = chat(h, monkeypatch, "book Zoe for a cleaning on Wednesday", raw)
+    assert out["status"] == "needs_answers"
+    q = out["questions"][0]
+    assert q["question"] == "What is Zoe's email address? (The invite goes there.)", q
+    model_says(monkeypatch, raw)
+    r = client.post("/app/v1/chat/answer", headers=h, json={"proposal_id": out["proposal_id"],
+                                                             "answers": [{"question_id": q["id"], "answer": ZOE}]})
+    assert r.status_code == 200, r.text
+    ready = r.json()
+    assert ready["status"] == "ready" and f"Zoe <{ZOE}> (invite)" in ready["words"], ready
+
+
+def test_a_name_two_customers_share_is_asked_whatever_the_model_guessed(fake, cal, monkeypatch):  # noqa: F811
+    h, _, rooms = clinic(fake, cal, monkeypatch)
+    book(h, rooms, "2026-03-02T13:00", "2026-03-02T13:45", ANNA, "Anna Test")
+    book(h, rooms, "2026-03-02T14:00", "2026-03-02T14:45", BEN, "Anna Berg")
+    raw = says(type="cleaning", customer="c2", customer_words="Anna", from_day="2026-03-05", to_day="2026-03-05")
+    out = chat(h, monkeypatch, "book Anna for a cleaning on Thursday", raw)
+    assert out["status"] == "needs_answers"
+    q = out["questions"][0]
+    assert q["question"] == "Which Anna?" and q["options"] == [f"Anna Berg <{BEN}>", f"Anna Test <{ANNA}>"], q
+    model_says(monkeypatch, raw)
+    r = client.post("/app/v1/chat/answer", headers=h, json={"proposal_id": out["proposal_id"],
+                                                             "answers": [{"question_id": q["id"], "answer": "Anna Test"}]})
+    assert r.json()["status"] == "ready" and r.json()["words"].startswith("Book Anna Test for a cleaning"), r.json()
+
+
+def test_same_as_last_time_when_that_person_is_out(fake, cal, monkeypatch):  # noqa: F811
+    h, staff, rooms = two_hygienists(fake, cal, monkeypatch)
+    first = chat(h, monkeypatch, "book Anna with Mia on Monday",
+                 says(type="cleaning", customer="new", customer_words="Anna Test", new_customer_name="Anna Test",
+                      new_customer_email=ANNA, from_day="2026-03-02", to_day="2026-03-02", staff="mia", staff_words="Mia"))
+    assert first["options"][0]["staff"] == ["Mia"]
+    wait_job(h, confirm(h, first).json()["job_id"])
+    away = chat(h, monkeypatch, "Mia is off on Wednesday",
+                says(kind="absence", staff="mia", staff_words="Mia", from_day="2026-03-04", to_day="2026-03-04"))
+    assert away["status"] == "ready" and away["words"].startswith("Mia is out Wednesday 4 Mar. Mia has no work then"), away
+    assert away["emails"] == [] and away["words"].endswith("Nobody is emailed.")
+    r = confirm(h, away)
+    assert r.status_code == 201, r.text
+    wait_job(h, r.json()["job_id"])
+    again = chat(h, monkeypatch, "book Anna again on Wednesday, same hygienist as last time",
+                 says(type="cleaning", customer="c1", customer_words="Anna", from_day="2026-03-04", to_day="2026-03-04",
+                      same_as_last=True))
+    assert again["options"][0]["staff"] == ["Hana"]
+    assert "(Mia is out, booked with Hana)" in again["words"], again["words"]
+
+
+def test_move_gives_the_customer_one_update(fake, cal, monkeypatch):  # noqa: F811
+    h, _, rooms = clinic(fake, cal, monkeypatch)
+    a = book(h, rooms, "2026-03-03T13:00", "2026-03-03T13:45", ANNA, "Anna Test")
+    cal.sent.clear()
+    out = chat(h, monkeypatch, "move Anna's cleaning to Thursday afternoon",
+               says(kind="move", type="cleaning", customer="c1", customer_words="Anna", from_day="2026-03-05",
+                    to_day="2026-03-05", day_part="afternoon"))
+    assert out["status"] == "ready", out
+    assert out["words"] == ("Move Anna Test's cleaning on Tue 3 Mar 13:00 to Cleaning with Hana, Thu 5 Mar "
+                            "13:00-13:45, Chair 1 (Downtown) (Hana has it now). Emails: Anna Test "
+                            f"<{ANNA}> (update: new time); Hana <{HANA}> (shift update).")
+    r = confirm(h, out)
+    assert r.status_code == 201, r.text
+    wait_job(h, r.json()["job_id"])
+    assert r.json()["appointment"]["id"] == a["id"] and r.json()["appointment"]["start"] == "2026-03-05T13:00"
+    assert sends(cal, "Appointments") == [("update", "Appointments · Smile Dental", "all")]   # one email
+
+
+def test_cancel_says_who_is_told(fake, cal, monkeypatch):  # noqa: F811
+    h, _, rooms = clinic(fake, cal, monkeypatch)
+    book(h, rooms, "2026-03-03T13:00", "2026-03-03T13:45", ANNA, "Anna Test")
+    cal.sent.clear()
+    out = chat(h, monkeypatch, "cancel Anna's appointment",
+               says(kind="cancel", customer="c1", customer_words="Anna"))
+    assert out["words"] == (f"Cancel Anna Test's cleaning on Tue 3 Mar 13:00 with Hana. Emails: Anna Test <{ANNA}> "
+                            f"(cancellation); Hana <{HANA}> (shift update).")
+    r = confirm(h, out)
+    assert r.status_code == 201, r.text
+    wait_job(h, r.json()["job_id"])
+    assert r.json()["appointment"]["status"] == "cancelled"
+    assert sends(cal, "Appointments") == [("delete", "Appointments · Smile Dental", "all")]
+
+
+def test_an_absence_others_can_cover(fake, cal, monkeypatch):  # noqa: F811
+    h, _, rooms = two_hygienists(fake, cal, monkeypatch)
+    a = book(h, rooms, "2026-03-03T13:00", "2026-03-03T13:45", ANNA, "Anna Test")
+    who = staff_of(h, "2026-03-03", a["id"])["staff"][0]
+    other = "Mia" if who == "Hana" else "Hana"
+    cal.sent.clear()
+    out = chat(h, monkeypatch, f"{who} is sick on Tuesday",
+               says(kind="absence", staff=who.lower(), staff_words=who, from_day="2026-03-03", to_day="2026-03-03"))
+    assert out["status"] == "ready" and out["uncovered"] == [], out
+    assert out["changes"] == [f"Tue 3 Mar 13:00 cleaning (chair-1): {other} instead of {who}"]
+    assert {e["name"]: e["what"] for e in out["emails"]} == {"Hana": "shift update", "Mia": "shift update"}
+    r = confirm(h, out)
+    assert r.status_code == 201, r.text
+    wait_job(h, r.json()["job_id"])
+    assert staff_of(h, "2026-03-03", a["id"])["staff"] == [other]
+    assert sends(cal, "Appointments") == []                                    # the customer isn't told
+    # the absence is listed, and taken back when they are back (nobody is moved back automatically)
+    [ab] = client.get("/app/v1/absences", headers=h).json()["absences"]
+    assert ab["person"] == who and ab["from"] == "2026-03-03T00:00" and ab["to"] == "2026-03-04T00:00", ab
+    back = client.delete(f"/app/v1/absences/{ab['id']}", headers=h)
+    assert back.status_code == 200, back.text
+    wait_job(h, back.json()["job_id"])
+    assert client.get("/app/v1/absences", headers=h).json()["absences"] == []
+    assert client.delete(f"/app/v1/absences/{ab['id']}", headers=h).status_code == 404
+
+
+def test_an_appointment_nobody_can_cover_gets_new_times_and_one_update(fake, cal, monkeypatch):  # noqa: F811
+    h, staff, rooms = two_hygienists(fake, cal, monkeypatch)
+    anna = book(h, rooms, "2026-03-03T13:00", "2026-03-03T13:45", ANNA, "Anna Test", room=0)
+    ben = book(h, rooms, "2026-03-03T13:00", "2026-03-03T13:45", BEN, "Ben Test", room=1)
+    absent = staff_of(h, "2026-03-03", anna["id"])["staff"][0]
+    other = staff_of(h, "2026-03-03", ben["id"])["staff"][0]
+    assert {absent, other} == {"Hana", "Mia"}
+    cal.sent.clear()
+    out = chat(h, monkeypatch, f"{absent} is sick on Tuesday",
+               says(kind="absence", staff=absent.lower(), staff_words=absent, from_day="2026-03-03", to_day="2026-03-03"))
+    assert out["status"] == "ready", out
+    [u] = out["uncovered"]
+    assert u["words"] == "Anna Test's cleaning on Tue 3 Mar 13:00" and u["why"] == "no hygienist free", u
+    assert [o["start"] for o in u["options"]] == ["2026-03-03T13:45", "2026-03-03T14:30", "2026-03-03T15:15"], u
+    assert u["options"][0]["staff"] == [other]
+    assert u["options"][0]["note"] == f"{absent} is out, booked with {other}"   # she saw Anna last: same-person rule
+    assert "Can't be covered: Anna Test's cleaning on Tue 3 Mar 13:00 (no hygienist free); new time: " \
+           f"Cleaning with {other}, Tue 3 Mar 13:45-14:30" in out["words"], out["words"]
+    assert {e["name"]: e["what"] for e in out["emails"]} == {"Anna Test": "update: new time", "Hana": "shift update",
+                                                             "Mia": "shift update"}
+    nope = confirm(h, out)
+    assert nope.status_code == 400 and nope.json()["error"] == "choose" and "u1" in nope.json()["message"]
+    r = confirm(h, out, choices={"u1": 0})
+    assert r.status_code == 201, r.text
+    wait_job(h, r.json()["job_id"])
+    moved = staff_of(h, "2026-03-03", anna["id"])
+    assert moved["start"] == "2026-03-03T13:45" and moved["staff"] == [other]
+    assert sends(cal, "Appointments") == [("update", "Appointments · Smile Dental", "all")]   # Anna: one email
+    # the absence stays: placing on Tuesday never uses the absent person, and says why
+    sid = next(s["id"] for s in staff.values() if s["name"] == absent)
+    later = client.post("/app/v1/appointments/place", headers=h, json={
+        "type": "cleaning", "window": {"from": "2026-03-03", "to": "2026-03-03"},
+        "customers": [{"email": ZOE}], "preferred_staff_id": sid}).json()
+    assert all(o["staff"] == [other] for o in later["options"]), later
+    assert later["options"][0]["note"].startswith(f"{absent} is out, booked with {other}")
+
+
+def test_cancelling_an_appointment_nobody_can_cover(fake, cal, monkeypatch):  # noqa: F811
+    h, _, rooms = two_hygienists(fake, cal, monkeypatch)
+    anna = book(h, rooms, "2026-03-03T13:00", "2026-03-03T13:45", ANNA, "Anna Test", room=0)
+    book(h, rooms, "2026-03-03T13:00", "2026-03-03T13:45", BEN, "Ben Test", room=1)
+    absent = staff_of(h, "2026-03-03", anna["id"])["staff"][0]
+    cal.sent.clear()
+    out = chat(h, monkeypatch, f"{absent} is out Tuesday",
+               says(kind="absence", staff=absent.lower(), staff_words=absent, from_day="2026-03-03", to_day="2026-03-03"))
+    bad = confirm(h, out, choices={"u1": 5})
+    assert bad.status_code == 400
+    r = confirm(h, out, choices={"u1": "cancel"})
+    assert r.status_code == 201, r.text
+    assert {e["name"]: e["what"] for e in r.json()["emails"]}["Anna Test"] == "cancellation"
+    wait_job(h, r.json()["job_id"])
+    assert sends(cal, "Appointments") == [("delete", "Appointments · Smile Dental", "all")]
+
+
+def test_a_rule_is_sent_to_the_rules_screen(fake, cal, monkeypatch):  # noqa: F811
+    h, _, _ = clinic(fake, cal, monkeypatch)
+    out = chat(h, monkeypatch, "Hana never works Fridays", says(kind="rule"))
+    assert out["status"] == "rule" and "rules screen" in out["message"]
+    assert confirm(h, out).status_code == 409

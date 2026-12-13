@@ -94,7 +94,8 @@ def _apply(bid: uuid.UUID, day: str, changes: List[Dict[str, Any]], slots: List[
     request = {**sched["request"], "slots": slots}
     rooms = _db(store.list_items, "rooms", bid)
     known = S.known_names(_db(store.hours, bid), rooms, _db(store.appointments, bid, None, None, False))
-    request["rules"], _ = S.split_rules(rs["rules"] if rs else sched["request"].get("rules", []), request, known)
+    request["rules"], _ = S.split_rules(S.with_absences(rs["rules"] if rs else sched["request"].get("rules", []),
+                                                        sched["request"]), request, known)
     result = _repair(sched, changes, request["rules"])
     if result.get("status") == "conflict":
         c = result.get("conflicts") or {}
@@ -273,12 +274,51 @@ def _setup_all(bid: uuid.UUID):
             _db(store.hours, bid))
 
 
+def run_place(bid: uuid.UUID, kind: str, w0: datetime, w1: datetime, customers: List[Dict[str, Any]],
+              preferred: Optional[str] = None, why: str = "", *, room_ids: Optional[List[str]] = None,
+              length: Optional[int] = None, part: Optional[Dict[str, str]] = None, schedule_for=None,
+              rules_for=None, setup=None) -> Dict[str, Any]:
+    """B's placing for one request (also used by the plain-English requests, step C): with no preferred person,
+    a returning customer's last one under a same-person rule. `schedule_for`/`rules_for` default to the published
+    schedules and their rules (absences included)."""
+    from app.enduser import place as P
+    business, staff, rooms, hours = setup or _setup_all(bid)
+    group = S.customer_key({"customers": customers})
+    names = {s["ref"]: s["name"] for s in staff}
+    if preferred == "":                      # nobody preferred (not even a returning customer's last person)
+        preferred = None
+    elif preferred is None:
+        rs = _db(store.rule_set, bid)
+        preferred = _last_staff(bid, kind, group, rs["rules"] if rs else [], w1)
+        if preferred:
+            whom = (customers[0].get("name") if customers else None) or "this customer"
+            why = f"{names.get(preferred, preferred)} saw {whom} last time"
+    every = _db(store.appointments, bid, None, None, False)
+    known = S.known_names(hours, rooms, every + [{"type": kind}])
+    cache: Dict[Any, Any] = {}
+
+    def published(day):
+        if day not in cache:
+            cache[day] = _db(store.latest_schedule, bid, day, True)
+        return cache[day]
+
+    def published_rules(sched):
+        key = ("rules", sched["rule_set_id"])
+        if key not in cache:
+            built = _db(store.rule_set_by_id, bid, sched["rule_set_id"]) if sched["rule_set_id"] else None
+            cache[key] = built["rules"] if built else sched["request"].get("rules", [])
+        return S.with_absences(cache[key], sched["request"])
+
+    return P.place(business=business, rooms=rooms, hours=hours, rules_for=rules_for or published_rules, known=known,
+                   schedule_for=schedule_for or published, kind=kind, length=length, w0=w0, w1=w1,
+                   room_ids=room_ids, group=group, preferred=preferred, preferred_why=why, names=names, part=part)
+
+
 @router.post("/appointments/place")
 def place_appointment(body: PlaceIn, who: Dict[str, Any] = Depends(signed_in)):
     """Finds the earliest time in `window` when an appointment of `type` fits: inside its bookable hours, on a
     free room, keeping every rule, with every existing assignment unchanged. Returns it and up to two
     alternatives (a proposal to confirm), or status "nothing_fits" with what blocks it."""
-    from app.enduser import place as P
     bid = who["business_id"]
     business, staff, rooms, hours = _setup_all(bid)
     kind = body.type.strip().lower()
@@ -292,40 +332,14 @@ def place_appointment(body: PlaceIn, who: Dict[str, Any] = Depends(signed_in)):
         raise AppError(400, "invalid_input", "room_ids must be your rooms")
     customers = _check({"type": kind, "start": "2000-01-01T00:00", "end": "2000-01-01T00:01",
                         "customers": [c.model_dump() for c in body.customers]}, {})["customers"]
-    group = S.customer_key({"customers": customers})
-    rs = _db(store.rule_set, bid)
-    rules = rs["rules"] if rs else []
-    names = {s["ref"]: s["name"] for s in staff}
     preferred, why = None, ""
     if body.preferred_staff_id:
         match = [s for s in staff if s["id"] == body.preferred_staff_id and s["active"]]
         if not match:
             raise AppError(400, "invalid_input", "preferred_staff_id is not one of your active staff")
         preferred, why = match[0]["ref"], "as asked"
-    else:
-        preferred = _last_staff(bid, kind, group, rules, w1)
-        if preferred:
-            whom = customers[0].get("name") or "this customer"
-            why = f"{names.get(preferred, preferred)} saw {whom} last time"
-    every = _db(store.appointments, bid, None, None, False)
-    known = S.known_names(hours, rooms, every + [{"type": kind}])
-    cache: Dict[Any, Any] = {}
-
-    def schedule_for(day):
-        if day not in cache:
-            cache[day] = _db(store.latest_schedule, bid, day, True)
-        return cache[day]
-
-    def rules_for(sched):
-        key = ("rules", sched["rule_set_id"])
-        if key not in cache:
-            built = _db(store.rule_set_by_id, bid, sched["rule_set_id"]) if sched["rule_set_id"] else None
-            cache[key] = built["rules"] if built else sched["request"].get("rules", [])
-        return cache[key]
-
-    out = P.place(business=business, rooms=rooms, hours=hours, rules_for=rules_for, known=known, schedule_for=schedule_for,
-                  kind=kind, length=body.duration_minutes, w0=w0, w1=w1, room_ids=room_ids, group=group,
-                  preferred=preferred, preferred_why=why, names=names)
+    out = run_place(bid, kind, w0, w1, customers, preferred, why, room_ids=room_ids, length=body.duration_minutes,
+                    setup=(business, staff, rooms, hours))
     if out["status"] != "fits":
         return out
     pid = _db(store.new_proposal, bid, "place", {"type": kind, "customers": customers}, out)
@@ -365,8 +379,9 @@ def confirm_placement(proposal_id: str, body: Optional[PlaceConfirm] = None,
     rs = _db(store.rule_set_by_id, bid, sched["rule_set_id"])
     req = P.request_with(sched["request"], slots, slot, [])
     known = S.known_names(hours, rooms, _db(store.appointments, bid, None, None, False) + [a])
-    req["rules"], _ = S.split_rules(rs["rules"] if rs else sched["request"].get("rules", []), req, known)
-    p = parse(req)
+    req["rules"], _ = S.split_rules(S.with_absences(rs["rules"] if rs else sched["request"].get("rules", []),
+                                                    sched["request"]), req, known)
+    p = parse(req, internal=True)   # absences are internal unavailable rules
     people = o["staff_refs"]
     start, end = datetime.fromisoformat(o["start"]), datetime.fromisoformat(o["end"])
     clash = set(people) & P.busy_people(slots, assign, start, end)

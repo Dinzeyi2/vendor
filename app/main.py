@@ -310,6 +310,24 @@ def admin_app_connection(email: str):
     return enduser_api.connection_check(email)
 
 
+@app.post("/v1/admin/app/chat-interpret", dependencies=[Depends(require_operator)], include_in_schema=False)
+def admin_chat_interpret(body: Dict[str, Any] = Body(...)):
+    """The end-user app's plain-English appointment requests, read only (operator; the eval set runs through it):
+    {context, text, answers} -> what chat.interpret makes of them. Nothing is booked or stored."""
+    from app.enduser import chat
+    from app.scheduling import translate as T
+    if not T.enabled():
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="translator not configured")
+    if not isinstance(body.get("context"), dict) or not isinstance(body.get("text"), str):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="body must be {context, text, answers?}")
+    try:
+        return chat.interpret(body["context"], body["text"][:2000], list(body.get("answers") or [])[:10])
+    except T.TranslatorUnavailable as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from None
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=f"bad context: {exc}") from None
+
+
 @app.get("/v1/admin/collections", dependencies=[Depends(require_operator)], include_in_schema=False)
 def admin_collections():
     """Every catalog collection with its items (operator)."""

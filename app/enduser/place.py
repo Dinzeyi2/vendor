@@ -63,6 +63,20 @@ def _taken(taken: List[Dict[str, Any]], ref: str, a: datetime, b: datetime) -> s
     return ", ".join(f"{x.strftime('%H:%M')}-{y.strftime('%H:%M')}" for x, y in merged)
 
 
+def away(rules: List[Dict[str, Any]], start: datetime, end: datetime) -> set:
+    """The people an absence (an `unavailable` rule with from/to) keeps out of [start, end)."""
+    out = set()
+    for r in rules:
+        if r.get("rule") == "unavailable" and r.get("from") and r.get("to"):
+            if datetime.fromisoformat(r["from"]) < end and start < datetime.fromisoformat(r["to"]):
+                out.add(r["person"])
+    return out
+
+
+def _part_words(part: Dict[str, str]) -> str:
+    return part["name"] if part["name"] in ("morning", "afternoon", "evening") else f"hours {part['from']}-{part['to']}"
+
+
 def now_local(tz: str) -> datetime:
     return datetime.now(ZoneInfo(tz)).replace(tzinfo=None, second=0, microsecond=0)
 
@@ -132,9 +146,10 @@ def place(*, business: Dict[str, Any], rooms: List[Dict[str, Any]], hours: List[
           kind: str, length: Optional[int], w0: datetime, w1: datetime, room_ids: Optional[List[str]],
           group: Optional[str], preferred: Optional[str], preferred_why: str = "",
           names: Optional[Dict[str, str]] = None, budget: float = BUDGET_SECONDS,
-          now: Optional[datetime] = None) -> Dict[str, Any]:
+          now: Optional[datetime] = None, part: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """{"options": [...], "why": [...], "tried": n}. `schedule_for(day)` is the published schedule covering a day,
-    `rules_for(schedule)` the rules it was built with (the same rules a repair of it uses)."""
+    `rules_for(schedule)` the rules it was built with (the same rules a repair of it uses, absences included).
+    `part` ({name, from, to}, e.g. the afternoon 12:00-17:00) narrows every day of the window to those hours."""
     started = time.monotonic()
     names = names or {}
     who = lambda ref: names.get(ref, ref)  # noqa: E731
@@ -168,6 +183,16 @@ def place(*, business: Dict[str, Any], rooms: List[Dict[str, Any]], hours: List[
             say = _day(day)
             open0 = datetime.combine(day, datetime.strptime(h["from"], "%H:%M").time())
             open1 = datetime.combine(day, datetime.strptime(h["to"], "%H:%M").time())
+            if part:
+                p0 = datetime.combine(day, datetime.strptime(part["from"], "%H:%M").time())
+                p1 = (datetime.combine(day + timedelta(days=1), datetime.min.time()) if part["to"] == "24:00"
+                      else datetime.combine(day, datetime.strptime(part["to"], "%H:%M").time()))
+                if min(open1, p1) - max(open0, p0) < timedelta(minutes=n):
+                    day_why.setdefault(day, []).append(
+                        (True, f"{say}: {hours_w} leave no {n} minutes in the {_part_words(part)}"))
+                    day += timedelta(days=1)
+                    continue
+                open0, open1 = max(open0, p0), min(open1, p1)
             if R.DAYS[day.weekday()] not in h["days"]:
                 day_why.setdefault(day, []).append((False, f"{say} is outside {hours_w}"))
                 day += timedelta(days=1)
@@ -191,7 +216,8 @@ def place(*, business: Dict[str, Any], rooms: List[Dict[str, Any]], hours: List[
                      if x.get("resource") in refs and (assign.get(x["id"]) or x.get("required", True))]
             out = F.free_slots({"resources": refs, "bookings": taken, "slot_length": n, "step": STEP_MINUTES,
                                  "window": {"start": d0.isoformat(), "end": d1.isoformat()},
-                                 "open_hours": [{"days": h["days"], "from": h["from"], "to": h["to"]}],
+                                 "open_hours": [{"days": h["days"], "from": open0.strftime("%H:%M"),
+                                                 "to": "24:00" if open1.date() > day else open1.strftime("%H:%M")}],
                                  **({"closed_on_holidays": business["country"]} if business.get("country") else {}),
                                  "limit": 5000})
             closed, free = out.get("closed") or [], out["free"]
@@ -240,11 +266,11 @@ def place(*, business: Dict[str, Any], rooms: List[Dict[str, Any]], hours: List[
             req["rules"].append({"id": "place-prefer", "rule": "prefer", "person": preferred, "slots": [NEW],
                                  "weight": PREFER_WEIGHT})
         try:
-            p = parse(req)
+            p = parse(req, internal=True)   # absences are internal unavailable rules
         except OperationError as exc:   # e.g. a rule naming a type nobody has: the same for every time
             raise _Unusable(str(exc))
         tried += 1
-        combos, none = staffings(p, NEW, busy_people(slots, assign, start, end))
+        combos, none = staffings(p, NEW, busy_people(slots, assign, start, end) | away(rules_for(sched), start, end))
         if none:
             blocked["staff:" + none] += 1
             return None
@@ -308,7 +334,8 @@ def place(*, business: Dict[str, Any], rooms: List[Dict[str, Any]], hours: List[
             if preferred and preferred in f["people"] and preferred_why:
                 note = preferred_why
             elif preferred and i == 0:
-                note = f"{who(preferred)} isn't free for this in that window"
+                out_ = any(preferred in away(rules_for(sc), w0, w1) for sc, _, _ in scheds.values())
+                note = f"{who(preferred)} is {'out' if out_ else 'not free then'}, booked with {staff}"
             options.append({"start": f["start"].isoformat(timespec="minutes"),
                             "end": f["end"].isoformat(timespec="minutes"), "room_id": f["room_id"], "room": f["room"],
                             "staff": [who(x) for x in f["people"]], "staff_refs": f["people"],
