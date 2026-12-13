@@ -111,3 +111,11 @@ def test_a_week_that_cant_be_scheduled_is_not_published_and_needs_the_owner(fake
     tried = {w["from"]: w for w in client.get("/app/v1/future", headers=h).json()["tried"]}
     assert tried["2026-03-02"]["status"] == "conflict", tried
     assert client.get("/app/v1/schedule", headers=h, params={"date": "2026-03-03"}).json()["schedule_id"] == before
+
+
+def test_the_job_can_be_limited_to_some_businesses(monkeypatch):
+    a, b = uuid.uuid4(), uuid.uuid4()
+    monkeypatch.delenv("APP_HORIZON_BUSINESSES", raising=False)
+    assert H.allowed([a, b]) == [a, b]                                   # empty: every business
+    monkeypatch.setenv("APP_HORIZON_BUSINESSES", f" {str(b).upper()} ")
+    assert H.allowed([a, b]) == [b]

@@ -149,7 +149,7 @@ def tick() -> Dict[str, Any]:
         if not conn.execute("SELECT pg_try_advisory_lock(727301)").fetchone()[0]:
             return {"skipped": "another server is running the horizon"}
         try:
-            for bid in store.horizon_businesses():
+            for bid in allowed(store.horizon_businesses()):
                 try:
                     out[str(bid)] = extend(bid)
                 except Exception:  # noqa: BLE001 - one business never stops the others
@@ -158,6 +158,13 @@ def tick() -> Dict[str, Any]:
         finally:
             conn.execute("SELECT pg_advisory_unlock(727301)")
     return out
+
+
+def allowed(bids: List[uuid.UUID]) -> List[uuid.UUID]:
+    """APP_HORIZON_BUSINESSES (comma-separated business ids) limits the job to those businesses; empty = all."""
+    import os
+    only = {x.strip().lower() for x in os.environ.get("APP_HORIZON_BUSINESSES", "").split(",") if x.strip()}
+    return [b for b in bids if not only or str(b).lower() in only]
 
 
 class Loop(threading.Thread):
