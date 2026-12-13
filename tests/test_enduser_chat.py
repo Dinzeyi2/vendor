@@ -334,3 +334,20 @@ def test_next_weekday_still_this_week_is_asked_and_the_answer_settles_it(fake, c
     r = client.post("/app/v1/chat/answer", headers=h, json={"proposal_id": out["proposal_id"],
                                                              "answers": [{"question_id": q["id"], "answer": "Wed 4 Mar"}]})
     assert r.json()["status"] == "ready" and "Wed 4 Mar" in r.json()["words"], r.json()
+
+
+def test_plain_english_requests_have_a_daily_limit(fake, cal, monkeypatch):  # noqa: F811
+    h, _, _ = clinic(fake, cal, monkeypatch)            # the clinic's rules were described once already today
+    monkeypatch.setenv("APP_AI_DAILY_LIMIT", "2")
+    assert client.get("/app/v1/me", headers=h).json()["ai_today"] == {"used": 1, "limit": 2, "day": "2026-03-01"}
+    out = chat(h, monkeypatch, "Hana never works Fridays", says(kind="rule"))
+    assert out["status"] == "rule"
+    model_says(monkeypatch)                              # the model must not be asked again
+    r = client.post("/app/v1/chat", headers=h, json={"text": "book Anna on Tuesday"})
+    assert r.status_code == 429 and r.json()["error"] == "ai_limit" and "today's 2" in r.json()["message"], r.text
+    r = client.post("/app/v1/rules/describe", headers=h, json={"text": "Hana works Mondays only."})
+    assert r.status_code == 429
+    items = client.get("/app/v1/needs-you", headers=h).json()["items"]
+    assert any(i["kind"] == "ai_limit" for i in items), items
+    monkeypatch.setattr(P, "now_local", lambda tz: datetime(2026, 3, 2, 8, 0))     # the next day
+    assert client.get("/app/v1/me", headers=h).json()["ai_today"]["used"] == 0

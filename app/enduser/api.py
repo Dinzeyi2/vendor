@@ -215,11 +215,34 @@ def _calendar(business_id) -> Dict[str, Any]:
     return {"status": c["status"], "email": c["email"]}
 
 
+AI_DAILY_LIMIT = 100        # plain-English requests per business per day, unless APP_AI_DAILY_LIMIT or the business's own
+
+
+def ai_today(business_id: uuid.UUID) -> Dict[str, Any]:
+    """{"used", "limit", "day"}: plain-English requests today (the business's date)."""
+    from app.enduser import place as P
+    business = _db(store.business, business_id)
+    day = P.now_local(business["time_zone"]).date()
+    limit = _db(store.ai_limit, business_id, int(os.environ.get("APP_AI_DAILY_LIMIT") or AI_DAILY_LIMIT))
+    return {"used": _db(store.ai_used, business_id, day), "limit": limit, "day": day.isoformat()}
+
+
+def ai_call(business_id: uuid.UUID) -> None:
+    """Counts one plain-English request (rules describe/answer, chat/answer) before the model is asked; over the
+    business's daily limit: 429 ai_limit, and nothing is asked."""
+    t = ai_today(business_id)
+    if _db(store.ai_take, business_id, t["day"], t["limit"]) is None:
+        raise AppError(429, "ai_limit", f"You've used today's {t['limit']} plain-English requests. You can still "
+                                        "change everything by hand, and the requests come back tomorrow.")
+
+
 @router.get("/me")
 def me(who: Dict[str, Any] = Depends(signed_in)):
-    """The user, their business and the calendar connection (ok, not_granted, needs_reconnect, disconnected)."""
+    """The user, their business, the calendar connection (ok, not_granted, needs_reconnect, disconnected) and
+    today's plain-English requests (used / limit)."""
     return {"user": {"id": str(who["user_id"]), "email": who["email"], "name": who["name"]},
-            "business": _db(store.business, who["business_id"]), "calendar": _calendar(who["business_id"])}
+            "business": _db(store.business, who["business_id"]), "calendar": _calendar(who["business_id"]),
+            "ai_today": ai_today(who["business_id"])}
 
 
 class BusinessUpdate(BaseModel):

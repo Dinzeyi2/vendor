@@ -356,6 +356,11 @@ def needs_you(bid: uuid.UUID) -> List[Dict[str, Any]]:
                       "words": f"{len(old)} published week{'s' if len(old) > 1 else ''} still follow{'' if len(old) > 1 else 's'} "
                                f"your old {' and '.join(what)}.",
                       "action": {"method": "POST", "path": "/app/v1/future/apply"}})
+    from app.enduser.api import ai_today
+    ai = ai_today(bid)
+    if ai["used"] >= ai["limit"]:
+        items.append({"kind": "ai_limit", "words": f"Today's {ai['limit']} plain-English requests are used; they "
+                      "come back tomorrow. Everything can still be changed by hand."})
     names = {s["ref"]: s["name"] for s in store.list_items("staff", bid)}
     for a in store.absences(bid, today, None):
         for x in a.get("left_open", []):

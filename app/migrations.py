@@ -572,6 +572,19 @@ CREATE TABLE app_week_status (
 """
 
 
+V20_ENDUSER_AI_LIMIT = """
+-- End-user app: plain-English requests (rules describe/answer, chat/answer) per business per day (the business's
+-- own date), against a daily limit (ai_daily_limit, NULL = the default, APP_AI_DAILY_LIMIT or 100).
+ALTER TABLE app_businesses ADD COLUMN ai_daily_limit INTEGER CHECK (ai_daily_limit >= 0);
+CREATE TABLE app_ai_usage (
+    business_id UUID NOT NULL REFERENCES app_businesses (id) ON DELETE CASCADE,
+    day         DATE NOT NULL,
+    calls       INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (business_id, day)
+);
+"""
+
+
 V16_ENDUSER_BUSINESS_NAME = """
 -- End-user app: the business name the owner sets (at sign-up or later; until then "<name>'s business",
 -- name_set false), the calendar names we last wrote (renamed in Google when the business is renamed), and a
@@ -603,6 +616,7 @@ MIGRATIONS: List[Tuple[int, str, str]] = [
     (17, "enduser_absences", V17_ENDUSER_ABSENCES),
     (18, "enduser_event_guests", V18_ENDUSER_EVENT_GUESTS),
     (19, "enduser_horizon", V19_ENDUSER_HORIZON),
+    (20, "enduser_ai_limit", V20_ENDUSER_AI_LIMIT),
 ]
 
 

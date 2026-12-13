@@ -30,7 +30,7 @@ from app.enduser import appointments_api as A
 from app.enduser import chat as C
 from app.enduser import place as P
 from app.enduser import publish, schedule as S, store
-from app.enduser.api import AppError, _db, _id, router, signed_in
+from app.enduser.api import AppError, _db, _id, ai_call, router, signed_in
 from app.errors import OperationError
 from app.scheduling import rules as R
 
@@ -485,10 +485,13 @@ PROPOSE = {"add": propose_add, "move": propose_move, "cancel": propose_cancel, "
 
 
 # -- endpoints -------------------------------------------------------------------------------------------------
-def _interpret(ctx: Dict[str, Any], text: str, answers: List[Dict[str, str]]) -> Dict[str, Any]:
+def _interpret(ctx: Dict[str, Any], text: str, answers: List[Dict[str, str]], bid: Optional[uuid.UUID] = None
+               ) -> Dict[str, Any]:
     from app.scheduling import translate as T
     if not T.enabled():
         raise AppError(503, "translator_not_configured", "the plain-English requests aren't set up on this server")
+    if bid is not None:
+        ai_call(bid)
     try:
         return C.interpret(ctx, text, answers)
     except T.TranslatorUnavailable as exc:
@@ -518,7 +521,7 @@ def _view(pid: uuid.UUID, interp: Dict[str, Any], prop: Optional[Dict[str, Any]]
 def _run(bid: uuid.UUID, text: str, answers: List[Dict[str, str]], ctx: Optional[Dict[str, Any]] = None):
     setup = A._setup_all(bid)
     ctx = ctx or context(bid, setup)
-    interp = _interpret(ctx, text, answers)
+    interp = _interpret(ctx, text, answers, bid)
     prop = None
     if interp["status"] == "ready":
         prop = PROPOSE[interp["request"]["kind"]](bid, setup, ctx, interp["request"])

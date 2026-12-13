@@ -640,3 +640,26 @@ def last_publish_error(business_id: uuid.UUID) -> Optional[Dict[str, Any]]:
                            "created_at > now() - interval '1 day' ORDER BY created_at DESC LIMIT 1",
                            (business_id,)).fetchone()
     return {"id": str(row[0]), "error": row[2], "at": row[3].isoformat()} if row and row[1] == "error" else None
+
+
+# -- the daily limit on plain-English requests (migration 20) ------------------------------------------------------
+def ai_limit(business_id: uuid.UUID, default: int) -> int:
+    with db.pool().connection() as conn:
+        row = conn.execute("SELECT ai_daily_limit FROM app_businesses WHERE id = %s", (business_id,)).fetchone()
+    return row[0] if row and row[0] is not None else default
+
+
+def ai_take(business_id: uuid.UUID, day, limit: int) -> Optional[int]:
+    """Counts one request on `day` if the business is under `limit`: the count now, or None (over the limit)."""
+    with db.pool().connection() as conn:
+        row = conn.execute("INSERT INTO app_ai_usage (business_id, day, calls) SELECT %s, %s, 1 WHERE %s > 0 "
+                           "ON CONFLICT (business_id, day) DO UPDATE SET calls = app_ai_usage.calls + 1 "
+                           "WHERE app_ai_usage.calls < %s RETURNING calls", (business_id, day, limit, limit)).fetchone()
+    return row[0] if row else None
+
+
+def ai_used(business_id: uuid.UUID, day) -> int:
+    with db.pool().connection() as conn:
+        row = conn.execute("SELECT calls FROM app_ai_usage WHERE business_id = %s AND day = %s",
+                           (business_id, day)).fetchone()
+    return row[0] if row else 0

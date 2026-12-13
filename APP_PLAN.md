@@ -499,6 +499,12 @@ the honest equivalent within a time budget.
 - `GET /app/v1/needs-you`: reconnect Google, a failed calendar update, weeks that couldn't be scheduled, published
   weeks following old rules or hours, slots left open because someone is out.
 
+**Daily limit on plain-English requests:** 100 per business per day (its own date) by default: rules
+describe/answer and chat/answer each count one, checked before the model is asked. Over it: 429 `ai_limit`
+("You've used today's 100 plain-English requests..."); everything can still be changed by hand. `GET /app/v1/me`
+-> `ai_today: {used, limit, day}`; the needs-you list says so. `APP_AI_DAILY_LIMIT` changes the default, a
+business's `ai_daily_limit` (database) overrides it.
+
 ### D. Hand edits in Google Calendar (size: L, about 3-4 days)
 
 - **Watching:** `events.watch` on every calendar we created. The channels are renewed before they expire, and

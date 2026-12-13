@@ -8,7 +8,7 @@ from fastapi import Depends
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.enduser import publish, schedule as S, store
-from app.enduser.api import AppError, _db, _id, router, signed_in
+from app.enduser.api import AppError, _db, _id, ai_call, router, signed_in
 from app.errors import OperationError
 
 
@@ -102,6 +102,7 @@ def describe_rules(body: DescribeIn, who: Dict[str, Any] = Depends(signed_in)):
         raise AppError(400, "invalid_input", str(exc)) from None
     req = {"text": body.text, "context": context,
            "rules": _rules_now(_bid(who)), "answers": []}
+    ai_call(_bid(who))
     result = _translate({k: v for k, v in req.items() if v or k == "text"} | {"context": req["context"]})
     pid = _db(store.new_proposal, _bid(who), "rules", req, result)
     return _proposal_view(pid, result, _bid(who))
@@ -133,6 +134,7 @@ def answer_rules(body: AnswersIn, who: Dict[str, Any] = Depends(signed_in)):
     req["answers"] = req.get("answers", []) + [{"question": asked[a.question_id]["question"],
                                                  "about": asked[a.question_id]["about"], "answer": a.answer}
                                                 for a in body.answers]
+    ai_call(_bid(who))
     result = _translate({k: v for k, v in req.items() if v or k in ("text", "context")})
     _db(store.update_proposal, p["id"], req, result)
     return _proposal_view(p["id"], result, _bid(who))
