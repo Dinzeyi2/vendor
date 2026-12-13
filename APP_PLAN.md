@@ -471,9 +471,14 @@ the honest equivalent within a time budget.
 - Absence: repair with the person away; if that fails, their appointments are taken out and put back one at a
   time; those that can't go back are "can't be covered" with B's new times from their own day on (the next one is
   placed around the previous pick); the owner picks one per appointment or cancels it; the customer gets one
-  update (or a cancellation). The absence is saved in the schedule (an internal `unavailable` rule) so every later
-  change keeps it; `GET /app/v1/absences`, `DELETE /app/v1/absences/{id}` (they are back: repaired, nobody moved
-  back automatically).
+  update (or a cancellation). The absence is a record (`app_absences`, migration 17): every repair, placing and
+  confirm applies it (an internal `unavailable` rule), and a rebuild of its days applies it through a repair after
+  the build; `GET /app/v1/absences`, `DELETE /app/v1/absences/{id}` (they are back: repaired, nobody moved back
+  automatically).
+- A slot of the fixed hours nobody else can take (e.g. three hygienists needed at 10:00 and one is out) is listed
+  as "can't be covered" too, with no new time: confirming (`"leave_open"`) leaves it out that day only (fixed hours
+  become dated slots in that schedule). Those slots are stored on the absence record (`left_open`), so a
+  re-publish or a rebuild keeps them out, and they come back, staffed, when the absence is removed.
 - Every proposal lists who is emailed: the customers (invite, update: new time, cancellation) and the staff whose
   shifts change (shift update), from the schedule the confirm saves.
 - Eval: 38 cases (`clinic_appts` in `tests/translator_eval.json`): add 15 (8 bookings + 7 relative dates), move 4,

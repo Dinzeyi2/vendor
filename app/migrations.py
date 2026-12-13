@@ -528,6 +528,26 @@ CREATE INDEX app_notifications_business ON app_notifications (business_id, creat
 """
 
 
+V17_ENDUSER_ABSENCES = """
+-- End-user app: staff absences ("Hana is sick on Tuesday"). The record is the source of truth: every repair,
+-- placing, confirm and rebuild of a schedule covering it keeps the person away, and the slots of the fixed hours
+-- that were left open because of it (nobody else could take them) stay left out until it is removed, when they
+-- come back. id is the internal rule id (absence-<person>-<start>); left_open holds those slots as JSON.
+CREATE TABLE app_absences (
+    business_id UUID NOT NULL REFERENCES app_businesses (id) ON DELETE CASCADE,
+    id          TEXT NOT NULL,
+    person      TEXT NOT NULL,
+    from_at     TIMESTAMP NOT NULL,
+    to_at       TIMESTAMP NOT NULL,
+    left_open   JSONB NOT NULL DEFAULT '[]',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (business_id, id),
+    CHECK (to_at > from_at)
+);
+CREATE INDEX app_absences_time ON app_absences (business_id, from_at);
+"""
+
+
 V16_ENDUSER_BUSINESS_NAME = """
 -- End-user app: the business name the owner sets (at sign-up or later; until then "<name>'s business",
 -- name_set false), the calendar names we last wrote (renamed in Google when the business is renamed), and a
@@ -556,6 +576,7 @@ MIGRATIONS: List[Tuple[int, str, str]] = [
     (14, "enduser_schedules", V14_ENDUSER_SCHEDULES),
     (15, "enduser_appointments", V15_ENDUSER_APPOINTMENTS),
     (16, "enduser_business_name", V16_ENDUSER_BUSINESS_NAME),
+    (17, "enduser_absences", V17_ENDUSER_ABSENCES),
 ]
 
 

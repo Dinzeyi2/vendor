@@ -95,7 +95,7 @@ def _apply(bid: uuid.UUID, day: str, changes: List[Dict[str, Any]], slots: List[
     rooms = _db(store.list_items, "rooms", bid)
     known = S.known_names(_db(store.hours, bid), rooms, _db(store.appointments, bid, None, None, False))
     request["rules"], _ = S.split_rules(S.with_absences(rs["rules"] if rs else sched["request"].get("rules", []),
-                                                        sched["request"]), request, known)
+                                                        _absence_rules(bid, sched)), request, known)
     result = _repair(sched, changes, request["rules"])
     if result.get("status") == "conflict":
         c = result.get("conflicts") or {}
@@ -105,6 +105,11 @@ def _apply(bid: uuid.UUID, day: str, changes: List[Dict[str, Any]], slots: List[
     jid = _db(publish.start, bid, sid, "repair")
     return {"appointment": out, "scheduled": True, "schedule_id": str(sid), "job_id": str(jid) if jid else None,
             "changes": [c["words"] for c in result.get("changes", [])]}
+
+
+def _absence_rules(bid: uuid.UUID, sched: Dict[str, Any]) -> List[Dict[str, Any]]:
+    from app.enduser import absences
+    return absences.for_schedule(bid, sched)
 
 
 def _slots_now(sched_request: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -307,7 +312,9 @@ def run_place(bid: uuid.UUID, kind: str, w0: datetime, w1: datetime, customers: 
         if key not in cache:
             built = _db(store.rule_set_by_id, bid, sched["rule_set_id"]) if sched["rule_set_id"] else None
             cache[key] = built["rules"] if built else sched["request"].get("rules", [])
-        return S.with_absences(cache[key], sched["request"])
+        if ("absences", sched["id"]) not in cache:
+            cache[("absences", sched["id"])] = _absence_rules(bid, sched)
+        return S.with_absences(cache[key], cache[("absences", sched["id"])])
 
     return P.place(business=business, rooms=rooms, hours=hours, rules_for=rules_for or published_rules, known=known,
                    schedule_for=schedule_for or published, kind=kind, length=length, w0=w0, w1=w1,
@@ -380,7 +387,7 @@ def confirm_placement(proposal_id: str, body: Optional[PlaceConfirm] = None,
     req = P.request_with(sched["request"], slots, slot, [])
     known = S.known_names(hours, rooms, _db(store.appointments, bid, None, None, False) + [a])
     req["rules"], _ = S.split_rules(S.with_absences(rs["rules"] if rs else sched["request"].get("rules", []),
-                                                    sched["request"]), req, known)
+                                                    _absence_rules(bid, sched)), req, known)
     p = parse(req, internal=True)   # absences are internal unavailable rules
     people = o["staff_refs"]
     start, end = datetime.fromisoformat(o["start"]), datetime.fromisoformat(o["end"])

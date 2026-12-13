@@ -214,7 +214,9 @@ def build_schedule(body: BuildIn, who: Dict[str, Any] = Depends(signed_in)):
                            _db(store.appointments, bid, first, last))
     except OperationError as exc:
         raise AppError(400, "invalid_input", str(exc)) from None
-    result = _build(inputs)
+    from app.enduser import absences as AB
+    from app.enduser.appointments_api import _repair
+    inputs, result = AB.apply_to_build(bid, {**inputs, "_first": first, "_last": last}, _build, _repair)
     _, off = S.split_rules(rs["rules"] if rs else [], inputs,
                            S.known_names(hours, rooms, _db(store.appointments, bid, None, None, False)))
     status = "conflict" if result.get("status") == "conflict" else "draft"

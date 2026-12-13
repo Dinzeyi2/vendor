@@ -165,12 +165,10 @@ def request(business: Dict[str, Any], staff, rooms, hours, rules, first: date, l
 ABSENCE = "absence-"
 
 
-def with_absences(rules: List[Dict[str, Any]], sched_request: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """The business's rules plus the absences saved in a schedule ("Hana is sick on Tuesday": `unavailable` rules
-    with ids absence-...), so every later repair, placing and confirm of that schedule keeps them."""
+def with_absences(rules: List[Dict[str, Any]], absence_rules: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The business's rules plus the absences of a schedule's days (app_absences, see absences.py), each once."""
     have = {r.get("id") for r in rules}
-    return list(rules) + [r for r in sched_request.get("rules", [])
-                          if str(r.get("id", "")).startswith(ABSENCE) and r.get("id") not in have]
+    return list(rules) + [r for r in absence_rules if r.get("id") not in have]
 
 
 def plural(word: str) -> str:

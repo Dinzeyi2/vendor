@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from app.enduser import place as P
 from app.main import app
 from test_enduser import FakeGoogle, auth, database_url, fake, sign_in  # noqa: F401  (fixtures)
-from test_enduser_m2 import FakeCalendar, cal, model_says  # noqa: F401
+from test_enduser_m2 import WEEK, FakeCalendar, cal, model_says, publish  # noqa: F401
 from test_enduser_appts import sends, wait_job
 from test_enduser_place import ANNA, BEN, HANA, MIA, SAME, clinic
 
@@ -224,7 +224,7 @@ def test_an_appointment_nobody_can_cover_gets_new_times_and_one_update(fake, cal
     later = client.post("/app/v1/appointments/place", headers=h, json={
         "type": "cleaning", "window": {"from": "2026-03-03", "to": "2026-03-03"},
         "customers": [{"email": ZOE}], "preferred_staff_id": sid}).json()
-    assert all(o["staff"] == [other] for o in later["options"]), later
+    assert later["status"] == "fits" and all(o["staff"] == [other] for o in later["options"]), later
     assert later["options"][0]["note"].startswith(f"{absent} is out, booked with {other}")
 
 
@@ -250,3 +250,48 @@ def test_a_rule_is_sent_to_the_rules_screen(fake, cal, monkeypatch):  # noqa: F8
     out = chat(h, monkeypatch, "Hana never works Fridays", says(kind="rule"))
     assert out["status"] == "rule" and "rules screen" in out["message"]
     assert confirm(h, out).status_code == 409
+
+
+def test_a_slot_of_the_hours_nobody_can_cover_is_listed_and_left_open_only_that_day(fake, cal, monkeypatch):  # noqa: F811
+    h, staff, rooms = clinic(fake, cal, monkeypatch)          # Dr. Lee is the only dentist; exams 09:00 Mon-Fri
+    out = chat(h, monkeypatch, "Dr. Lee is out on Tuesday",
+               says(kind="absence", staff="dr-lee", staff_words="Dr. Lee", from_day="2026-03-03", to_day="2026-03-03"))
+    assert out["status"] == "ready", out
+    [u] = out["uncovered"]
+    assert u["shift"] is True and u["options"] == []
+    assert u["words"] == "Tue 3 Mar 09:00-09:45 exam in Chair 1 (from your hours)" and u["why"] == "no dentist free", u
+    assert "Can't be covered: Tue 3 Mar 09:00-09:45 exam in Chair 1 (from your hours) (no dentist free): confirming " \
+           "leaves it open that day." in out["words"], out["words"]
+    assert confirm(h, out).status_code == 400                                  # the owner has to say so
+    assert confirm(h, out, choices={"u1": 0}).status_code == 400              # there is no new time for it
+    r = confirm(h, out, choices={"u1": "leave_open"})
+    assert r.status_code == 201, r.text
+    wait_job(h, r.json()["job_id"])
+    days = {d["date"]: d for d in client.get("/app/v1/schedule", headers=h,
+                                             params={"date": "2026-03-03"}).json()["days"]}
+    exams = lambda day: [x for sh in days.get(day, {}).get("shifts", []) for x in sh["appointments"]   # noqa: E731
+                         if x["type"] == "exam"]
+    assert exams("2026-03-03") == [] and len(exams("2026-03-04")) == 1        # only that day
+    # the record keeps it: a re-publish and a rebuild of the week both leave that exam out, with Dr. Lee away
+    [ab] = client.get("/app/v1/absences", headers=h).json()["absences"]
+    assert ab["person"] == "Dr. Lee" and ab["left_open"] == ["Tue 3 Mar 09:00 exam"], ab
+    sid = client.get("/app/v1/schedule", headers=h, params={"date": "2026-03-03"}).json()["schedule_id"]
+    assert publish(h, sid)["status"] == "done"
+    days = {d["date"]: d for d in client.get("/app/v1/schedule", headers=h,
+                                             params={"date": "2026-03-03"}).json()["days"]}
+    assert exams("2026-03-03") == []
+    b = client.post("/app/v1/schedule/build", headers=h, json={"from": WEEK[0], "to": WEEK[1]}).json()
+    assert b["status"] in ("optimal", "feasible"), b
+    assert "2026-03-03" not in {d["date"] for d in b["days"]}                # nothing for Dr. Lee on Tuesday
+    assert publish(h, b["schedule_id"])["status"] == "done"
+    days = {d["date"]: d for d in client.get("/app/v1/schedule", headers=h,
+                                             params={"date": "2026-03-03"}).json()["days"]}
+    assert exams("2026-03-03") == [] and len(exams("2026-03-04")) == 1
+    assert [a["id"] for a in client.get("/app/v1/absences", headers=h).json()["absences"]] == [ab["id"]]
+    # Dr. Lee is back: the exam left open comes back, staffed
+    back = client.delete(f"/app/v1/absences/{ab['id']}", headers=h)
+    assert back.status_code == 200 and back.json()["reopened"] == 1, back.text
+    wait_job(h, back.json()["job_id"])
+    days = {d["date"]: d for d in client.get("/app/v1/schedule", headers=h,
+                                             params={"date": "2026-03-03"}).json()["days"]}
+    assert [x["start"] for x in exams("2026-03-03")] == ["09:00"]

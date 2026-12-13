@@ -87,7 +87,7 @@ def _fmt(d: datetime) -> str:
 
 def base(sched: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict[str, List[str]]]:
     """A published schedule's slots (templates made into slots) and who works each."""
-    slots = with_templates(sched["request"])
+    slots = [dict(x) for x in with_templates(sched["request"])]   # a copy: callers add slots to it
     assign: Dict[str, List[str]] = {}
     for r in sched["result"].get("schedule", []):
         assign.setdefault(r["slot"], []).append(r["person"])

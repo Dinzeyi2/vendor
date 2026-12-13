@@ -10,8 +10,9 @@ Customers are only the owner's own +test addresses, so every email lands in the 
   2. same as last: "... again next Wednesday, same hygienist as last time"                   -> confirm
   3. move:         "move Test Customer's Wednesday cleaning to Thursday afternoon"            -> one update email
   4. absence:      three cleanings next Friday 15:00 on three chairs (+test11..13), then "<the hygienist of
-                   +test11's> is sick next Friday": nobody can cover it, so it gets new times -> confirm the picks
-  5. (--cancel)    take the absence back and cancel everything it booked
+                   +test11's> is sick next Friday": nobody can cover it, so it gets new times; slots of the fixed
+                   hours nobody can take are listed too -> confirm (new times; those slots left open that day)
+  5. (--cancel)    take the absence back (the slots left open come back) and cancel everything it booked
 """
 from __future__ import annotations
 
@@ -110,7 +111,7 @@ def main() -> int:
            f"{sends}")
 
     # 4. an absence nobody can cover
-    chairs = [r for r in rooms if r["name"] in ("Downtown 1", "Downtown 2", "Downtown 3")]
+    chairs = rooms[:3]
     fri_ids = []
     for n, room in zip((11, 12, 13), chairs):
         st, out = api("POST", "/app/v1/appointments", {"type": "cleaning", "start": f"{fri}T15:00", "end": f"{fri}T15:45",
@@ -136,7 +137,8 @@ def main() -> int:
            st == 200 and out.get("status") == "ready" and any(u["appointment_id"] == fri_ids[0] and u.get("options")
                                                               for u in unc), f"{len(unc)} can't be covered")
         if out.get("status") == "ready":
-            st, done, job = go(out, choices={u["ref"]: (0 if u.get("options") else "cancel") for u in unc})
+            st, done, job = go(out, choices={u["ref"]: (0 if u.get("options") else
+                                                       "leave_open" if u.get("shift") else "cancel") for u in unc})
             sends = [n for n in job.get("notified", []) if n["event"] == f"appt:{fri_ids[0]}"]
             ok("... confirmed; that customer gets one update", st == 201 and [n["action"] for n in sends] == ["update"],
                f"{sends}")
@@ -148,7 +150,8 @@ def main() -> int:
         for ab in absences:
             st, out = api("DELETE", f"/app/v1/absences/{ab}")
             job = wait(api, out["job_id"]) if out.get("job_id") else {}
-            ok("absence taken back", st == 200 and job.get("status") == "done", f"emails: {out.get('emails_words')}")
+            ok("absence taken back", st == 200 and job.get("status") == "done",
+               f"{out.get('reopened')} slots back; emails: {out.get('emails_words')}")
         for aid in filter(None, booked):
             st, out = api("DELETE", f"/app/v1/appointments/{aid}")
             job = wait(api, out["job_id"]) if out.get("job_id") else {}
