@@ -134,7 +134,7 @@ def main() -> int:
             for i, o in enumerate(u.get("options", [])):
                 print(f"     option {i}: {o['words']}" + (f" ({o['note']})" if o.get("note") else ""))
         ok("absence: the appointment nobody can cover is listed with new times",
-           st == 200 and out.get("status") == "ready" and any(u["appointment_id"] == fri_ids[0] and u.get("options")
+           st == 200 and out.get("status") == "ready" and any(u.get("appointment_id") == fri_ids[0] and u.get("options")
                                                               for u in unc), f"{len(unc)} can't be covered")
         if out.get("status") == "ready":
             st, done, job = go(out, choices={u["ref"]: (0 if u.get("options") else

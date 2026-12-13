@@ -295,3 +295,18 @@ def test_a_slot_of_the_hours_nobody_can_cover_is_listed_and_left_open_only_that_
     days = {d["date"]: d for d in client.get("/app/v1/schedule", headers=h,
                                              params={"date": "2026-03-03"}).json()["days"]}
     assert [x["start"] for x in exams("2026-03-03")] == ["09:00"]
+
+
+def test_the_day_a_request_names_is_computed_not_left_to_the_model():
+    from datetime import date
+    from app.enduser.chat import said_day
+    sun = date(2026, 12, 13)                                   # a Sunday (the real run's "next Wednesday" miss)
+    cases = {"book her next Wednesday afternoon": "2026-12-16", "next Tuesday": "2026-12-15",
+             "on Friday": "2026-12-18", "this Sunday": "2026-12-13", "next Sunday": "2026-12-20",
+             "Dr. Patel is sick tomorrow": "2026-12-14", "today at 4": "2026-12-13", "Thurs morning": "2026-12-17",
+             "Tuesday or Wednesday": None, "move his Wednesday cleaning to Thursday": None, "on the 18th": None,
+             "next week": None, "in two weeks": None, "on December 18": None, "sometime soon": None,
+             "every month": None}
+    for text, want in cases.items():
+        got = said_day(text, sun)
+        assert (got.isoformat() if got else None) == want, (text, got)

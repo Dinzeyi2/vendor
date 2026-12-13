@@ -141,6 +141,33 @@ def _match(words: str, items: List[Dict[str, Any]], fields=("name",)) -> List[Di
     return out
 
 
+WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+_DAYWORD = re.compile(r"\b(?:(next|this|coming|on)\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
+                      r"mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)\b|\b(today|tonight|tomorrow)\b", re.IGNORECASE)
+_EXPLICIT = re.compile(r"\b\d{1,2}(st|nd|rd|th)\b|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d"
+                       r"|\b\d{4}-\d{2}-\d{2}\b|\bweeks?\b|\bmonth\b", re.IGNORECASE)
+
+
+def said_day(text: str, today: date) -> Optional[date]:
+    """The one day the words name, computed here (the model never does date arithmetic): today, tomorrow, or a
+    weekday ("Tuesday", "on Tuesday", "next Tuesday", "this Tuesday" = the first Tuesday after today; "this" may
+    be today). None when the words name no day, several days, or a date or week this can't read."""
+    if _EXPLICIT.search(text):
+        return None
+    found = set()
+    for m in _DAYWORD.finditer(text):
+        if m.group(3):
+            found.add(today + timedelta(days=0 if m.group(3).lower() in ("today", "tonight") else 1))
+            continue
+        word = m.group(2).lower()
+        wd = next(i for i, w in enumerate(WEEKDAYS) if w.startswith(word[:3]))
+        ahead = (wd - today.weekday()) % 7
+        if ahead == 0 and (m.group(1) or "").lower() != "this":
+            ahead = 7
+        found.add(today + timedelta(days=ahead))
+    return found.pop() if len(found) == 1 else None
+
+
 def _mentions(a: Dict[str, Any], said: set) -> bool:
     """The words name this appointment's weekday or day of the month ("Tuesday", "Tue", "15th")."""
     start = datetime.fromisoformat(a["start"])
@@ -272,6 +299,9 @@ def check(ctx: Dict[str, Any], raw: Dict[str, Any], text: str, answers: List[Dic
     # when
     if kind in ("add", "move", "absence"):
         d0, d1 = raw.get("from_day") or "", raw.get("to_day") or ""
+        one = said_day(text, date.fromisoformat(ctx["today"]))
+        if one is not None and d0 == d1:            # the words name one day: computed here, not by the model
+            d0 = d1 = one.isoformat()
         if not d0 and d1:
             d0 = d1
         if d0 and not d1:
