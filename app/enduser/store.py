@@ -427,20 +427,23 @@ def forget_calendars(business_id: uuid.UUID) -> None:
 
 def event_links(business_id: uuid.UUID, first_day, last_day) -> Dict[str, Dict[str, Any]]:
     with db.pool().connection() as conn:
-        rows = conn.execute("SELECT key, day, calendar_id, event_id, content_hash, guest_hash FROM app_event_links "
-                            "WHERE business_id = %s AND day BETWEEN %s AND %s", (business_id, first_day, last_day)).fetchall()
-    return {k: {"day": d, "calendar_id": c, "event_id": e, "hash": h, "guest_hash": g} for k, d, c, e, h, g in rows}
+        rows = conn.execute("SELECT key, day, calendar_id, event_id, content_hash, guest_hash, guests FROM "
+                            "app_event_links WHERE business_id = %s AND day BETWEEN %s AND %s",
+                            (business_id, first_day, last_day)).fetchall()
+    return {k: {"day": d, "calendar_id": c, "event_id": e, "hash": h, "guest_hash": g, "guests": n}
+            for k, d, c, e, h, g, n in rows}
 
 
 def save_link(business_id: uuid.UUID, key: str, day, calendar_id: str, event_id: str, content_hash: str,
-              schedule_id: uuid.UUID, guest_hash: Optional[str] = None) -> None:
+              schedule_id: uuid.UUID, guest_hash: Optional[str] = None, guests: Optional[int] = None) -> None:
     with db.pool().connection() as conn:
         conn.execute("INSERT INTO app_event_links (business_id, key, day, calendar_id, event_id, content_hash, "
-                     "schedule_id, guest_hash) VALUES (%s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (business_id, key) "
-                     "DO UPDATE SET day = EXCLUDED.day, calendar_id = EXCLUDED.calendar_id, event_id = EXCLUDED.event_id, "
-                     "content_hash = EXCLUDED.content_hash, schedule_id = EXCLUDED.schedule_id, "
-                     "guest_hash = EXCLUDED.guest_hash, updated_at = now()",
-                     (business_id, key, day, calendar_id, event_id, content_hash, schedule_id, guest_hash))
+                     "schedule_id, guest_hash, guests) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT "
+                     "(business_id, key) DO UPDATE SET day = EXCLUDED.day, calendar_id = EXCLUDED.calendar_id, "
+                     "event_id = EXCLUDED.event_id, content_hash = EXCLUDED.content_hash, "
+                     "schedule_id = EXCLUDED.schedule_id, guest_hash = EXCLUDED.guest_hash, guests = EXCLUDED.guests, "
+                     "updated_at = now()",
+                     (business_id, key, day, calendar_id, event_id, content_hash, schedule_id, guest_hash, guests))
 
 
 def drop_link(business_id: uuid.UUID, key: str) -> None:

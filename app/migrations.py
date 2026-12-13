@@ -548,6 +548,13 @@ CREATE INDEX app_absences_time ON app_absences (business_id, from_at);
 """
 
 
+V18_ENDUSER_EVENT_GUESTS = """
+-- End-user app: how many guests each event we wrote has, so a deletion is logged as a notice only when Google
+-- actually tells someone (NULL: written before this; worked out from the owner then).
+ALTER TABLE app_event_links ADD COLUMN guests INTEGER;
+"""
+
+
 V16_ENDUSER_BUSINESS_NAME = """
 -- End-user app: the business name the owner sets (at sign-up or later; until then "<name>'s business",
 -- name_set false), the calendar names we last wrote (renamed in Google when the business is renamed), and a
@@ -577,6 +584,7 @@ MIGRATIONS: List[Tuple[int, str, str]] = [
     (15, "enduser_appointments", V15_ENDUSER_APPOINTMENTS),
     (16, "enduser_business_name", V16_ENDUSER_BUSINESS_NAME),
     (17, "enduser_absences", V17_ENDUSER_ABSENCES),
+    (18, "enduser_event_guests", V18_ENDUSER_EVENT_GUESTS),
 ]
 
 

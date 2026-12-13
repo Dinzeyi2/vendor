@@ -152,7 +152,7 @@ def publish(business_id: uuid.UUID, schedule_id: uuid.UUID, client: gcal.Client,
                 send = send_for(e["kind"], "update", mode, seen_changed=seen)
                 client.update_event(cid, link["event_id"], e["body"], send)
                 store.save_link(business_id, e["key"], e["day"], cid, link["event_id"], e["hash"], schedule_id,
-                                e.get("guest_hash"))
+                                e.get("guest_hash"), guests)
                 told(e["key"], e["kind"], "update", send, guests)
                 count("updated")
                 return
@@ -169,7 +169,7 @@ def publish(business_id: uuid.UUID, schedule_id: uuid.UUID, client: gcal.Client,
             eid = client.insert_event(cid, e["body"], send)
         if first:                                       # invited once; a later re-creation doesn't invite again
             store.mark_invited(business_id, uuid.UUID(e["appointment_id"]))
-        store.save_link(business_id, e["key"], e["day"], cid, eid, e["hash"], schedule_id, e.get("guest_hash"))
+        store.save_link(business_id, e["key"], e["day"], cid, eid, e["hash"], schedule_id, e.get("guest_hash"), guests)
         told(e["key"], e["kind"], "invite" if e["kind"] == "business" else "update", send, guests)
         count("created")
 
@@ -179,9 +179,10 @@ def publish(business_id: uuid.UUID, schedule_id: uuid.UUID, client: gcal.Client,
         send = send_for(kind, "delete", mode)
         client.delete_event(link["calendar_id"], link["event_id"], send)
         store.drop_link(business_id, key)
-        if send == "all":                               # Google tells the event's guests it was cancelled
-            store.note(business_id, jid, key, "cancel", 1)
-            count("notified")
+        guests = link.get("guests")
+        if guests is None:                              # written before guests were stored: from its owner now
+            guests = _guests_of(business_id, key, staff)
+        told(key, kind, "cancel", send, guests)         # Google tells the event's guests it was cancelled
         count("deleted")
 
     with ThreadPoolExecutor(WORKERS) as pool:
@@ -190,6 +191,22 @@ def publish(business_id: uuid.UUID, schedule_id: uuid.UUID, client: gcal.Client,
     store.mark_published(business_id, schedule_id)
     return {**{k: 0 for k in ("created", "updated", "deleted", "unchanged", "notified", "renamed")}, **dict(counts),
             "calendars": len(owners), "google_calls": client.calls}
+
+
+def _guests_of(business_id: uuid.UUID, key: str, staff: List[Dict[str, Any]]) -> int:
+    """Guests of an event whose count wasn't stored: a staff shift has its person (with an email), an appointment
+    its customers, a room event nobody."""
+    kind, _, rest = key.partition(":")
+    owner = rest.split(":", 1)[0]
+    if kind == "staff":
+        return int(any(str(s["id"]) == owner and s.get("email") for s in staff))
+    if kind == "appt":
+        try:
+            a = store.appointment(business_id, uuid.UUID(owner))
+        except ValueError:
+            return 0
+        return len((a or {}).get("customers") or [])
+    return 0
 
 
 def check(business_id: uuid.UUID, schedule_id: uuid.UUID, client: Optional[gcal.Client] = None) -> Dict[str, Any]:

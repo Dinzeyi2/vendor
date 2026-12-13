@@ -160,8 +160,10 @@ def test_cancel_says_who_is_told(fake, cal, monkeypatch):  # noqa: F811
                             f"(cancellation); Hana <{HANA}> (shift update).")
     r = confirm(h, out)
     assert r.status_code == 201, r.text
-    wait_job(h, r.json()["job_id"])
+    job = wait_job(h, r.json()["job_id"])
     assert r.json()["appointment"]["status"] == "cancelled"
+    told = sorted((n["event"].split(":")[0], n["action"], n["recipients"]) for n in job["notified"])
+    assert told == [("appt", "cancel", 1), ("staff", "cancel", 1)], job["notified"]   # Anna, and Hana's shift
     assert sends(cal, "Appointments") == [("delete", "Appointments · Smile Dental", "all")]
 
 
@@ -266,7 +268,8 @@ def test_a_slot_of_the_hours_nobody_can_cover_is_listed_and_left_open_only_that_
     assert confirm(h, out, choices={"u1": 0}).status_code == 400              # there is no new time for it
     r = confirm(h, out, choices={"u1": "leave_open"})
     assert r.status_code == 201, r.text
-    wait_job(h, r.json()["job_id"])
+    job = wait_job(h, r.json()["job_id"])
+    assert job["counts"]["deleted"] >= 1 and job["notified"] == []           # Dr. Lee has no email: nobody told
     days = {d["date"]: d for d in client.get("/app/v1/schedule", headers=h,
                                              params={"date": "2026-03-03"}).json()["days"]}
     exams = lambda day: [x for sh in days.get(day, {}).get("shifts", []) for x in sh["appointments"]   # noqa: E731
