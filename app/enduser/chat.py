@@ -212,10 +212,16 @@ def _q(about: str, question: str, options: List[str]) -> Dict[str, Any]:
 def _away_pool(ctx: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Everything that can be away: every staff member and every resource, as {key, kind, id, name, words}."""
     out = [{"key": f"staff:{p['id']}", "kind": "staff", "id": p["id"], "name": p["name"],
-            "words": set(_tokens(p["name"]))} for p in ctx.get("staff", [])]
-    out += [{"key": f"resource:{r['id']}", "kind": "resource", "id": r["id"], "name": r["name"],
-             "words": set(_tokens(r["name"])) | set(_tokens(r.get("type") or ""))} for r in ctx.get("resources", [])]
+            "words": {_one(t) for t in _tokens(p["name"])}} for p in ctx.get("staff", [])]
+    out += [{"key": f"resource:{r['id']}", "kind": "resource", "id": r["id"], "name": r["name"], "type": r.get("type"),
+             "words": {_one(t) for t in _tokens(r["name"]) + _tokens(r.get("type") or "")}}
+            for r in ctx.get("resources", [])]
     return out
+
+
+def _one(t: str) -> str:
+    """"chairs" -> "chair" (both sides of a match go through this)."""
+    return t[:-1] if len(t) > 3 and t.endswith("s") and not t.endswith("ss") else t
 
 
 def _name_of(ctx: Dict[str, Any], req: Dict[str, Any]) -> str:
@@ -229,17 +235,23 @@ def _who_is_away(ctx: Dict[str, Any], raw: Dict[str, Any], answers: List[Dict[st
     (by its name, or its type: "the van" when there is one van); several -> "Which van?", none -> asked."""
     pool = _away_pool(ctx)
     words = (raw.get("unavailable_words") or raw.get("staff_words") or "").strip()
-    w = [t for t in _tokens(words) if t not in ARTICLES]
+    w = [_one(t) for t in _tokens(words) if t not in ARTICLES]
     hit = [x for x in pool if w and all(t in x["words"] for t in w)]
+    loose = False
+    if not hit and w:                        # "one of the chairs": the resources one of the words names (asked)
+        hit = [x for x in pool if x["kind"] == "resource" and any(t in x["words"] for t in w if not t.isdigit())]
+        loose = bool(hit)
     if len(hit) > 1:                         # an answer naming exactly one of them settles it
         named = [x for x in hit if any(set(_tokens(x["name"])) <= set(_tokens(a["answer"])) for a in answers)]
         named = [x for x in named if not any(set(_tokens(x["name"])) < set(_tokens(y["name"])) for y in named)]
         if len(named) == 1:
             hit = named
-    if len(hit) == 1:
+    if len(hit) == 1 and not loose:
         req[hit[0]["kind"]] = hit[0]["id"]
-    elif len(hit) > 1:
-        shown = " ".join(t for t in words.split() if t.lower() not in ARTICLES) or words
+    elif hit:
+        kinds = {x.get("type") for x in hit}
+        shown = (f"{kinds.pop()}" if loose and len(kinds) == 1 and None not in kinds else "one" if loose else
+                 " ".join(t for t in words.split() if t.lower() not in ARTICLES) or words)
         questions.append(_q(words, f"Which {shown}?", [x["name"] for x in hit]))
     elif w:
         questions.append(_q(words, f"What is {words}? Nobody on your staff and nothing you have is called that.",
@@ -266,8 +278,12 @@ def check(ctx: Dict[str, Any], raw: Dict[str, Any], text: str, answers: List[Dic
     by_c = {c["id"]: c for c in customers}
     all_text = text + "\n" + "\n".join(a["answer"] for a in answers)
     asked_before = {a["question"] for a in answers}
-    questions: List[Dict[str, Any]] = [dict(q) for q in raw.get("questions") or []   # the model's, once answered: done
-                                       if q.get("question") not in asked_before]
+    names = {x["key"]: x["name"] for x in _away_pool(ctx)}
+    names.update({x[k]: x.get("name") or x.get("email") or x[k] for k in ("id",) for x in ctx.get("customers", [])})
+    model_qs: List[Dict[str, Any]] = [                          # the model's, once answered: done
+        {**q, "options": [names.get(o, o) for o in q.get("options") or []]}   # ids shown as names
+        for q in raw.get("questions") or [] if q.get("question") not in asked_before]
+    questions: List[Dict[str, Any]] = []
     req: Dict[str, Any] = {"kind": kind}
 
     # who it is for
@@ -412,6 +428,8 @@ def check(ctx: Dict[str, Any], raw: Dict[str, Any], text: str, answers: List[Dic
             req["part"] = {"name": part if (t0, t1) == PARTS.get(part) else
                            ("any" if (t0, t1) == ("00:00", "24:00") else f"{t0}-{t1}"), "from": t0, "to": t1}
 
+    if not questions:               # the checks here decide names, days and times: the model's questions count
+        questions = model_qs        # only when these ask nothing (else the same thing is asked twice)
     seen, qs = set(), []
     for q in questions:             # a name question stays until the answers settle it
         if q["question"] not in seen:

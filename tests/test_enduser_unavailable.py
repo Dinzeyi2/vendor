@@ -252,3 +252,20 @@ def test_a_new_time_because_of_a_resource_emails_the_customer_once(fake, cal, mo
     wait_job(h, r.json()["job_id"])
     assert staff_of(h, "2026-03-03", anna["id"])["start"] == "2026-03-03T13:45"
     assert sends(cal, "Appointments") == [("update", "Appointments · Smile Dental", "all")]   # one email
+
+
+def test_loose_words_ask_and_the_model_s_own_questions_never_repeat_ours():
+    out = read("one of the rooms", "One of the rooms is out of order on Tuesday",
+               questions=[{"question": "Which room is out of order?", "options": ["resource:room-1"]}])
+    assert out["status"] == "needs_answers"
+    assert [(q["question"], q["options"]) for q in out["questions"]] == [("Which room?", ["Room 1", "Room 2"])], \
+        out["questions"]                                                  # ours only, once
+    out = read("Room 2", "One of the rooms is out of order on Tuesday",  # the answer, read by the model next time
+               answers=[{"question": "Which room?", "answer": "Room 2"}])
+    assert out["status"] == "ready" and out["request"]["resource"] == "room-2", out
+    out = read("the x-ray thing", "the x-ray thing is broken on Tuesday", questions=[])
+    assert out["status"] == "needs_answers", out                        # one loose match: asked, not guessed
+    # with nothing of ours to ask, the model's question is shown, with names instead of ids
+    out = read("Van 1", "Van 1 is in the shop Tuesday, or maybe Van 2",
+               questions=[{"question": "Van 1 or Van 2?", "options": ["resource:van-1", "resource:van-2"]}])
+    assert [(q["question"], q["options"]) for q in out["questions"]] == [("Van 1 or Van 2?", ["Van 1", "Van 2"])]
