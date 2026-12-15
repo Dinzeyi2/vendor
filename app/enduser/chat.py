@@ -254,7 +254,8 @@ def _who_is_away(ctx: Dict[str, Any], raw: Dict[str, Any], answers: List[Dict[st
                  " ".join(t for t in words.split() if t.lower() not in ARTICLES) or words)
         questions.append(_q(words, f"Which {shown}?", [x["name"] for x in hit]))
     elif w:
-        questions.append(_q(words, f"What is {words}? Nobody on your staff and nothing you have is called that.",
+        said = words[0].lower() + words[1:] if words.split()[0].lower() in ARTICLES else words   # "the truck"
+        questions.append(_q(words, f"What is {said}? Nobody on your staff and nothing you have is called that.",
                             [x["name"] for x in pool][:15]))
     elif raw.get("unavailable") in {x["key"] for x in pool}:
         x = next(x for x in pool if x["key"] == raw["unavailable"])
