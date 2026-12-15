@@ -40,7 +40,7 @@ async def lifespan(_app: FastAPI):
     loop = asyncio.get_running_loop()
     for name in warm_list():  # optional pre-start, in the background so /health is up immediately
         loop.run_in_executor(_executor, _warm, name)
-    maintenance = importer = horizon_loop = None
+    maintenance = importer = horizon_loop = automations_loop = None
     if db.configured():  # migrate at boot; failures are retried on first use
         loop.run_in_executor(_executor, _init_db)
         loop.run_in_executor(_executor, _mark_lost_jobs)
@@ -53,6 +53,10 @@ async def lifespan(_app: FastAPI):
             from app.enduser import horizon
             horizon_loop = horizon.Loop()  # keeps every app business published weeks ahead (hourly)
             horizon_loop.start()
+        if os.environ.get("APP_AUTOMATIONS", "on") != "off":
+            from app.enduser import automations
+            automations_loop = automations.Loop()  # watches kept up, missed changes read, offers moved on (1 min)
+            automations_loop.start()
     yield
     if maintenance is not None:
         maintenance.stop.set()
@@ -60,6 +64,8 @@ async def lifespan(_app: FastAPI):
         importer.stop.set()
     if horizon_loop is not None:
         horizon_loop.stop.set()
+    if automations_loop is not None:
+        automations_loop.stop.set()
     for worker in WORKERS.values():
         worker.kill()
     # Swap in a fresh pool so the app object stays usable if it is started again (tests).
@@ -349,6 +355,13 @@ def admin_app_watch(action: str, body: Dict[str, Any] = Body(...)):
     if action not in ("start", "stop", "sync", "status") or not isinstance(body.get("email"), str):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="POST .../watch/start|stop|sync|status {email}")
     return watch.operator(action, body["email"])
+
+
+@app.post("/v1/admin/app/automations/run", dependencies=[Depends(require_operator)], include_in_schema=False)
+def admin_automations_run():
+    """One pass of the end-user app's automations now (operator; it also runs every minute by itself)."""
+    from app.enduser import automations
+    return automations.tick()
 
 
 @app.get("/v1/admin/collections", dependencies=[Depends(require_operator)], include_in_schema=False)

@@ -368,6 +368,11 @@ def needs_you(bid: uuid.UUID) -> List[Dict[str, Any]]:
     if ai["used"] >= ai["limit"]:
         items.append({"kind": "ai_limit", "words": f"Today's {ai['limit']} plain-English requests are used; they "
                       "come back tomorrow. Everything can still be changed by hand."})
+    from app.enduser import automations
+    for a in automations.actions(bid, 20, "proposed"):
+        items.append({"kind": "automation_proposed", "action_id": a["id"], "words": a["words"],
+                      "action": {"confirm": {"method": "POST", "path": f"/app/v1/actions/{a['id']}/confirm"},
+                                 "dismiss": {"method": "POST", "path": f"/app/v1/actions/{a['id']}/dismiss"}}})
     names = {x["ref"]: x["name"] for kind in ("staff", "rooms") for x in store.list_items(kind, bid)}
     for a in store.absences(bid, today, None):
         who = names.get(a["resource"], a["resource"])

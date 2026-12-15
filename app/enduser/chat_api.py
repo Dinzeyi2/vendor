@@ -738,6 +738,8 @@ def chat_confirm(body: ChatConfirm, who: Dict[str, Any] = Depends(signed_in)):
             return {"appointment": _db(store.save_appointment, bid, a), "scheduled": False, "emails": prop["emails"],
                     "emails_words": email_words(prop["emails"])}
         done = commit(bid, setup, p["id"], day=a["start"], base=prop["_base"], expect=prop["_expect"], saves=[a])
+        from app.enduser import automations
+        automations.freed(bid, prop["_appointment"], "cancelled")     # the waiting-list rule may offer the slot
         return {**_public(done), "appointment": done["saved"][0], "emails": prop["emails"],
                 "emails_words": email_words(prop["emails"])}
     # absence (staff or a resource)

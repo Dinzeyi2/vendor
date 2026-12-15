@@ -145,9 +145,14 @@ def _rooms(bid: uuid.UUID) -> Dict[str, Dict[str, Any]]:
 def book(body: AppointmentIn, who: Dict[str, Any] = Depends(signed_in)):
     """Books an appointment at a given time. In a published schedule it is staffed right away (repair) and the
     customers are invited; if it doesn't fit the rules, nothing is booked (409)."""
-    bid = who["business_id"]
+    return book_internal(who["business_id"], {**body.model_dump(), "id": str(uuid.uuid4()), "status": "booked",
+                                              "source": "manual"})
+
+
+def book_internal(bid: uuid.UUID, raw: Dict[str, Any]) -> Dict[str, Any]:
+    """Books {id, type, start, end, room_id, customers, status, source} (the route, and the automations)."""
     rooms = _rooms(bid)
-    a = _check({**body.model_dump(), "id": str(uuid.uuid4()), "status": "booked", "source": "manual"}, rooms)
+    a = _check(raw, rooms)
     _not_closed(bid, a, rooms)
     slot = S.appointment_slots([a], list(rooms.values()))[0]
     req = _published_request(bid, a["start"])
@@ -159,12 +164,15 @@ def book(body: AppointmentIn, who: Dict[str, Any] = Depends(signed_in)):
 def move(appointment_id: str, body: AppointmentPatch, who: Dict[str, Any] = Depends(signed_in)):
     """Moves an appointment (new time or room) or changes its customers. The customer is notified; so are the
     staff whose shifts change. A new day must be in the same published schedule (or in none)."""
-    bid = who["business_id"]
-    old = _db(store.appointment, bid, _id(appointment_id))
+    return move_internal(who["business_id"], _id(appointment_id), body.model_dump(exclude_unset=True))
+
+
+def move_internal(bid: uuid.UUID, appointment_id: uuid.UUID, patch: Dict[str, Any]) -> Dict[str, Any]:
+    old = _db(store.appointment, bid, appointment_id)
     if old is None or old["status"] != "booked":
         raise AppError(404, "not_found", "no such booked appointment")
     rooms = _rooms(bid)
-    a = _check({**old, **body.model_dump(exclude_unset=True)}, rooms)
+    a = _check({**old, **patch}, rooms)
     _not_closed(bid, a, rooms)
     slot = S.appointment_slots([a], list(rooms.values()))[0]
     old_sched, new_sched = _sched(bid, old["start"]), _sched(bid, a["start"])
@@ -190,9 +198,19 @@ def cancel(appointment_id: str, who: Dict[str, Any] = Depends(signed_in)):
     are told, and the schedule is repaired around the gap."""
     bid = who["business_id"]
     old = _db(store.appointment, bid, _id(appointment_id))
+    out = cancel_internal(bid, _id(appointment_id))
+    from app.enduser import automations
+    automations.freed(bid, old, "cancelled")           # the waiting-list rule may offer the slot
+    return out
+
+
+def cancel_internal(bid: uuid.UUID, appointment_id: uuid.UUID, status: str = "cancelled") -> Dict[str, Any]:
+    """Cancels a booked appointment. status "declined": the customer declined the invite, so their event is
+    removed without telling them (publish)."""
+    old = _db(store.appointment, bid, appointment_id)
     if old is None or old["status"] != "booked":
         raise AppError(404, "not_found", "no such booked appointment")
-    gone = {**old, "status": "cancelled"}
+    gone = {**old, "status": status}
     req = _published_request(bid, old["start"])
     sid = S.slot_id(old["id"])
     if req is None or not any(s["id"] == sid for s in req.get("slots", [])):

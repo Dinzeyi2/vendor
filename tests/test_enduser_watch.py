@@ -152,7 +152,7 @@ def test_an_expired_sync_token_starts_again_and_a_refused_watch_is_reported(fake
     with db.pool().connection() as conn:
         cal.expired |= {r[0] for r in conn.execute("SELECT sync_token FROM app_calendar_sync").fetchall()}
     out = op("sync", email).json()
-    assert out["changed"] == [] and len(out["restarted"]) == len(cal.cals)
+    assert len(out["restarted"]) == len(cal.cals)                  # listed again in full (answers count once)
     assert op("sync", email).json() == {"changed": [], "restarted": [], "not_watched": []}
     cal.refuse_watch = True
     out = op("start", email).json()

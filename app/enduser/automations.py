@@ -1,0 +1,825 @@
+"""Acting on what happens (the first rule: the waiting list).
+
+A customer who declines their invite (seen through the calendar watch, `watch.py`), or a booking the owner cancels,
+frees a slot. The waiting-list rule then offers it:
+
+  freeing      a declined booking is cancelled without telling that customer (they said no; publish removes their
+               event quietly: status 'declined'); the staff whose shifts change are told as usual (repair)
+  offering     an invite ("Offer: ...") to the first `batch` people on the waiting list who fit the slot (type,
+               days, times, dates; someone moving up only to an earlier time), in the order they joined; the reply
+               limit is `reply_minutes` (30 minutes when the slot is less than 3 hours away; never past its start)
+  answers      "Yes": booked through the same path as a booking by hand (repair, fewest changes, the independent
+               checker; nothing is booked if it doesn't fit), the others invited are told it's gone (their offer is
+               cancelled); "No": the next person; no reply by the limit: their offer is cancelled, the next person
+  chains       someone who moves up from a later booking frees it: offered again the same way, up to 3 offers
+               in a chain (the first and two more)
+  modes        off (nothing), ask (a proposal in "needs you": confirm or dismiss), auto (done at once); what follows
+               a confirmed or automatic start (next people, chains) goes on by itself
+  log, undo    every step is an action with its words and who was emailed; undoing one goes through the same
+               paths (an undo that would clash with what happened since is refused, with why)
+
+Only guests' answers that change count (`watch.answers`, atomic), so our own writes (they never answer for a
+guest) never trigger anything, and two readers of the same change never both act. Offers are claimed with an
+"only if still open" update, so a slot is never given twice."""
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+import uuid
+from datetime import date, datetime, time as dtime, timedelta
+from typing import Any, Callable, Dict, List, Optional
+
+from app import db
+from app.enduser import gcal, store, watch
+from app.enduser import place as P
+from app.enduser import schedule as S
+from app.enduser.api import AppError
+
+log = logging.getLogger("cognex.enduser.automations")
+RULE = "waitlist"
+MODES = ("off", "ask", "auto")
+CHAIN_CAP = 3
+SHORT_NOTICE, SHORT_REPLY, TOO_LATE = timedelta(hours=3), timedelta(minutes=30), timedelta(minutes=15)
+TICK_SECONDS = 60
+WEEKDAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
+UNDOABLE = ("free_slot", "offer", "book")
+_locks: Dict[str, threading.Lock] = {}
+_locks_guard = threading.Lock()
+
+
+def _lock(bid: uuid.UUID) -> threading.Lock:
+    with _locks_guard:
+        return _locks.setdefault(str(bid), threading.Lock())
+
+
+def _soon(fn: Callable[[], Any]) -> None:
+    """Runs fn in the background (tests run it at once)."""
+    def go() -> None:
+        try:
+            fn()
+        except Exception:  # noqa: BLE001 - logged; the next tick tries again
+            log.exception("automation failed")
+    threading.Thread(target=go, daemon=True, name="automation").start()
+
+
+def _dt(x: Any) -> datetime:
+    return x if isinstance(x, datetime) else datetime.fromisoformat(str(x))
+
+
+def _when(start: Any, end: Any = None) -> str:
+    s = _dt(start)
+    return P._fmt(s) + (f"-{_dt(end):%H:%M}" if end else "")
+
+
+def _iso(d: datetime) -> str:
+    return d.isoformat(timespec="minutes")
+
+
+# -- settings ---------------------------------------------------------------------------------------------------
+def settings(bid: uuid.UUID) -> Dict[str, Any]:
+    with db.pool().connection() as conn:
+        row = conn.execute("SELECT mode, batch, reply_minutes FROM app_automations WHERE business_id = %s AND "
+                           "rule = %s", (bid, RULE)).fetchone()
+    s = {"rule": RULE, "mode": row[0] if row else "off", "batch": row[1] if row else 1,
+         "reply_minutes": row[2] if row else 120}
+    return {**s, "words": _settings_words(s)}
+
+
+def _minutes(m: int) -> str:
+    return f"{m // 60} hour{'s' if m >= 120 else ''}" if m % 60 == 0 else f"{m} minutes"
+
+
+def _settings_words(s: Dict[str, Any]) -> str:
+    if s["mode"] == "off":
+        return "Waiting list: off. A declined or cancelled booking is left as it is."
+    who = "the first person" if s["batch"] == 1 else f"the first {s['batch']} people"
+    how = "I ask you first, then offer" if s["mode"] == "ask" else "I offer"
+    return (f"Waiting list: when a customer declines or you cancel a booking, {how} the slot to {who} on the waiting "
+            f"list who fit{'s' if s['batch'] == 1 else ''} it ({_minutes(s['reply_minutes'])} to reply, 30 minutes "
+            f"when it's less than 3 hours away). First yes gets it.")
+
+
+def set_settings(bid: uuid.UUID, mode: Optional[str] = None, batch: Optional[int] = None,
+                 reply_minutes: Optional[int] = None) -> Dict[str, Any]:
+    cur = settings(bid)
+    new = {"mode": mode or cur["mode"], "batch": batch or cur["batch"], "reply_minutes": reply_minutes or
+           cur["reply_minutes"]}
+    with db.pool().connection() as conn:
+        conn.execute("INSERT INTO app_automations (business_id, rule, mode, batch, reply_minutes) VALUES "
+                     "(%s, %s, %s, %s, %s) ON CONFLICT (business_id, rule) DO UPDATE SET mode = EXCLUDED.mode, "
+                     "batch = EXCLUDED.batch, reply_minutes = EXCLUDED.reply_minutes, updated_at = now()",
+                     (bid, RULE, new["mode"], new["batch"], new["reply_minutes"]))
+    if new["mode"] != "off":
+        kick(bid)                                   # start watching the calendars now, not at the next tick
+    return settings(bid)
+
+
+def businesses() -> List[uuid.UUID]:
+    """Businesses with a rule on, or offers still open."""
+    with db.pool().connection() as conn:
+        rows = conn.execute("SELECT business_id FROM app_automations WHERE mode <> 'off' UNION "
+                            "SELECT business_id FROM app_offers WHERE status = 'open'").fetchall()
+    return [r[0] for r in rows]
+
+
+# -- the waiting list ---------------------------------------------------------------------------------------------
+W_COLS = "id, email, name, type, days, from_time, to_time, first_day, last_day, move_from, status, booked, created_at"
+
+
+def _w(row) -> Dict[str, Any]:
+    keys = W_COLS.split(", ")
+    w = dict(zip(keys, row))
+    w["id"] = str(w["id"])
+    for k in ("from_time", "to_time"):
+        w[k] = w[k].strftime("%H:%M") if w[k] else None
+    for k in ("first_day", "last_day"):
+        w[k] = w[k].isoformat() if w[k] else None
+    for k in ("move_from", "booked"):
+        w[k] = str(w[k]) if w[k] else None
+    w["created_at"] = w["created_at"].isoformat()
+    return w
+
+
+def waitlist(bid: uuid.UUID, everyone: bool = False) -> List[Dict[str, Any]]:
+    with db.pool().connection() as conn:
+        rows = conn.execute(f"SELECT {W_COLS} FROM app_waitlist WHERE business_id = %s"
+                            + ("" if everyone else " AND status IN ('waiting', 'offered')") +
+                            " ORDER BY created_at, id", (bid,)).fetchall()
+    return [_w(r) for r in rows]
+
+
+def add_waiting(bid: uuid.UUID, e: Dict[str, Any]) -> Dict[str, Any]:
+    with db.pool().connection() as conn:
+        row = conn.execute(
+            f"INSERT INTO app_waitlist (id, business_id, email, name, type, days, from_time, to_time, first_day, "
+            f"last_day, move_from) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING {W_COLS}",
+            (uuid.uuid4(), bid, e["email"], e.get("name"), e["type"], e.get("days"), e.get("from_time"),
+             e.get("to_time"), e.get("first_day"), e.get("last_day"), e.get("move_from"))).fetchone()
+    return _w(row)
+
+
+def remove_waiting(bid: uuid.UUID, wid: uuid.UUID) -> bool:
+    with db.pool().connection() as conn:
+        return conn.execute("UPDATE app_waitlist SET status = 'removed' WHERE business_id = %s AND id = %s AND "
+                            "status IN ('waiting', 'offered') RETURNING id", (bid, wid)).fetchone() is not None
+
+
+def _set_waiting(wid: Any, status: str, booked: Optional[str] = None) -> None:
+    with db.pool().connection() as conn:
+        conn.execute("UPDATE app_waitlist SET status = %s, booked = COALESCE(%s, booked) WHERE id = %s AND "
+                     "status <> 'removed'", (status, uuid.UUID(booked) if booked else None, uuid.UUID(str(wid))))
+
+
+def _one_waiting(wid: Any) -> Optional[Dict[str, Any]]:
+    with db.pool().connection() as conn:
+        row = conn.execute(f"SELECT {W_COLS} FROM app_waitlist WHERE id = %s", (uuid.UUID(str(wid)),)).fetchone()
+    return _w(row) if row else None
+
+
+def fits(bid: uuid.UUID, w: Dict[str, Any], slot: Dict[str, Any]) -> bool:
+    """Does this waiting-list entry want this slot ({type, start, end})?"""
+    s, e = _dt(slot["start"]), _dt(slot["end"])
+    if w["type"] != slot["type"]:
+        return False
+    if w["days"] and WEEKDAYS[s.weekday()] not in w["days"]:
+        return False
+    if w["from_time"] and s.time() < dtime.fromisoformat(w["from_time"]):
+        return False
+    if w["to_time"] and e.time() > dtime.fromisoformat(w["to_time"]):
+        return False
+    if w["first_day"] and s.date() < date.fromisoformat(w["first_day"]):
+        return False
+    if w["last_day"] and s.date() > date.fromisoformat(w["last_day"]):
+        return False
+    if w["move_from"]:                               # moving up: only to an earlier time
+        mine = store.appointment(bid, uuid.UUID(w["move_from"]))
+        if mine is None or mine["status"] != "booked" or _dt(mine["start"]) <= s:
+            return False
+    return True
+
+
+# -- the log ------------------------------------------------------------------------------------------------------
+A_COLS = "id, rule, kind, status, words, emails, data, parent_id, undo_of, created_at"
+
+
+def _a(row) -> Dict[str, Any]:
+    a = dict(zip(A_COLS.split(", "), row))
+    for k in ("id", "parent_id", "undo_of"):
+        a[k] = str(a[k]) if a[k] else None
+    a["created_at"] = a["created_at"].isoformat()
+    a["undo"] = a["kind"] in UNDOABLE and a["status"] == "done"
+    return a
+
+
+def _log(bid: uuid.UUID, kind: str, status: str, words: str, emails=(), data=None, parent=None,
+         undo_of=None) -> str:
+    aid = uuid.uuid4()
+    with db.pool().connection() as conn:
+        conn.execute("INSERT INTO app_actions (id, business_id, rule, kind, status, words, emails, data, parent_id, "
+                     "undo_of) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                     (aid, bid, RULE, kind, status, words, json.dumps(list(emails)), json.dumps(data or {}),
+                      uuid.UUID(str(parent)) if parent else None, uuid.UUID(str(undo_of)) if undo_of else None))
+    return str(aid)
+
+
+def _update(aid: str, **kw) -> None:
+    sets, args = [], []
+    for k, v in kw.items():
+        sets.append(f"{k} = %s")
+        args.append(json.dumps(v) if k in ("emails", "data") else v)
+    with db.pool().connection() as conn:
+        conn.execute(f"UPDATE app_actions SET {', '.join(sets)}, updated_at = now() WHERE id = %s",
+                     (*args, uuid.UUID(aid)))
+
+
+def actions(bid: uuid.UUID, limit: int = 50, status: Optional[str] = None) -> List[Dict[str, Any]]:
+    with db.pool().connection() as conn:
+        rows = conn.execute(f"SELECT {A_COLS} FROM app_actions WHERE business_id = %s"
+                            + (" AND status = %s" if status else "") + " ORDER BY created_at DESC, id LIMIT %s",
+                            (bid, status, limit) if status else (bid, limit)).fetchall()
+    return [_a(r) for r in rows]
+
+
+def action(bid: uuid.UUID, aid: uuid.UUID) -> Optional[Dict[str, Any]]:
+    with db.pool().connection() as conn:
+        row = conn.execute(f"SELECT {A_COLS} FROM app_actions WHERE business_id = %s AND id = %s",
+                           (bid, aid)).fetchone()
+    return _a(row) if row else None
+
+
+def _children(aid: str) -> List[Dict[str, Any]]:
+    with db.pool().connection() as conn:
+        rows = conn.execute(f"SELECT {A_COLS} FROM app_actions WHERE parent_id = %s ORDER BY created_at",
+                            (uuid.UUID(aid),)).fetchall()
+    return [_a(r) for r in rows]
+
+
+def _email_words(emails: List[Dict[str, str]]) -> str:
+    from app.enduser.chat_api import email_words
+    return email_words(emails)
+
+
+# -- offers -------------------------------------------------------------------------------------------------------
+O_COLS = "id, action_id, type, start_at, end_at, room_id, depth, skip_email, status, expires_at, taken_by"
+
+
+def _o(row) -> Dict[str, Any]:
+    o = dict(zip(O_COLS.split(", "), row))
+    for k in ("id", "action_id", "room_id", "taken_by"):
+        o[k] = str(o[k]) if o[k] else None
+    o["start"], o["end"] = _iso(o.pop("start_at")), _iso(o.pop("end_at"))
+    return o
+
+
+def _offer(oid: Any) -> Optional[Dict[str, Any]]:
+    with db.pool().connection() as conn:
+        row = conn.execute(f"SELECT {O_COLS} FROM app_offers WHERE id = %s", (uuid.UUID(str(oid)),)).fetchone()
+    return _o(row) if row else None
+
+
+def _offers_of_action(aid: str) -> List[Dict[str, Any]]:
+    with db.pool().connection() as conn:
+        rows = conn.execute(f"SELECT {O_COLS} FROM app_offers WHERE action_id = %s", (uuid.UUID(aid),)).fetchall()
+    return [_o(r) for r in rows]
+
+
+def _people(oid: Any, status: Optional[str] = None) -> List[Dict[str, Any]]:
+    with db.pool().connection() as conn:
+        rows = conn.execute("SELECT p.waitlist_id, p.email, p.calendar_id, p.event_id, p.status, w.name, w.move_from "
+                            "FROM app_offer_people p JOIN app_waitlist w ON w.id = p.waitlist_id WHERE p.offer_id = %s"
+                            + (" AND p.status = %s" if status else "") + " ORDER BY p.invited_at",
+                            (uuid.UUID(str(oid)), status) if status else (uuid.UUID(str(oid)),)).fetchall()
+    return [{"waitlist_id": str(r[0]), "email": r[1], "calendar_id": r[2], "event_id": r[3], "status": r[4],
+             "name": r[5] or r[1], "move_from": str(r[6]) if r[6] else None} for r in rows]
+
+
+def _person_status(oid: Any, wid: Any, status: str, only_if: str = "invited") -> bool:
+    with db.pool().connection() as conn:
+        return conn.execute("UPDATE app_offer_people SET status = %s WHERE offer_id = %s AND waitlist_id = %s AND "
+                            "status = %s RETURNING 1", (status, uuid.UUID(str(oid)), uuid.UUID(str(wid)), only_if)
+                            ).fetchone() is not None
+
+
+def _appointments_calendar(bid: uuid.UUID, client: gcal.Client) -> str:
+    cid = store.calendars(bid).get(("business", bid))
+    if cid:
+        return cid
+    business = store.business(bid)
+    name = S.calendar_name(business, business)
+    cid = client.create_calendar(name, business["time_zone"], "Written by Cognex Scheduling")
+    store.save_calendar(bid, "business", bid, cid, name)
+    return cid
+
+
+def _offer_body(bid: uuid.UUID, business: Dict[str, Any], o: Dict[str, Any], w: Dict[str, Any],
+                deadline: datetime) -> Dict[str, Any]:
+    room = {str(r["id"]): r for r in store.list_items("rooms", bid)}.get(o["room_id"] or "") or {}
+    tz = business["time_zone"]
+    what = o["type"]
+    moving = ""
+    if w.get("move_from"):
+        mine = store.appointment(bid, uuid.UUID(w["move_from"]))
+        if mine:
+            moving = f" Yes moves your {what} on {_when(mine['start'])} to this time."
+    return {"summary": f"Offer: {what} at {business['name']}, {_when(o['start'], o['end'])}",
+            "description": (f"A {what} opened up at {business['name']}: {_when(o['start'], o['end'])}. Reply Yes to "
+                            f"book it, by {_when(deadline)}.{moving} If you reply No, or don't reply by then, it goes "
+                            f"to the next person on the waiting list; you stay on the list either way."),
+            "start": S._when(o["start"], tz), "end": S._when(o["end"], tz),
+            "location": room.get("location") or business["name"],
+            "attendees": [{"email": w["email"], **({"displayName": w["name"]} if w.get("name") else {})}],
+            "guestsCanModify": False, "guestsCanInviteOthers": False, "guestsCanSeeOtherGuests": False,
+            "extendedProperties": {"private": {"cognex": "1", "cognex_offer": o["id"]}}}
+
+
+def _drop_event(client: gcal.Client, p: Dict[str, Any], tell: bool) -> None:
+    if p.get("event_id"):
+        try:
+            client.delete_event(p["calendar_id"], p["event_id"], "all" if tell else "none")
+        except gcal.CalendarError:
+            log.warning("couldn't remove offer event %s", p["event_id"])
+
+
+def offer_slot(bid: uuid.UUID, slot: Dict[str, Any], depth: int, skip_email: Optional[str], parent: Optional[str],
+               client: gcal.Client) -> Optional[str]:
+    """Offers a free slot {type, start, end, room_id} to the waiting list (the first batch). Returns the offer id."""
+    business = store.business(bid)
+    now = P.now_local(business["time_zone"])
+    what = f"{_when(slot['start'], slot['end'])} {slot['type']}"
+    if _dt(slot["start"]) - now < TOO_LATE:
+        _log(bid, "offer", "done", f"{what} starts too soon to offer; it stays open.", parent=parent)
+        return None
+    aid = _log(bid, "offer", "done", f"Offering {what}.", parent=parent)
+    oid = uuid.uuid4()
+    with db.pool().connection() as conn:
+        conn.execute("INSERT INTO app_offers (id, business_id, action_id, type, start_at, end_at, room_id, depth, "
+                     "skip_email) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                     (oid, bid, uuid.UUID(aid), slot["type"], _dt(slot["start"]), _dt(slot["end"]),
+                      uuid.UUID(slot["room_id"]) if slot.get("room_id") else None, depth, (skip_email or "").lower()))
+    _update(aid, data={"offer_id": str(oid), "depth": depth})
+    _invite_next(bid, str(oid), client, first_action=aid)
+    return str(oid)
+
+
+def _fitting(bid: uuid.UUID, o: Dict[str, Any]) -> List[Dict[str, Any]]:
+    tried = {p["waitlist_id"] for p in _people(o["id"])}
+    return [w for w in waitlist(bid) if w["status"] == "waiting" and w["id"] not in tried
+            and w["email"].lower() != (o["skip_email"] or "") and fits(bid, w, o)]
+
+
+def _invite_next(bid: uuid.UUID, oid: str, client: gcal.Client, first_action: Optional[str] = None) -> List[str]:
+    o = _offer(oid)
+    if o is None or o["status"] != "open":
+        return []
+    business = store.business(bid)
+    s = settings(bid)
+    now = P.now_local(business["time_zone"])
+    what = f"{_when(o['start'], o['end'])} {o['type']}"
+    batch = _fitting(bid, o)[:s["batch"]]
+    if not batch or _dt(o["start"]) - now < TOO_LATE:
+        with db.pool().connection() as conn:
+            conn.execute("UPDATE app_offers SET status = 'nobody' WHERE id = %s AND status = 'open'",
+                         (uuid.UUID(oid),))
+        words = (f"Nobody {'' if first_action else 'else '}on the waiting list fits {what}; it stays open."
+                 if batch == [] else f"{what} starts too soon to offer again; it stays open.")
+        if first_action:
+            _update(first_action, words=words)
+        else:
+            _log(bid, "offer_next", "done", words, parent=o["action_id"])
+        return []
+    reply = SHORT_REPLY if _dt(o["start"]) - now < SHORT_NOTICE else timedelta(minutes=s["reply_minutes"])
+    deadline = min(now + reply, _dt(o["start"]))
+    cid = _appointments_calendar(bid, client)
+    sent = []
+    for w in batch:
+        eid = client.insert_event(cid, _offer_body(bid, business, o, w, deadline), "all")
+        with db.pool().connection() as conn:
+            conn.execute("INSERT INTO app_offer_people (offer_id, waitlist_id, email, calendar_id, event_id) VALUES "
+                         "(%s, %s, %s, %s, %s)", (uuid.UUID(oid), uuid.UUID(w["id"]), w["email"].lower(), cid, eid))
+        _set_waiting(w["id"], "offered")
+        sent.append(w)
+    with db.pool().connection() as conn:
+        conn.execute("UPDATE app_offers SET expires_at = %s WHERE id = %s", (deadline, uuid.UUID(oid)))
+    emails = [{"email": w["email"], "name": w["name"] or w["email"], "what": "offer"} for w in sent]
+    words = (f"Offered {what} to {', '.join(w['name'] or w['email'] for w in sent)} (reply by "
+             f"{_when(deadline)}). {_email_words(emails)}")
+    if first_action:
+        _update(first_action, words=words, emails=emails)
+    else:
+        _log(bid, "offer_next", "done", words, emails, {"offer_id": oid}, parent=o["action_id"])
+    return [w["id"] for w in sent]
+
+
+def _withdraw(bid: uuid.UUID, o: Dict[str, Any], client: gcal.Client, status: str = "withdrawn") -> List[Dict[str, str]]:
+    """Ends an open offer: everyone still invited is told it's gone. Returns who was emailed."""
+    with db.pool().connection() as conn:
+        if conn.execute("UPDATE app_offers SET status = %s WHERE id = %s AND status = 'open' RETURNING 1",
+                        (status, uuid.UUID(o["id"]))).fetchone() is None:
+            return []
+    emails = []
+    for p in _people(o["id"], "invited"):
+        if _person_status(o["id"], p["waitlist_id"], "withdrawn"):
+            _drop_event(client, p, tell=True)
+            _set_waiting(p["waitlist_id"], "waiting")
+            emails.append({"email": p["email"], "name": p["name"], "what": "cancellation"})
+    return emails
+
+
+def _wait_idle(bid: uuid.UUID, seconds: float = 120) -> None:
+    end = time.monotonic() + seconds
+    while store.publishing(bid) and time.monotonic() < end:
+        time.sleep(0.5)
+
+
+def _retrying(bid: uuid.UUID, fn: Callable[[], Dict[str, Any]]) -> Dict[str, Any]:
+    """fn (a booking change) once the calendars aren't being updated; once more if it was 'busy' anyway."""
+    _wait_idle(bid)
+    try:
+        return fn()
+    except AppError as exc:
+        if exc.code != "busy":
+            raise
+        _wait_idle(bid)
+        return fn()
+
+
+def _take(bid: uuid.UUID, o: Dict[str, Any], p: Dict[str, Any], client: gcal.Client) -> None:
+    """p said yes: book them (or move them up), tell the others it's gone, offer the slot they left (a chain)."""
+    from app.enduser import appointments_api as A
+    with db.pool().connection() as conn:
+        won = conn.execute("UPDATE app_offers SET status = 'taken', taken_by = %s WHERE id = %s AND status = 'open' "
+                           "RETURNING 1", (uuid.UUID(p["waitlist_id"]), uuid.UUID(o["id"]))).fetchone()
+    if not won:
+        return
+    w = _one_waiting(p["waitlist_id"]) or {"name": p["name"], "email": p["email"], "move_from": None}
+    who = w.get("name") or w["email"]
+    what = f"{_when(o['start'], o['end'])} {o['type']}"
+    old = store.appointment(bid, uuid.UUID(w["move_from"])) if w.get("move_from") else None
+    if old is not None and old["status"] != "booked":
+        old = None
+    to = {"start": o["start"], "end": o["end"], "room_id": o["room_id"]}
+    try:
+        if old:
+            try:
+                done = _retrying(bid, lambda: A.move_internal(bid, uuid.UUID(old["id"]), to))
+            except AppError as exc:
+                if exc.code != "other_schedule":
+                    raise
+                done = _retrying(bid, lambda: A.book_internal(bid, {**old, **to, "id": str(uuid.uuid4())}))
+                _retrying(bid, lambda: A.cancel_internal(bid, uuid.UUID(old["id"]), "declined"))
+        else:
+            done = _retrying(bid, lambda: A.book_internal(bid, {
+                "id": str(uuid.uuid4()), "type": o["type"], **to, "status": "booked", "source": "waitlist",
+                "customers": [{"email": w["email"], **({"name": w["name"]} if w.get("name") else {})}]}))
+    except AppError as exc:
+        _person_status(o["id"], p["waitlist_id"], "failed", only_if="invited")
+        _drop_event(client, p, tell=True)
+        _set_waiting(p["waitlist_id"], "waiting")
+        with db.pool().connection() as conn:
+            conn.execute("UPDATE app_offers SET status = 'open', taken_by = NULL WHERE id = %s", (uuid.UUID(o["id"]),))
+        gone = _withdraw(bid, o, client)
+        _log(bid, "book", "failed", f"{who} said yes to {what}, but it couldn't be booked: {exc.message}. The offer "
+             f"is withdrawn. " + _email_words([{"email": w["email"], "name": who, "what": "cancellation"}] + gone),
+             parent=o["action_id"])
+        return
+    _person_status(o["id"], p["waitlist_id"], "accepted")
+    _drop_event(client, p, tell=False)              # their booking's own invite (or update) replaces it
+    appt = (done.get("appointment") or {}).get("id")
+    _set_waiting(p["waitlist_id"], "booked", appt)
+    lost = []
+    for q in _people(o["id"], "invited"):
+        if _person_status(o["id"], q["waitlist_id"], "lost"):
+            _drop_event(client, q, tell=True)
+            _set_waiting(q["waitlist_id"], "waiting")
+            lost.append({"email": q["email"], "name": q["name"], "what": "cancellation: taken"})
+    emails = [{"email": w["email"], "name": who, "what": "update: new time" if old else "invite"}] + lost
+    words = (f"{who} said yes: " + (f"moved from {_when(old['start'])} to {what}." if old else f"booked {what}.")
+             + f" {_email_words(emails)}")
+    aid = _log(bid, "book", "done", words, emails, {"appointment_id": appt, "offer_id": o["id"],
+               "waitlist_id": p["waitlist_id"], "moved_from": {k: old[k] for k in ("start", "end", "room_id")}
+               if old else None}, parent=o["action_id"])
+    if old:                                          # the slot they left: offered again, up to the chain's cap
+        freed = {"type": old["type"], "start": old["start"], "end": old["end"], "room_id": old["room_id"]}
+        if o["depth"] < CHAIN_CAP:
+            offer_slot(bid, freed, o["depth"] + 1, w["email"], aid, client)
+        else:
+            _log(bid, "offer", "done", f"{_when(old['start'], old['end'])} {old['type']} is free again; not offered "
+                 f"(a chain stops after {CHAIN_CAP} offers).", parent=aid)
+
+
+def _on_offer_answer(bid: uuid.UUID, oid: str, p: Dict[str, Any], answer: str, client: gcal.Client) -> None:
+    o = _offer(oid)
+    if o is None or p["status"] != "invited":
+        return
+    if answer == "accepted":
+        if o["status"] == "open":
+            _take(bid, o, p, client)
+        return
+    if not _person_status(oid, p["waitlist_id"], "declined"):
+        return
+    _drop_event(client, p, tell=False)
+    _set_waiting(p["waitlist_id"], "waiting")
+    _log(bid, "offer_answer", "done", f"{p['name']} said no to {_when(o['start'], o['end'])} {o['type']}.",
+         parent=o["action_id"])
+    if o["status"] == "open" and not _people(oid, "invited"):
+        _invite_next(bid, oid, client)
+
+
+def expire(bid: uuid.UUID, client: gcal.Client) -> int:
+    """Offers past their reply limit: those who didn't answer are told it's gone; the next people are invited."""
+    business = store.business(bid)
+    now = P.now_local(business["time_zone"])
+    with db.pool().connection() as conn:
+        rows = conn.execute(f"SELECT {O_COLS} FROM app_offers WHERE business_id = %s AND status = 'open' AND "
+                            "expires_at <= %s", (bid, now)).fetchall()
+    for o in map(_o, rows):
+        late = []
+        for p in _people(o["id"], "invited"):
+            if _person_status(o["id"], p["waitlist_id"], "expired"):
+                _drop_event(client, p, tell=True)
+                _set_waiting(p["waitlist_id"], "waiting")
+                late.append(p)
+        if late:
+            emails = [{"email": p["email"], "name": p["name"], "what": "cancellation: no reply"} for p in late]
+            _log(bid, "offer_answer", "done", f"No reply from {', '.join(p['name'] for p in late)} by the limit for "
+                 f"{_when(o['start'], o['end'])} {o['type']}. {_email_words(emails)}", emails, parent=o["action_id"])
+        _invite_next(bid, o["id"], client)
+    return len(rows)
+
+
+# -- what triggers it ---------------------------------------------------------------------------------------------
+def _slot_of(a: Dict[str, Any]) -> Dict[str, Any]:
+    return {"type": a["type"], "start": a["start"], "end": a["end"], "room_id": a.get("room_id")}
+
+
+def _preview(bid: uuid.UUID, slot: Dict[str, Any], skip: str) -> str:
+    o = {**slot, "id": str(uuid.uuid4()), "skip_email": skip.lower()}
+    n = settings(bid)["batch"]
+    fit = [w for w in waitlist(bid) if w["status"] == "waiting" and w["email"].lower() != skip.lower()
+           and fits(bid, w, o)][:n]
+    if not fit:
+        return "nobody on the waiting list fits it now"
+    return "offer it to " + ", ".join(w["name"] or w["email"] for w in fit)
+
+
+def _customer_name(a: Dict[str, Any], email: str) -> str:
+    c = next((c for c in a["customers"] if c["email"].lower() == email.lower()), {})
+    return c.get("name") or email
+
+
+def _on_appt_decline(bid: uuid.UUID, appt_id: uuid.UUID, email: str, client: gcal.Client) -> None:
+    a = store.appointment(bid, appt_id)
+    if a is None or a["status"] != "booked" or email not in {c["email"].lower() for c in a["customers"]}:
+        return
+    business = store.business(bid)
+    if _dt(a["start"]) <= P.now_local(business["time_zone"]):
+        return
+    who, what = _customer_name(a, email), f"{_when(a['start'], a['end'])} {a['type']}"
+    mode = settings(bid)["mode"]
+    data = {"appointment_id": a["id"], "email": email}
+    if mode == "off":
+        _log(bid, "declined", "done", f"{who} declined {what}. The waiting list is off, so it stays booked.", data=data)
+    elif mode == "ask":
+        _log(bid, "declined", "proposed", f"{who} declined {what}. Free it ({who} isn't emailed) and "
+             f"{_preview(bid, _slot_of(a), email)}?", data=data)
+    else:
+        aid = _log(bid, "declined", "done", f"{who} declined {what}.", data=data)
+        _free_declined(bid, a, email, aid, client)
+
+
+def _free_declined(bid: uuid.UUID, a: Dict[str, Any], email: str, parent: str, client: gcal.Client) -> None:
+    from app.enduser import appointments_api as A
+    who, what = _customer_name(a, email), f"{_when(a['start'], a['end'])} {a['type']}"
+    _retrying(bid, lambda: A.cancel_internal(bid, uuid.UUID(a["id"]), "declined"))
+    fid = _log(bid, "free_slot", "done", f"Freed {what} ({who} declined; not emailed).",
+               data={"appointment_id": a["id"]}, parent=parent)
+    offer_slot(bid, _slot_of(a), 1, email, fid, client)
+
+
+def freed(bid: uuid.UUID, a: Optional[Dict[str, Any]], why: str) -> None:
+    """The owner cancelled a booking (by hand or in chat): the waiting-list rule may offer the slot. Never fails the
+    cancel itself."""
+    try:
+        if a is None or settings(bid)["mode"] == "off":
+            return
+        business = store.business(bid)
+        if _dt(a["start"]) - P.now_local(business["time_zone"]) < TOO_LATE:
+            return
+        skip = (a["customers"][0]["email"] if a.get("customers") else "")
+        what = f"{_when(a['start'], a['end'])} {a['type']}"
+        data = {"slot": _slot_of(a), "skip_email": skip}
+        if settings(bid)["mode"] == "ask":
+            _log(bid, "cancelled", "proposed", f"You cancelled {what}: {_preview(bid, _slot_of(a), skip)}?", data=data)
+            return
+        aid = _log(bid, "cancelled", "done", f"You cancelled {what}.", data=data)
+        _soon(lambda: _locked(bid, lambda c: offer_slot(bid, _slot_of(a), 1, skip, aid, c)))
+    except Exception:  # noqa: BLE001
+        log.exception("waiting list after a cancel failed")
+
+
+def _locked(bid: uuid.UUID, fn: Callable[[gcal.Client], Any]) -> Any:
+    with _lock(bid):
+        return fn(gcal.Client(bid))
+
+
+# -- the owner's answers to proposals, and undo -------------------------------------------------------------------
+def confirm(bid: uuid.UUID, aid: uuid.UUID, client: Optional[gcal.Client] = None) -> Dict[str, Any]:
+    a = action(bid, aid)
+    if a is None or a["status"] != "proposed":
+        raise AppError(404, "not_found", "no such proposal waiting for you")
+    business = store.business(bid)
+    now = P.now_local(business["time_zone"])
+    with _lock(bid):
+        client = client or gcal.Client(bid)
+        if a["kind"] == "declined":
+            appt = store.appointment(bid, uuid.UUID(a["data"]["appointment_id"]))
+            if appt is None or appt["status"] != "booked" or _dt(appt["start"]) <= now:
+                _update(a["id"], status="stale")
+                raise AppError(409, "changed", "that booking was changed since; nothing was done")
+            _update(a["id"], status="done")
+            _free_declined(bid, appt, a["data"]["email"], a["id"], client)
+        else:
+            slot = a["data"]["slot"]
+            if _dt(slot["start"]) - now < TOO_LATE:
+                _update(a["id"], status="stale")
+                raise AppError(409, "changed", "that slot starts too soon to offer now; nothing was done")
+            _update(a["id"], status="done")
+            offer_slot(bid, slot, 1, a["data"].get("skip_email"), a["id"], client)
+    return {"action": action(bid, aid), "followed_by": _tree(a["id"])}
+
+
+def dismiss(bid: uuid.UUID, aid: uuid.UUID) -> Dict[str, Any]:
+    a = action(bid, aid)
+    if a is None or a["status"] != "proposed":
+        raise AppError(404, "not_found", "no such proposal waiting for you")
+    _update(a["id"], status="dismissed")
+    return {"action": action(bid, aid)}
+
+
+def _tree(aid: str) -> List[Dict[str, Any]]:
+    out = []
+    for c in _children(aid):
+        out.append(c)
+        out += _tree(c["id"])
+    return out
+
+
+def _plan_undo(bid: uuid.UUID, a: Dict[str, Any]) -> Dict[str, Any]:
+    """What undoing action `a` does: {can, why, words, emails, steps}."""
+    no = lambda why: {"can": False, "why": why, "words": f"Can't undo: {why}.", "emails": []}  # noqa: E731
+    if a["kind"] not in UNDOABLE or a["status"] != "done":
+        return no("only a step that was done can be undone, once")
+    offers = [o for c in [a] + _tree(a["id"]) for o in _offers_of_action(c["id"])]
+    taken = [o for o in offers if o["status"] == "taken"]
+    if a["kind"] == "offer":                         # only its own offer counts here
+        offers = _offers_of_action(a["id"])
+        taken = [o for o in offers if o["status"] == "taken"]
+    if taken:
+        w = _one_waiting(taken[0]["taken_by"]) or {}
+        return no(f"{w.get('name') or w.get('email', 'someone')} took {_when(taken[0]['start'])}; undo that "
+                  f"booking first")
+    open_ = [o for o in offers if o["status"] == "open"]
+    invited = [p for o in open_ for p in _people(o["id"], "invited")]
+    emails = [{"email": p["email"], "name": p["name"], "what": "cancellation"} for p in invited]
+    words = ([f"Withdraws the offer{'s' if len(open_) > 1 else ''} still open"] if open_ else [])
+    if a["kind"] == "free_slot":
+        appt = store.appointment(bid, uuid.UUID(a["data"]["appointment_id"]))
+        if appt is None or appt["status"] != "declined":
+            return no("that booking was changed since")
+        who = appt["customers"][0].get("name") or appt["customers"][0]["email"] if appt["customers"] else "the"
+        words.append(f"brings back {who}'s {_when(appt['start'])} booking ({who} isn't emailed)")
+    elif a["kind"] == "book":
+        appt = store.appointment(bid, uuid.UUID(a["data"]["appointment_id"])) if a["data"].get("appointment_id") else None
+        if appt is None or appt["status"] != "booked":
+            return no("that booking was changed since")
+        c = appt["customers"][0] if appt["customers"] else {"email": "", "name": "the customer"}
+        who = c.get("name") or c["email"]
+        if a["data"].get("moved_from"):
+            words.append(f"moves {who} back to {_when(a['data']['moved_from']['start'])}")
+            emails.append({"email": c["email"], "name": who, "what": "update: new time"})
+        else:
+            words.append(f"cancels {who}'s {_when(appt['start'])} booking")
+            emails.append({"email": c["email"], "name": who, "what": "cancellation"})
+        words.append(f"{who} goes back on the waiting list; the slot isn't offered again")
+    words_s = "; ".join(words)
+    return {"can": True, "why": None, "words": (words_s[0].upper() + words_s[1:] + ". " + _email_words(emails)),
+            "emails": emails, "open": open_}
+
+
+def undo_preview(bid: uuid.UUID, aid: uuid.UUID) -> Dict[str, Any]:
+    a = action(bid, aid)
+    if a is None:
+        raise AppError(404, "not_found", "no such action")
+    plan = _plan_undo(bid, a)
+    return {k: v for k, v in plan.items() if k != "open"}
+
+
+def undo(bid: uuid.UUID, aid: uuid.UUID, client: Optional[gcal.Client] = None) -> Dict[str, Any]:
+    from app.enduser import appointments_api as A
+    a = action(bid, aid)
+    if a is None:
+        raise AppError(404, "not_found", "no such action")
+    with _lock(bid):
+        client = client or gcal.Client(bid)
+        plan = _plan_undo(bid, a)
+        if not plan["can"]:
+            raise AppError(409, "cant_undo", plan["words"])
+        for o in plan["open"]:
+            _withdraw(bid, o, client)
+        if a["kind"] == "free_slot":
+            appt = store.appointment(bid, uuid.UUID(a["data"]["appointment_id"]))
+            _retrying(bid, lambda: A.book_internal(bid, {**appt, "status": "booked"}))
+        elif a["kind"] == "book":
+            appt_id = uuid.UUID(a["data"]["appointment_id"])
+            if a["data"].get("moved_from"):
+                _retrying(bid, lambda: A.move_internal(bid, appt_id, a["data"]["moved_from"]))
+            else:
+                _retrying(bid, lambda: A.cancel_internal(bid, appt_id))
+            _set_waiting(a["data"]["waitlist_id"], "waiting")
+            with db.pool().connection() as conn:             # the slot is free again (not offered again)
+                conn.execute("UPDATE app_offers SET status = 'withdrawn' WHERE id = %s",
+                             (uuid.UUID(a["data"]["offer_id"]),))
+        _update(a["id"], status="undone")
+        uid = _log(bid, "undo", "done", "Undone: " + plan["words"], plan["emails"], {"action_id": a["id"]},
+                   undo_of=a["id"])
+    return {"undone": action(bid, aid), "undo": action(bid, uuid.UUID(uid))}
+
+
+# -- reading the calendars and acting -----------------------------------------------------------------------------
+def _handle(bid: uuid.UUID, e: Dict[str, Any], links: Dict[str, str], client: gcal.Client) -> None:
+    if e.get("status") == "cancelled":               # deleted (by us, or by hand: step 4); nothing to answer
+        return
+    eid = e.get("id", "")
+    with db.pool().connection() as conn:
+        row = conn.execute("SELECT p.offer_id FROM app_offer_people p JOIN app_offers o ON o.id = p.offer_id WHERE "
+                           "o.business_id = %s AND p.event_id = %s", (bid, eid)).fetchone()
+    changed = watch.answers(bid, e)
+    if row:
+        for email, answer in changed:
+            p = next((x for x in _people(row[0]) if x["email"] == email), None)
+            if p:
+                _on_offer_answer(bid, str(row[0]), p, answer, client)
+        return
+    key = links.get(eid, "")
+    if key.startswith("appt:"):
+        for email, answer in changed:
+            if answer == "declined":
+                _on_appt_decline(bid, uuid.UUID(key.split(":", 1)[1]), email, client)
+
+
+def react(bid: uuid.UUID, client: Optional[gcal.Client] = None) -> Dict[str, Any]:
+    """Watches kept up, what changed read and acted on, offers past their limit moved on (one at a time)."""
+    with _lock(bid):
+        client = client or gcal.Client(bid)
+        kept = watch.ensure(bid, client)
+        items, _ = watch.pull(bid, client)
+        with db.pool().connection() as conn:
+            links = dict(conn.execute("SELECT event_id, key FROM app_event_links WHERE business_id = %s",
+                                      (bid,)).fetchall())
+        for _, _, e in kept["new_events"] + items:
+            try:
+                _handle(bid, e, links, client)
+            except Exception:  # noqa: BLE001 - one event never stops the others
+                log.exception("automation on event %s failed", e.get("id"))
+        expired = expire(bid, client)
+    return {"events": len(items) + len(kept["new_events"]), "new_channels": len(kept["channels"]),
+            "watch_errors": kept["errors"], "expired": expired}
+
+
+def kick(bid: uuid.UUID) -> None:
+    """Something changed in a calendar of this business (a push notification): react in the background."""
+    _soon(lambda: react(bid))
+
+
+def tick() -> Dict[str, Any]:
+    """Every business with a rule on (or offers open): watches kept up, changes read (in case a notification was
+    missed), offers past their limit moved on. One server at a time."""
+    out: Dict[str, Any] = {}
+    with db.pool().connection() as conn:
+        if not conn.execute("SELECT pg_try_advisory_lock(727302)").fetchone()[0]:
+            return {"skipped": "another server is running the automations"}
+        try:
+            for bid in businesses():
+                try:
+                    out[str(bid)] = react(bid)
+                except Exception:  # noqa: BLE001 - one business never stops the others
+                    log.exception("automations failed for %s", bid)
+                    out[str(bid)] = "error"
+        finally:
+            conn.execute("SELECT pg_advisory_unlock(727302)")
+    return out
+
+
+class Loop(threading.Thread):
+    def __init__(self) -> None:
+        super().__init__(daemon=True, name="automations")
+        self.stop = threading.Event()
+
+    def run(self) -> None:
+        while not self.stop.wait(TICK_SECONDS):
+            try:
+                tick()
+            except Exception:  # noqa: BLE001 - the database may be down; next tick tries again
+                log.exception("automations tick failed")

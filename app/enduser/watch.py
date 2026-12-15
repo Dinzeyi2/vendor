@@ -15,8 +15,8 @@ from __future__ import annotations
 import hashlib
 import secrets
 import uuid
-from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 from fastapi import Header, Response
@@ -27,6 +27,7 @@ from app.enduser.api import AppError, _db, router
 
 PATH = "/app/v1/google/push"
 TTL_SECONDS = 7 * 24 * 3600          # Google may grant less; the expiry it grants is stored
+RENEW_WITHIN = timedelta(days=1)     # a channel is replaced when it would expire within this
 
 
 def address() -> str:
@@ -88,48 +89,118 @@ def stop(business_id: uuid.UUID, client: Optional[gcal.Client] = None) -> int:
     return len(found)
 
 
-def start(business_id: uuid.UUID, client: Optional[gcal.Client] = None) -> Dict[str, Any]:
-    """Watches every calendar we created for the business (stopping its earlier channels first). What Google
-    refuses is reported per calendar, not raised."""
+def _channel(business_id: uuid.UUID, client: gcal.Client, cid: str, where: str) -> Dict[str, Any]:
+    ch_id, secret = uuid.uuid4(), secrets.token_urlsafe(32)
+    got = client.watch_events(cid, str(ch_id), where, secret, TTL_SECONDS)
+    expires = datetime.fromtimestamp(int(got["expiration"]) / 1000, timezone.utc) if got.get("expiration") else None
+    with db.pool().connection() as conn:
+        conn.execute("INSERT INTO app_watch_channels (id, business_id, calendar_id, resource_id, token_hash, "
+                     "expires_at) VALUES (%s, %s, %s, %s, %s, %s)",
+                     (ch_id, business_id, cid, got.get("resourceId", ""), _hash(secret), expires))
+    return {"channel": str(ch_id), "expires_at": expires}
+
+
+def ensure(business_id: uuid.UUID, client: Optional[gcal.Client] = None,
+           renew_within: timedelta = RENEW_WITHIN) -> Dict[str, Any]:
+    """Every calendar we created for the business has a channel that lasts more than `renew_within`: a calendar
+    created since (the Appointments calendar appears with the first booking) gets one, a channel about to expire
+    is replaced (the new one first, then the old one stopped). A calendar seen for the first time is listed once
+    for its sync token: a business's very first calendars record the guests' answers as they are (nothing is
+    acted on); a calendar added later passes its events on (`new_events`), so an answer given before its channel
+    existed still counts. What Google refuses is reported per calendar, not raised."""
     client = client or gcal.Client(business_id)
     where = address()
-    stop(business_id, client)
     labels = _labels(business_id)
-    channels, errors = [], []
+    tokens = _tokens(business_id)
+    first_ever = not tokens
+    now = datetime.now(timezone.utc)
+    active: Dict[str, List[Dict[str, Any]]] = {}
+    for ch in _active(business_id):
+        active.setdefault(ch["calendar_id"], []).append(ch)
+    channels, errors, new_events = [], [], []
     for cid, label in labels.items():
+        mine = active.pop(cid, [])
+        if any(c["expires_at"] is None or c["expires_at"] - now > renew_within for c in mine):
+            continue
         try:
-            _, token = client.changes(cid, None)
-            _save_token(business_id, cid, token)
-            ch_id, secret = uuid.uuid4(), secrets.token_urlsafe(32)
-            got = client.watch_events(cid, str(ch_id), where, secret, TTL_SECONDS)
+            if cid not in tokens:
+                items, token = client.changes(cid, None)
+                _save_token(business_id, cid, token)
+                if first_ever:
+                    baseline(business_id, items)
+                else:
+                    new_events += [(cid, label, e) for e in items]
+            made = _channel(business_id, client, cid, where)
         except gcal.CalendarError as exc:
             errors.append({"calendar": label, "status": exc.status, "error": str(exc)})
             continue
-        expires = datetime.fromtimestamp(int(got["expiration"]) / 1000, timezone.utc) if got.get("expiration") \
-            else None
+        channels.append({"calendar": label, **made})
+        _stop(client, mine)
+    for gone in active.values():                    # channels of calendars we no longer have
+        _stop(client, gone)
+    return {"address": where, "channels": channels, "errors": errors, "new_events": new_events}
+
+
+def _stop(client: gcal.Client, channels: List[Dict[str, Any]]) -> None:
+    for ch in channels:
+        try:
+            client.stop_channel(str(ch["id"]), ch["resource_id"])
+        except gcal.CalendarError:
+            pass                                    # it expires by itself; we refuse its notifications anyway
         with db.pool().connection() as conn:
-            conn.execute("INSERT INTO app_watch_channels (id, business_id, calendar_id, resource_id, token_hash, "
-                         "expires_at) VALUES (%s, %s, %s, %s, %s, %s)",
-                         (ch_id, business_id, cid, got.get("resourceId", ""), _hash(secret), expires))
-        channels.append({"calendar": label, "channel": str(ch_id), "expires_at": expires})
-    return {"address": where, "channels": channels, "errors": errors}
+            conn.execute("UPDATE app_watch_channels SET stopped_at = now() WHERE id = %s", (ch["id"],))
 
 
-def notified(channel_id: str, token: str, state: str, message: Optional[str]) -> bool:
-    """Records one notification; False (nothing recorded) for an unknown or stopped channel or a wrong token."""
+def start(business_id: uuid.UUID, client: Optional[gcal.Client] = None) -> Dict[str, Any]:
+    """Watches every calendar we created for the business afresh (its earlier channels stopped first)."""
+    client = client or gcal.Client(business_id)
+    address()
+    stop(business_id, client)
+    out = ensure(business_id, client)
+    return {k: v for k, v in out.items() if k != "new_events"}
+
+
+def baseline(business_id: uuid.UUID, items: List[Dict[str, Any]]) -> None:
+    """Records the guests' answers as they are now, without acting on them."""
+    for e in items:
+        answers(business_id, e)
+
+
+def answers(business_id: uuid.UUID, e: Dict[str, Any]) -> List[Tuple[str, str]]:
+    """Stores the guests' answers on event `e`; returns those that changed since last seen, as (email, answer),
+    for "accepted" and "declined" only. Atomic: two readers of the same change never both get it."""
+    out = []
+    for g in e.get("attendees") or []:
+        email, resp = (g.get("email") or "").lower(), g.get("responseStatus") or "needsAction"
+        if not email:
+            continue
+        with db.pool().connection() as conn:
+            row = conn.execute(
+                "INSERT INTO app_guest_answers (business_id, event_id, email, response) VALUES (%s, %s, %s, %s) "
+                "ON CONFLICT (business_id, event_id, email) DO UPDATE SET response = EXCLUDED.response, "
+                "updated_at = now() WHERE app_guest_answers.response <> EXCLUDED.response RETURNING response",
+                (business_id, e.get("id", ""), email, resp)).fetchone()
+        if row and resp in ("accepted", "declined"):
+            out.append((email, resp))
+    return out
+
+
+def notified(channel_id: str, token: str, state: str, message: Optional[str]) -> Optional[uuid.UUID]:
+    """Records one notification and returns its business; None (nothing recorded) for an unknown or stopped
+    channel or a wrong token."""
     try:
         ch = uuid.UUID(channel_id)
     except ValueError:
-        return False
+        return None
     with db.pool().connection() as conn:
-        row = conn.execute("SELECT token_hash FROM app_watch_channels WHERE id = %s AND stopped_at IS NULL",
-                           (ch,)).fetchone()
+        row = conn.execute("SELECT token_hash, business_id FROM app_watch_channels WHERE id = %s AND stopped_at "
+                           "IS NULL", (ch,)).fetchone()
         if not row or not secrets.compare_digest(row[0], _hash(token or "")):
-            return False
+            return None
         conn.execute("UPDATE app_watch_channels SET received = received + 1, last_state = %s, last_message = %s, "
                      "last_at = now() WHERE id = %s",
                      (state[:40], int(message) if (message or "").isdigit() else None, ch))
-    return True
+    return row[1]
 
 
 def status(business_id: uuid.UUID) -> Dict[str, Any]:
@@ -147,25 +218,33 @@ def _event(label: str, e: Dict[str, Any], keys: Dict[str, str]) -> Dict[str, Any
                           for a in e.get("attendees") or []]}
 
 
-def sync(business_id: uuid.UUID, client: Optional[gcal.Client] = None) -> Dict[str, Any]:
-    """What changed in each watched calendar since its last sync (and the sync tokens moved on)."""
-    client = client or gcal.Client(business_id)
+def pull(business_id: uuid.UUID, client: gcal.Client) -> Tuple[List[Tuple[str, str, Dict[str, Any]]], List[str]]:
+    """The events changed in each watched calendar since its last sync, as (calendar id, label, event), and the
+    calendars whose sync token Google no longer accepted (listed again in full: only answers that changed count,
+    so nothing is acted on twice). The sync tokens move on."""
     labels = _labels(business_id)
-    with db.pool().connection() as conn:
-        keys = dict(conn.execute("SELECT event_id, key FROM app_event_links WHERE business_id = %s",
-                                 (business_id,)).fetchall())
-    changed, restarted, tokens = [], [], _tokens(business_id)
-    for cid, token in tokens.items():
+    out, restarted = [], []
+    for cid, token in _tokens(business_id).items():
         label = labels.get(cid, cid)
         try:
             items, nxt = client.changes(cid, token)
         except gcal.Gone:
-            restarted.append(label)                 # the token expired: start again from the full listing
-            _, nxt = client.changes(cid, None)
-            items = []
+            restarted.append(label)
+            items, nxt = client.changes(cid, None)
         _save_token(business_id, cid, nxt)
-        changed += [_event(label, e, keys) for e in items]
-    return {"changed": changed, "restarted": restarted,
+        out += [(cid, label, e) for e in items]
+    return out, restarted
+
+
+def sync(business_id: uuid.UUID, client: Optional[gcal.Client] = None) -> Dict[str, Any]:
+    """What changed in each watched calendar since its last sync (the operator's view; nothing is acted on)."""
+    client = client or gcal.Client(business_id)
+    labels, tokens = _labels(business_id), _tokens(business_id)
+    with db.pool().connection() as conn:
+        keys = dict(conn.execute("SELECT event_id, key FROM app_event_links WHERE business_id = %s",
+                                 (business_id,)).fetchall())
+    items, restarted = pull(business_id, client)
+    return {"changed": [_event(label, e, keys) for _, label, e in items], "restarted": restarted,
             "not_watched": sorted(label for cid, label in labels.items() if cid not in tokens)}
 
 
@@ -192,6 +271,10 @@ def operator(action: str, email: str) -> Dict[str, Any]:
 def google_push(x_goog_channel_id: str = Header(default=""), x_goog_channel_token: str = Header(default=""),
                 x_goog_resource_state: str = Header(default=""), x_goog_message_number: str = Header(default="")):
     """Google's push notification for a watched calendar (no session: the channel's own token is the proof)."""
-    if not _db(notified, x_goog_channel_id, x_goog_channel_token, x_goog_resource_state, x_goog_message_number):
+    bid = _db(notified, x_goog_channel_id, x_goog_channel_token, x_goog_resource_state, x_goog_message_number)
+    if bid is None:
         raise AppError(404, "unknown_channel", "no such channel")
+    if x_goog_resource_state == "exists":            # something changed: read it and act (in the background)
+        from app.enduser import automations
+        automations.kick(bid)
     return Response(status_code=204)

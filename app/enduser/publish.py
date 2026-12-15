@@ -93,6 +93,8 @@ def publish(business_id: uuid.UUID, schedule_id: uuid.UUID, client: gcal.Client,
         raise ValueError("this schedule can't be published")
     staff, rooms = _owners(business_id)
     appts = store.appointments(business_id, sched["from"], sched["to"])
+    quiet = {f"appt:{a['id']}" for a in store.appointments(business_id, sched["from"], sched["to"], False)
+             if a["status"] == "declined"}            # the customer declined: they know, never told again
     invited = {a["id"]: bool(a["invited_at"]) for a in appts}
     owners = {("staff", s["id"]): s for s in staff if s["active"]} | {("room", r["id"]): r for r in rooms}
     if any(a.get("customers") for a in appts):          # the customers' own calendar
@@ -176,7 +178,7 @@ def publish(business_id: uuid.UUID, schedule_id: uuid.UUID, client: gcal.Client,
     def drop(key: str) -> None:
         link = links[key]
         kind = {"appt": "business", "staff": "staff", "room": "room"}.get(key.split(":", 1)[0], "room")
-        send = send_for(kind, "delete", mode)
+        send = "none" if key in quiet else send_for(kind, "delete", mode)
         client.delete_event(link["calendar_id"], link["event_id"], send)
         store.drop_link(business_id, key)
         guests = link.get("guests")

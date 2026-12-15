@@ -330,6 +330,10 @@ GET /app/v1/needs-you
   {"kind": "left_open", "absence_id": "absence-res-chair-1-20260303T0000",
    "words": "Tue 3 Mar 09:00 exam is left open (Chair 1 is unavailable)."},
   {"kind": "publish_failed", "words": "The last calendar update failed: ...", "job_id": "..."},
+  {"kind": "automation_proposed", "action_id": "...",
+   "words": "Anna Test declined Tue 3 Mar 13:00-13:45 cleaning. Free it (Anna Test isn't emailed) and offer it to Ben Test?",
+   "action": {"confirm": {"method": "POST", "path": "/app/v1/actions/.../confirm"},
+              "dismiss": {"method": "POST", "path": "/app/v1/actions/.../dismiss"}}},
   {"kind": "ai_limit", "words": "Today's 100 plain-English requests are used; they come back tomorrow. Everything can still be changed by hand."}]}
 ```
 
@@ -363,6 +367,59 @@ fewest changes (the staff whose shifts change are emailed).
   {"option": 0}`.
 - `POST /app/v1/appointments` (a given time), `PATCH /app/v1/appointments/{id}` (move), `DELETE
   /app/v1/appointments/{id}` (cancel).
+
+## 11. The waiting list (acting on declines and cancels)
+
+When a customer declines their invite in their calendar, or the owner cancels a booking, the slot is offered to
+the waiting list: an invite ("Offer: ...") to the first 1-3 people who fit it, in the order they joined. The first
+"Yes" gets it (booked like any booking: the rules are checked, the fewest changes); the others are told it's gone.
+"No", or no reply in time, goes to the next people. A customer who declined isn't emailed when their booking is
+freed (they know). Someone giving up a later booking (`move_from`) is moved, and their old time is offered on, up to
+3 offers in a chain.
+
+```
+GET /app/v1/automations
+200 {"automations": [{"rule": "waitlist", "mode": "off", "batch": 1, "reply_minutes": 120,
+                      "words": "Waiting list: off. A declined or cancelled booking is left as it is."}]}
+
+PUT /app/v1/automations/waitlist {"mode": "ask", "batch": 2, "reply_minutes": 60}
+200 {"rule": "waitlist", "mode": "ask", "batch": 2, "reply_minutes": 60,
+     "words": "Waiting list: when a customer declines or you cancel a booking, I ask you first, then offer the slot to the first 2 people on the waiting list who fit it (1 hour to reply, 30 minutes when it's less than 3 hours away). First yes gets it."}
+```
+
+`mode`: `off`, `ask` (each time, a proposal in needs-you: confirm or dismiss; what follows goes on by itself) or
+`auto`. `batch` 1-3, `reply_minutes` 15-1440 (30 minutes when the slot is under 3 hours away; never past its start).
+
+```
+POST /app/v1/waitlist {"email": "...", "name": "Cara Test", "type": "cleaning", "days": ["TU"],
+                       "from_time": "12:00", "to_time": "17:00", "first_day": "2027-01-04", "last_day": null,
+                       "move_from": null}
+201 {"id": "...", "status": "waiting", ...}
+GET /app/v1/waitlist                 -> {"waitlist": [...]}   (waiting or offered, in order)
+DELETE /app/v1/waitlist/{id}
+```
+
+Everything it does is in the log, newest first, each step with who was emailed and whether it can be undone:
+
+```
+GET /app/v1/actions
+200 {"actions": [
+  {"id": "...", "kind": "book", "status": "done", "undo": true,
+   "words": "Cara Test said yes: booked Tue 3 Mar 13:00-13:45 cleaning. Emails: Cara Test <...> (invite); Ben Test <...> (cancellation: taken).",
+   "emails": [...], "parent_id": "..."},
+  {"kind": "offer", "status": "done", "undo": true,
+   "words": "Offered Tue 3 Mar 13:00-13:45 cleaning to Ben Test, Cara Test (reply by Sun 1 Mar 10:00). Emails: Ben Test <...> (offer); Cara Test <...> (offer)."},
+  {"kind": "free_slot", "status": "done", "undo": true, "words": "Freed Tue 3 Mar 13:00-13:45 cleaning (Anna Test declined; not emailed)."},
+  {"kind": "declined", "status": "done", "undo": false, "words": "Anna Test declined Tue 3 Mar 13:00-13:45 cleaning."}]}
+
+POST /app/v1/actions/{id}/confirm     (a proposal, ask mode)   409 changed: what it was about changed since
+POST /app/v1/actions/{id}/dismiss
+GET  /app/v1/actions/{id}/undo        -> {"can": true, "words": "Cancels Cara Test's Tue 3 Mar 13:00 booking; Cara Test goes back on the waiting list; the slot isn't offered again. Emails: Cara Test <...> (cancellation).", "emails": [...]}
+POST /app/v1/actions/{id}/undo        409 cant_undo: "Can't undo: Cara Test took Tue 3 Mar 13:00; undo that booking first."
+```
+
+Show the undo preview's `words` before the owner presses Undo: emails that were sent can't be unsent, so undoing
+sends the correction.
 
 ## Limits
 

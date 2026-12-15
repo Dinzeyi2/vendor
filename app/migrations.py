@@ -622,6 +622,93 @@ CREATE TABLE app_calendar_sync (
 );
 """
 
+V23_ENDUSER_AUTOMATIONS = """
+-- End-user app: acting on what happens. A customer who declines their invite frees the slot ('declined': cancelled
+-- without telling them, they know) and the slot is offered to the waiting list: an invite to the first N fitting
+-- people, first "Yes" books it, the others are told it's gone; "No" or no reply by the limit goes to the next.
+-- Each rule runs in a mode (off, ask first, automatic); every action is logged with what undoing it does.
+ALTER TABLE app_appointments DROP CONSTRAINT app_appointments_status_check;
+ALTER TABLE app_appointments ADD CONSTRAINT app_appointments_status_check
+    CHECK (status IN ('booked', 'cancelled', 'declined'));
+CREATE TABLE app_automations (
+    business_id   UUID NOT NULL REFERENCES app_businesses (id) ON DELETE CASCADE,
+    rule          TEXT NOT NULL CHECK (rule IN ('waitlist')),
+    mode          TEXT NOT NULL DEFAULT 'off' CHECK (mode IN ('off', 'ask', 'auto')),
+    batch         INTEGER NOT NULL DEFAULT 1 CHECK (batch BETWEEN 1 AND 3),
+    reply_minutes INTEGER NOT NULL DEFAULT 120 CHECK (reply_minutes BETWEEN 15 AND 1440),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (business_id, rule)
+);
+CREATE TABLE app_waitlist (
+    id          UUID PRIMARY KEY,
+    business_id UUID NOT NULL REFERENCES app_businesses (id) ON DELETE CASCADE,
+    email       TEXT NOT NULL,
+    name        TEXT,
+    type        TEXT NOT NULL,
+    days        TEXT[],                        -- weekday codes (MO..SU); NULL: any day
+    from_time   TIME,                          -- NULL: any time
+    to_time     TIME,
+    first_day   DATE,                          -- NULL: from today
+    last_day    DATE,                          -- NULL: no end
+    move_from   UUID,                          -- their booking they'd give up for an earlier one
+    status      TEXT NOT NULL DEFAULT 'waiting' CHECK (status IN ('waiting', 'offered', 'booked', 'removed')),
+    booked      UUID,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX app_waitlist_business ON app_waitlist (business_id, created_at) WHERE status IN ('waiting', 'offered');
+CREATE TABLE app_actions (
+    id          UUID PRIMARY KEY,
+    business_id UUID NOT NULL REFERENCES app_businesses (id) ON DELETE CASCADE,
+    rule        TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    status      TEXT NOT NULL CHECK (status IN ('proposed', 'done', 'failed', 'undone', 'dismissed', 'stale')),
+    words       TEXT NOT NULL,
+    emails      JSONB NOT NULL DEFAULT '[]',
+    data        JSONB NOT NULL DEFAULT '{}',
+    parent_id   UUID,
+    undo_of     UUID,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX app_actions_business ON app_actions (business_id, created_at DESC);
+CREATE TABLE app_offers (
+    id          UUID PRIMARY KEY,
+    business_id UUID NOT NULL REFERENCES app_businesses (id) ON DELETE CASCADE,
+    action_id   UUID NOT NULL,
+    type        TEXT NOT NULL,
+    start_at    TIMESTAMP NOT NULL,            -- the business's local wall-clock time
+    end_at      TIMESTAMP NOT NULL,
+    room_id     UUID,
+    depth       INTEGER NOT NULL DEFAULT 1,    -- 1: freed by a decline or cancel; 2-3: freed by someone moving up
+    skip_email  TEXT,                          -- who freed it (never offered it back)
+    status      TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'taken', 'nobody', 'withdrawn')),
+    expires_at  TIMESTAMP,                     -- the current invites' reply limit (local time)
+    taken_by    UUID,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX app_offers_open ON app_offers (business_id) WHERE status = 'open';
+CREATE TABLE app_offer_people (
+    offer_id    UUID NOT NULL REFERENCES app_offers (id) ON DELETE CASCADE,
+    waitlist_id UUID NOT NULL,
+    email       TEXT NOT NULL,
+    calendar_id TEXT,
+    event_id    TEXT,
+    status      TEXT NOT NULL DEFAULT 'invited'
+                CHECK (status IN ('invited', 'accepted', 'declined', 'expired', 'lost', 'withdrawn', 'failed')),
+    invited_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (offer_id, waitlist_id)
+);
+CREATE INDEX app_offer_people_event ON app_offer_people (event_id);
+CREATE TABLE app_guest_answers (
+    business_id UUID NOT NULL REFERENCES app_businesses (id) ON DELETE CASCADE,
+    event_id    TEXT NOT NULL,
+    email       TEXT NOT NULL,
+    response    TEXT NOT NULL,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (business_id, event_id, email)
+);
+"""
+
 V16_ENDUSER_BUSINESS_NAME = """
 -- End-user app: the business name the owner sets (at sign-up or later; until then "<name>'s business",
 -- name_set false), the calendar names we last wrote (renamed in Google when the business is renamed), and a
@@ -656,6 +743,7 @@ MIGRATIONS: List[Tuple[int, str, str]] = [
     (20, "enduser_ai_limit", V20_ENDUSER_AI_LIMIT),
     (21, "enduser_unavailable", V21_ENDUSER_UNAVAILABLE),
     (22, "enduser_watch", V22_ENDUSER_WATCH),
+    (23, "enduser_automations", V23_ENDUSER_AUTOMATIONS),
 ]
 
 
