@@ -196,7 +196,8 @@ def _slots(request: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def _fixed_now(bid: uuid.UUID, sched: Dict[str, Any], setup) -> List[Dict[str, Any]]:
-    """The fixed-hours slots the current hours give this schedule's days (absences' left-open slots out)."""
+    """The fixed-hours slots the current hours give this schedule's days (absences' left-open slots, and those
+    on a resource unavailable then, out)."""
     from app.scheduling.problem import with_templates
     business, staff, rooms, hours = setup
     first, last = _d(sched["from"]), _d(sched["to"])
@@ -206,8 +207,7 @@ def _fixed_now(bid: uuid.UUID, sched: Dict[str, Any], setup) -> List[Dict[str, A
     except OperationError:
         return []
     found = store.absences(bid, first, last)
-    gone = {_key(x) for a in found for x in a.get("left_open", [])}
-    return [x for x in _slots({k: v for k, v in req.items() if k != "slots"}) if _key(x) not in gone]
+    return [x for x in _slots({k: v for k, v in req.items() if k != "slots"}) if AB.keep_slot(x, found)]
 
 
 def _fixed_in(sched: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -368,10 +368,11 @@ def needs_you(bid: uuid.UUID) -> List[Dict[str, Any]]:
     if ai["used"] >= ai["limit"]:
         items.append({"kind": "ai_limit", "words": f"Today's {ai['limit']} plain-English requests are used; they "
                       "come back tomorrow. Everything can still be changed by hand."})
-    names = {s["ref"]: s["name"] for s in store.list_items("staff", bid)}
+    names = {x["ref"]: x["name"] for kind in ("staff", "rooms") for x in store.list_items(kind, bid)}
     for a in store.absences(bid, today, None):
+        who = names.get(a["resource"], a["resource"])
         for x in a.get("left_open", []):
             items.append({"kind": "left_open", "absence_id": a["id"],
                           "words": f"{P._fmt(datetime.fromisoformat(x['start']))} {x.get('type') or 'slot'} is left "
-                                   f"open ({names.get(a['person'], a['person'])} is out)."})
+                                   f"open ({who} is {'out' if a['kind'] == AB.STAFF else 'unavailable'})."})
     return items

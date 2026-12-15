@@ -146,10 +146,12 @@ def place(*, business: Dict[str, Any], rooms: List[Dict[str, Any]], hours: List[
           kind: str, length: Optional[int], w0: datetime, w1: datetime, room_ids: Optional[List[str]],
           group: Optional[str], preferred: Optional[str], preferred_why: str = "",
           names: Optional[Dict[str, str]] = None, budget: float = BUDGET_SECONDS,
-          now: Optional[datetime] = None, part: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+          now: Optional[datetime] = None, part: Optional[Dict[str, str]] = None,
+          closed_for: Optional[Callable[[Dict[str, Any]], List[Dict[str, Any]]]] = None) -> Dict[str, Any]:
     """{"options": [...], "why": [...], "tried": n}. `schedule_for(day)` is the published schedule covering a day,
     `rules_for(schedule)` the rules it was built with (the same rules a repair of it uses, absences included).
-    `part` ({name, from, to}, e.g. the afternoon 12:00-17:00) narrows every day of the window to those hours."""
+    `part` ({name, from, to}, e.g. the afternoon 12:00-17:00) narrows every day of the window to those hours.
+    `closed_for(schedule)`: the resources unavailable then ([{resource, from, to}], absences.closures): taken."""
     started = time.monotonic()
     names = names or {}
     who = lambda ref: names.get(ref, ref)  # noqa: E731
@@ -214,7 +216,9 @@ def place(*, business: Dict[str, Any], rooms: List[Dict[str, Any]], hours: List[
             d0, d1 = max(w0, datetime.combine(day, datetime.min.time())), min(w1, datetime.combine(day + timedelta(days=1), datetime.min.time()))
             taken = [{"resource": x["resource"], "start": x["start"], "end": x["end"]} for x in slots
                      if x.get("resource") in refs and (assign.get(x["id"]) or x.get("required", True))]
-            out = F.free_slots({"resources": refs, "bookings": taken, "slot_length": n, "step": STEP_MINUTES,
+            shut = [{"resource": c["resource"], "start": c["from"], "end": c["to"]}
+                    for c in (closed_for(got) if closed_for else []) if c["resource"] in refs]
+            out = F.free_slots({"resources": refs, "bookings": taken + shut, "slot_length": n, "step": STEP_MINUTES,
                                  "window": {"start": d0.isoformat(), "end": d1.isoformat()},
                                  "open_hours": [{"days": h["days"], "from": open0.strftime("%H:%M"),
                                                  "to": "24:00" if open1.date() > day else open1.strftime("%H:%M")}],
@@ -232,7 +236,12 @@ def place(*, business: Dict[str, Any], rooms: List[Dict[str, Any]], hours: List[
                 day_why.setdefault(day, []).append((True, f"{say} is closed ({closed[0]['why']})"))
             else:
                 a, b = max(w0, open0), min(w1, open1)
-                rooms_w = "; ".join(f"{room_of_ref[r]['name']} is taken {_taken(taken, r, a, b)}" for r in refs)
+                def room_w(r):
+                    if any(datetime.fromisoformat(c["start"]) <= a and b <= datetime.fromisoformat(c["end"])
+                           for c in shut if c["resource"] == r):
+                        return f"{room_of_ref[r]['name']} is unavailable"
+                    return f"{room_of_ref[r]['name']} is taken {_taken(taken + shut, r, a, b)}"
+                rooms_w = "; ".join(room_w(r) for r in refs)
                 day_why.setdefault(day, []).append(
                     (True, f"no {n}-minute gap on {say} {a.strftime('%H:%M')}-{b.strftime('%H:%M')}: {rooms_w}"))
             day += timedelta(days=1)

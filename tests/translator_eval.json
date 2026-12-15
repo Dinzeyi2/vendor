@@ -1,5 +1,5 @@
 {
- "about": "Translator evaluation: plain English -> rule blocks. Blocks are compared without ids, order or default values. scripts/translator_eval.py runs it against a server. Cases in the clinic_appts context are appointment requests (APP_PLAN.md section 7 step C): they go to /v1/admin/app/chat-interpret and are compared on the request fields they list.",
+ "about": "Translator evaluation: plain English -> rule blocks. Blocks are compared without ids, order or default values. scripts/translator_eval.py runs it against a server. Cases in the clinic_appts and mobile_appts contexts (category appointments) are appointment requests (APP_PLAN.md section 7 step C): they go to /v1/admin/app/chat-interpret and are compared on the request fields they list.",
  "contexts": {
   "dental": {
    "people": [
@@ -393,6 +393,124 @@
       "Hana"
      ],
      "room": "Northside 1"
+    }
+   ],
+   "resources": [
+    {
+     "id": "downtown-1",
+     "name": "Downtown 1",
+     "type": "chair",
+     "location": "Downtown"
+    },
+    {
+     "id": "downtown-2",
+     "name": "Downtown 2",
+     "type": "chair",
+     "location": "Downtown"
+    },
+    {
+     "id": "x-ray",
+     "name": "X-ray machine",
+     "type": "machine",
+     "location": "Downtown"
+    }
+   ]
+  },
+  "mobile_appts": {
+   "today": "2026-12-10",
+   "time_zone": "America/New_York",
+   "types": [
+    {
+     "type": "detail",
+     "bookable": true,
+     "length_minutes": 120,
+     "hours": "Mon-Sat 08:00-18:00"
+    },
+    {
+     "type": "wash",
+     "bookable": true,
+     "length_minutes": 45,
+     "hours": "Mon-Sat 08:00-18:00"
+    }
+   ],
+   "staff": [
+    {
+     "id": "marco",
+     "name": "Marco",
+     "skills": [
+      "detailer"
+     ]
+    },
+    {
+     "id": "priya",
+     "name": "Priya",
+     "skills": [
+      "detailer"
+     ]
+    },
+    {
+     "id": "sam",
+     "name": "Sam",
+     "skills": [
+      "driver"
+     ]
+    }
+   ],
+   "resources": [
+    {
+     "id": "van-1",
+     "name": "Van 1",
+     "type": "van"
+    },
+    {
+     "id": "van-2",
+     "name": "Van 2",
+     "type": "van"
+    },
+    {
+     "id": "blue-car",
+     "name": "Blue car",
+     "type": "car"
+    },
+    {
+     "id": "washer",
+     "name": "Pressure washer",
+     "type": "machine"
+    },
+    {
+     "id": "bay-1",
+     "name": "Bay 1",
+     "type": "bay"
+    },
+    {
+     "id": "bay-2",
+     "name": "Bay 2",
+     "type": "bay"
+    }
+   ],
+   "customers": [
+    {
+     "id": "c1",
+     "name": "Lena Test",
+     "email": "mpakaobed90+test15@gmail.com"
+    },
+    {
+     "id": "c2",
+     "name": "Omar Test",
+     "email": "mpakaobed90+test16@gmail.com"
+    }
+   ],
+   "appointments": [
+    {
+     "id": "a1",
+     "customer": "c1",
+     "type": "detail",
+     "start": "2026-12-14T09:00",
+     "end": "2026-12-14T11:00",
+     "staff": [
+      "Marco"
+     ],
+     "room": "Van 1"
     }
    ]
   }
@@ -2070,6 +2188,216 @@
    "text": "What's the weather like tomorrow?",
    "expect": {
     "status": "not_understood"
+   }
+  },
+  {
+   "id": "ap-unavail-chair",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Downtown 2 is closed Monday",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "absence",
+     "resource": "downtown-2",
+     "from_day": "2026-12-14",
+     "to_day": "2026-12-14"
+    }
+   }
+  },
+  {
+   "id": "ap-unavail-machine",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "The X-ray machine is broken tomorrow morning",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "absence",
+     "resource": "x-ray",
+     "from_day": "2026-12-11",
+     "to_day": "2026-12-11",
+     "part": "morning"
+    }
+   }
+  },
+  {
+   "id": "ap-unavail-chair-range",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Downtown 1 is being repainted from the 21st to the 23rd",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "absence",
+     "resource": "downtown-1",
+     "from_day": "2026-12-21",
+     "to_day": "2026-12-23"
+    }
+   }
+  },
+  {
+   "id": "ap-unavail-which-chair",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "One of the chairs is out of order on Friday",
+   "expect": {
+    "status": "needs_answers",
+    "asks_about": "chair"
+   }
+  },
+  {
+   "id": "mo-van-shop",
+   "category": "appointments",
+   "context": "mobile_appts",
+   "text": "Van 1 is in the shop Monday",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "absence",
+     "resource": "van-1",
+     "from_day": "2026-12-14",
+     "to_day": "2026-12-14"
+    }
+   }
+  },
+  {
+   "id": "mo-car-week",
+   "category": "appointments",
+   "context": "mobile_appts",
+   "text": "The blue car broke down, it's out all next week",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "absence",
+     "resource": "blue-car",
+     "from_day": "2026-12-14",
+     "to_day": "2026-12-20"
+    }
+   }
+  },
+  {
+   "id": "mo-washer-afternoon",
+   "category": "appointments",
+   "context": "mobile_appts",
+   "text": "The pressure washer is being repaired Tuesday afternoon",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "absence",
+     "resource": "washer",
+     "from_day": "2026-12-15",
+     "to_day": "2026-12-15",
+     "part": "afternoon"
+    }
+   }
+  },
+  {
+   "id": "mo-bay-from-2pm",
+   "category": "appointments",
+   "context": "mobile_appts",
+   "text": "Bay 2 is closed for cleaning Wednesday from 2pm",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "absence",
+     "resource": "bay-2",
+     "from_day": "2026-12-16",
+     "to_day": "2026-12-16",
+     "part": "14:00-24:00"
+    }
+   }
+  },
+  {
+   "id": "mo-staff-sick",
+   "category": "appointments",
+   "context": "mobile_appts",
+   "text": "Marco is sick today",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "absence",
+     "staff": "marco",
+     "from_day": "2026-12-10",
+     "to_day": "2026-12-10"
+    }
+   }
+  },
+  {
+   "id": "mo-staff-morning",
+   "category": "appointments",
+   "context": "mobile_appts",
+   "text": "Priya is off Monday morning",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "absence",
+     "staff": "priya",
+     "from_day": "2026-12-14",
+     "to_day": "2026-12-14",
+     "part": "morning"
+    }
+   }
+  },
+  {
+   "id": "mo-which-van",
+   "category": "appointments",
+   "context": "mobile_appts",
+   "text": "The van is in the shop tomorrow",
+   "expect": {
+    "status": "needs_answers",
+    "asks_about": "van"
+   }
+  },
+  {
+   "id": "mo-which-van-answered",
+   "category": "appointments",
+   "context": "mobile_appts",
+   "text": "The van is in the shop tomorrow",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "absence",
+     "resource": "van-2",
+     "from_day": "2026-12-11",
+     "to_day": "2026-12-11"
+    }
+   },
+   "answers": [
+    {
+     "question": "Which van?",
+     "answer": "Van 2"
+    }
+   ]
+  },
+  {
+   "id": "mo-unknown-truck",
+   "category": "appointments",
+   "context": "mobile_appts",
+   "text": "The truck is out Friday",
+   "expect": {
+    "status": "needs_answers",
+    "asks_about": "truck"
+   }
+  },
+  {
+   "id": "mo-no-days",
+   "category": "appointments",
+   "context": "mobile_appts",
+   "text": "Bay 1 is closed",
+   "expect": {
+    "status": "needs_answers",
+    "asks_about": "which days"
+   }
+  },
+  {
+   "id": "mo-nothing-named",
+   "category": "appointments",
+   "context": "mobile_appts",
+   "text": "It's broken until tomorrow night, we can't use it",
+   "expect": {
+    "status": "needs_answers",
+    "asks_about": "what"
    }
   }
  ]

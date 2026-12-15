@@ -12,7 +12,10 @@ Customers are only the owner's own +test addresses, so every email lands in the 
   4. absence:      three cleanings next Friday 15:00 on three chairs (+test11..13), then "<the hygienist of
                    +test11's> is sick next Friday": nobody can cover it, so it gets new times; slots of the fixed
                    hours nobody can take are listed too -> confirm (new times; those slots left open that day)
-  5. (--cancel)    take the absence back (the slots left open come back) and cancel everything it booked
+  5. a resource:   a cleaning next Monday 15:00 on Downtown 1 (+test14), then "Downtown 1 is closed on Monday
+                   afternoon": its fixed hours then are left open, the appointment gets new times elsewhere ->
+                   confirm; the customer is emailed exactly when the proposal said so
+  6. (--cancel)    take the absences back (the slots left open come back) and cancel everything it booked
 """
 from __future__ import annotations
 
@@ -145,6 +148,43 @@ def main() -> int:
             absences += [x["id"] for x in api("GET", "/app/v1/absences")[1].get("absences", []) if x["person"] == who]
     else:
         ok("absence: Friday 15:00 bookings staffed", False, f"{mine}")
+
+    # 5. a resource is unavailable
+    room = next(r for r in rooms if r["name"] == "Downtown 1")
+    st, out = api("POST", "/app/v1/appointments", {"type": "cleaning", "start": f"{monday}T15:00",
+                                                   "end": f"{monday}T15:45", "room_id": room["id"],
+                                                   "customers": [{"email": T(14), "name": "Test 14"}]})
+    mon_id = out.get("appointment", {}).get("id") if st == 201 else None
+    if mon_id:
+        booked.append(mon_id)
+        wait(api, out["job_id"]) if out.get("job_id") else None
+        st, out = say("Downtown 1 is closed on Monday afternoon")
+        unc = out.get("uncovered") or []
+        for x in out.get("left_open") or []:
+            print(f"  left open: {x}")
+        for u in unc:
+            print(f"  needs a new time: {u['words']} ({u['why']})")
+            for i, o in enumerate(u.get("options", [])):
+                print(f"     option {i}: {o['words']}" + (f" ({o['note']})" if o.get("note") else ""))
+        mine = next((u for u in unc if u.get("appointment_id") == mon_id), None)
+        ok("resource: its appointment gets new times, never on Downtown 1",
+           st == 200 and out.get("status") == "ready" and mine and mine.get("options")
+           and all(o["room"] != "Downtown 1" for o in mine["options"]), f"{len(unc)} need new times")
+        if out.get("status") == "ready":
+            told = any(e["email"] == T(14) for e in (mine or {}).get("options", [{}])[0].get("emails", []))
+            st, done, job = go(out, choices={u["ref"]: (0 if u.get("options") else "cancel") for u in unc})
+            sends = [n for n in job.get("notified", []) if n["event"] == f"appt:{mon_id}"]
+            ok(f"... confirmed; the customer {'gets one update' if told else 'is not emailed (same time and place)'}",
+               st == 201 and [n["action"] for n in sends] == (["update"] if told else []), f"{sends}")
+            absences += [x["id"] for x in api("GET", "/app/v1/absences")[1].get("absences", [])
+                         if x.get("kind") == "resource" and x.get("name") == "Downtown 1"]
+            st, out = api("POST", "/app/v1/appointments", {"type": "cleaning", "start": f"{monday}T16:00",
+                                                           "end": f"{monday}T16:45", "room_id": room["id"],
+                                                           "customers": [{"email": T(15), "name": "Test 15"}]})
+            ok("... booking Downtown 1 that afternoon by hand is refused", st == 409 and out.get("error") == "unavailable",
+               out.get("message", ""))
+    else:
+        ok("resource: Monday 15:00 booking on Downtown 1", False, f"HTTP {st} {out}")
 
     if a.cancel:
         for ab in absences:

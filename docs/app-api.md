@@ -167,7 +167,10 @@ publish, the server keeps the business published 8 weeks ahead by itself (sectio
 ## 6. Requests in plain English: chat -> (answer) -> confirm
 
 One box for appointments and absences ("book Anna for a cleaning Tuesday afternoon, same hygienist as last time",
-"move Ben's cleaning to Thursday", "cancel Carla's appointment", "Dr. Patel is sick tomorrow").
+"move Ben's cleaning to Thursday", "cancel Carla's appointment", "Dr. Patel is sick tomorrow", "Room 2 is closed
+Thursday", "Van 1 is in the shop Monday", "the X-ray machine is broken Tuesday morning"). An absence can be any staff
+member or anything the business has added as a room (a room, chair, car, van, machine, bay...), for whole days or
+part of a day.
 
 ```
 POST /app/v1/chat
@@ -203,7 +206,8 @@ POST /app/v1/chat/confirm  {"proposal_id": "c4b1c4fd-...", "option": 0}
 `job_id` is the calendar update (`GET /app/v1/schedule/publish/{job_id}`, `notified` lists who Google told).
 
 **Questions** (`status: "needs_answers"`): asked, never guessed (a name two customers share, a new customer without
-an email, which appointment, "next Wednesday" while Wednesday is still this week, an unknown staff name, no day):
+an email, which appointment, "next Wednesday" while Wednesday is still this week, an unknown staff name, no day,
+who or what is unavailable when the words fit several ("Which van?" with the choices in `options`) or nothing):
 
 ```
 POST /app/v1/chat  {"text": "book Ben Test for a cleaning on Tuesday afternoon"}
@@ -248,6 +252,31 @@ POST /app/v1/chat/confirm  {"proposal_id": "8d5d11b2-...", "choices": {"u1": 0}}
      "words": "Mia is out Tuesday 3 Mar. ...", "emails": [...], "emails_words": "Emails: Ben Test <...> (update: new time); ..."}
 ```
 
+**Something the business has is unavailable** (a room, chair, car, machine...): every slot on it in that time
+is taken out. The staff on them are freed (they get a shift update), each slot of the fixed hours on it is left open
+(`left_open`, no choice needed; it comes back when the absence is removed), and each appointment on it gets new
+times (pick + 2, never on that resource then), one choice per appointment as above. A customer is emailed only when
+what they see changes: their time, or the place (another chair at the same time and place sends nothing).
+
+```
+POST /app/v1/chat  {"text": "Chair 1 is broken on Tuesday"}
+
+200 {"proposal_id": "5e0c2a7d-...", "kind": "absence", "status": "ready",
+     "words": "Chair 1 is unavailable Tuesday 3 Mar. Left open: Tue 3 Mar 09:00-09:45 exam (was Dr. Lee). Needs a new time: Anna Test's cleaning on Tue 3 Mar 13:00 (Chair 1 is unavailable); new time: Cleaning with Hana, Tue 3 Mar 13:45-14:30, Chair 2 (Downtown). Emails: Anna Test <...> (update: new time); Hana <...> (shift update).",
+     "left_open": ["Tue 3 Mar 09:00-09:45 exam (was Dr. Lee)"],
+     "changes": [],
+     "uncovered": [{"ref": "u1", "appointment_id": "0b6e3d0c-...", "words": "Anna Test's cleaning on Tue 3 Mar 13:00",
+                    "why": "Chair 1 is unavailable", "options": [{"start": "2026-03-03T13:45", "room": "Chair 2", ...}, ...],
+                    "cancel_emails": [...]}],
+     "emails": [...], "emails_words": "..."}
+
+POST /app/v1/chat/confirm  {"proposal_id": "5e0c2a7d-...", "choices": {"u1": 0}}
+201 {"scheduled": true, "job_id": "...", "changes": [...], "words": "Chair 1 is unavailable Tuesday 3 Mar.", "emails": [...], ...}
+```
+
+While it lasts, placing never offers that resource then, and booking on it by hand is refused:
+`409 {"error": "unavailable", "message": "Chair 1 is unavailable 2026-03-03 00:00 to 2026-03-04 00:00"}`.
+
 Other `status` values: `nothing_fits` (with `why`: e.g. "Saturday 19 Dec is outside cleaning hours (Mon-Fri
 15:00-17:00)", "no 45-minute gap on Tuesday 3 Mar 15:00-17:00: Chair 1 is taken 15:00-15:45, 16:00-16:45"),
 `not_found` ("Carla Test has no upcoming appointment to cancel."), `cant` (with `words`), `rule`:
@@ -262,12 +291,19 @@ and `not_understood` (with `message`). Each `chat` and `chat/answer` counts as o
 
 ## 7. Absences
 
+Staff away and resources unavailable, from today on (`kind`: `staff` or `resource`; `name` is what the owner
+calls it; `person` is the same name, kept for older screens):
+
 ```
 GET /app/v1/absences
-200 {"absences": [{"id": "absence-mia-20260303T0000", "person": "Mia", "from": "2026-03-03T00:00",
-                   "to": "2026-03-04T00:00", "words": "Mia is out Tue 3 Mar 00:00 to Wed 4 Mar 00:00", "left_open": []}]}
+200 {"absences": [{"id": "absence-mia-20260303T0000", "kind": "staff", "name": "Mia", "person": "Mia",
+                   "from": "2026-03-03T00:00", "to": "2026-03-04T00:00",
+                   "words": "Mia is out Tue 3 Mar 00:00 to Wed 4 Mar 00:00", "left_open": []},
+                  {"id": "absence-res-chair-1-20260303T0000", "kind": "resource", "name": "Chair 1", "person": "Chair 1",
+                   "from": "2026-03-03T00:00", "to": "2026-03-04T00:00",
+                   "words": "Chair 1 is unavailable Tue 3 Mar 00:00 to Wed 4 Mar 00:00", "left_open": ["Tue 3 Mar 09:00 exam"]}]}
 
-DELETE /app/v1/absences/absence-mia-20260303T0000          (they are back)
+DELETE /app/v1/absences/absence-mia-20260303T0000          (they are back, or it is usable again)
 200 {"scheduled": true, "job_id": "dd374b12-...", "changes": [], "removed": "absence-mia-20260303T0000",
      "reopened": 0, "emails": [], "emails_words": "Nobody is emailed."}
 ```
@@ -291,6 +327,8 @@ GET /app/v1/needs-you
    "words": "2 published weeks still follow your old hours.", "action": {"method": "POST", "path": "/app/v1/future/apply"}},
   {"kind": "left_open", "absence_id": "absence-jon-20261218T0000",
    "words": "Fri 18 Dec 10:00 cleaning is left open (Jon is out)."},
+  {"kind": "left_open", "absence_id": "absence-res-chair-1-20260303T0000",
+   "words": "Tue 3 Mar 09:00 exam is left open (Chair 1 is unavailable)."},
   {"kind": "publish_failed", "words": "The last calendar update failed: ...", "job_id": "..."},
   {"kind": "ai_limit", "words": "Today's 100 plain-English requests are used; they come back tomorrow. Everything can still be changed by hand."}]}
 ```

@@ -329,10 +329,10 @@ def test_the_evaluation_sets_expected_blocks_are_valid():
     assert len(data["cases"]) >= 40
     for c in data["cases"]:
         ctx = data["contexts"][c["context"]]
-        if c["context"] == "clinic_appts":          # appointment requests (step C): the ids they expect exist
+        if c["category"] == "appointments":         # appointment requests (step C): the ids they expect exist
             want = c["expect"].get("request", {})
             ids = {"appointment": {a["id"] for a in ctx["appointments"]}, "staff": {p["id"] for p in ctx["staff"]},
-                   "type": {t["type"] for t in ctx["types"]}}
+                   "type": {t["type"] for t in ctx["types"]}, "resource": {r["id"] for r in ctx.get("resources", [])}}
             for k, allowed in ids.items():
                 assert k not in want or want[k] in allowed, (c["id"], k)
             cust = want.get("customer")

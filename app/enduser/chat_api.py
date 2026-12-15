@@ -10,9 +10,11 @@ anything, and the owner confirms:
   move    B's placing with the appointment taken out; confirmed, the same appointment gets its new time (one
           update email to the customer)
   cancel  repair without the appointment
-  absence repair with the person away (an `unavailable` rule saved in the schedule, so later changes keep it).
-          An appointment nobody qualified can take is listed as "can't be covered" with new times from B; the
-          owner picks one for each (or cancels it), and the customer gets one update.
+  absence anyone or anything the business has is unavailable for a time (absences.py): a staff member (repair
+          with them away) or a resource such as a room, chair, car or machine (its slots then taken out: the
+          staff on them freed, its fixed hours left open). An appointment nobody qualified can take, or on the
+          unavailable resource, is listed with new times from B; the owner picks one for each (or cancels it),
+          and the customer gets one update.
 Every proposal says who will be emailed (invite, update, cancellation, shift update), computed from the very
 schedule the confirm saves. Cancel and absence proposals hold the repaired schedule; the confirm saves exactly
 that, or refuses (409 changed) if the published schedule changed meanwhile. Add and move are checked again
@@ -79,6 +81,8 @@ def context(bid: uuid.UUID, setup) -> Dict[str, Any]:
                       "room": (rooms_by.get(a.get("room_id")) or {}).get("name")})
     return {"today": today.isoformat(), "time_zone": business["time_zone"], "types": types,
             "staff": [{"id": s["ref"], "name": s["name"], "skills": s["skills"]} for s in staff if s["active"]],
+            "resources": [{"id": r["ref"], "name": r["name"], **({"type": r["type"]} if r.get("type") else {}),
+                           **({"location": r["location"]} if r.get("location") else {})} for r in rooms],
             "customers": customers, "appointments": appts}
 
 
@@ -211,12 +215,21 @@ def _last_person(bid: uuid.UUID, kind: str, email: str, before: datetime, staff)
     return None
 
 
+def _seen_change(old: Dict[str, Any], o: Dict[str, Any], rooms) -> bool:
+    """Whether a new time/room changes what the customer's own event shows (its time, or its place: the room's
+    location): only then is the customer emailed an update. Another chair at the same time and place isn't."""
+    loc = {str(r["id"]): r.get("location") for r in rooms}
+    return (old["start"], old["end"]) != (o["start"], o["end"]) or         loc.get(str(old.get("room_id"))) != loc.get(str(o.get("room_id")))
+
+
 def _options(out: Dict[str, Any], staff, customer_what: List[Tuple[Dict[str, Any], str]],
-             also: Set[str] = frozenset()) -> List[Dict[str, Any]]:
-    """B's options with who each one emails (the customers, and the staff whose shifts change)."""
+             also: Set[str] = frozenset(), old: Optional[Dict[str, Any]] = None, rooms=()) -> List[Dict[str, Any]]:
+    """B's options with who each one emails (the customers, and the staff whose shifts change). `old`: the
+    appointment being given a new time (its customers are emailed only when what they see changes)."""
     opts = []
     for o in out["options"]:
-        opts.append({**o, "emails": _emails(staff, set(o["staff_refs"]) | set(also), customer_what)})
+        told = customer_what if old is None or _seen_change(old, o, rooms) else []
+        opts.append({**o, "emails": _emails(staff, set(o["staff_refs"]) | set(also), told)})
     return opts
 
 
@@ -299,7 +312,7 @@ def propose_move(bid, setup, ctx, req) -> Dict[str, Any]:
         if other_week:
             why_.append("moving it to another published week isn't possible yet: cancel it and book it again")
         return {"status": "nothing_fits", "kind": "move", "why": why_, "words": f"Nothing fits to move {what} to {_span(req)}."}
-    opts = _options(out, staff, [(c, "update: new time") for c in old["customers"]], set(now_staff))
+    opts = _options(out, staff, [(c, "update: new time") for c in old["customers"]], set(now_staff), old, rooms)
     pick = opts[0]
     words = f"Move {what} to {pick['words']}" + (f" ({pick['note']})" if pick.get("note") else "") + "."
     return {"status": "ready", "kind": "move", "words": words, "options": opts, "emails": pick["emails"],
@@ -339,32 +352,127 @@ def propose_cancel(bid, setup, ctx, req) -> Dict[str, Any]:
             "_appointment": old, "_base": {"request": request, "result": result}, "_expect": str(sched["id"])}
 
 
-def _absence_rule(person: str, w0: datetime, w1: datetime) -> Dict[str, Any]:
-    return {"id": f"{S.ABSENCE}{person}-{w0:%Y%m%dT%H%M}", "rule": "unavailable", "person": person,
-            "from": w0.isoformat(timespec="minutes"), "to": w1.isoformat(timespec="minutes")}
+def _record(kind: str, ref: str, w0: datetime, w1: datetime) -> Dict[str, Any]:
+    """The absence record (app_absences): a staff member or a resource unavailable in [w0, w1)."""
+    rid = f"{S.ABSENCE}{ref}-{w0:%Y%m%dT%H%M}" if kind == AB.STAFF else f"{S.ABSENCE}res-{ref}-{w0:%Y%m%dT%H%M}"
+    return {"id": rid, "kind": kind, "resource": ref, "from": w0.isoformat(timespec="minutes"),
+            "to": w1.isoformat(timespec="minutes")}
 
 
-def propose_absence(bid, setup, ctx, req) -> Dict[str, Any]:
-    business, staff, rooms, hours = setup
-    person = req["staff"]
-    names = {s["ref"]: s["name"] for s in staff}
-    name = names.get(person, person)
+def _absence_window(bid, req) -> Tuple[datetime, datetime, Optional[Dict[str, Any]], List[str], Optional[str]]:
+    """[w0, w1) of an absence request, cut to the published schedule covering its first day:
+    (w0, w1, that schedule, notes, why not)."""
     w0, w1, part = _window(req)
     if part:
         w0 = datetime.combine(w0.date(), datetime.strptime(part["from"], "%H:%M").time())
         w1 = (datetime.combine(w1.date(), datetime.min.time()) if part["to"] == "24:00" else
               datetime.combine(w1.date() - timedelta(days=1), datetime.strptime(part["to"], "%H:%M").time()))
-    head = f"{name} is out {_span(req)}."
     sched = _db(store.latest_schedule, bid, w0.date(), True)
     if sched is None:
-        return {"status": "nothing_fits", "kind": "absence", "words": head,
-                "why": [f"no published schedule covers {P._day(w0.date())} yet: build and publish it first"]}
+        return w0, w1, None, [], f"no published schedule covers {P._day(w0.date())} yet: build and publish it first"
     end_of = datetime.combine(_d(sched["to"]) + timedelta(days=1), datetime.min.time())
     notes = []
     if w1 > end_of:
         notes.append(f"only up to {P._day(_d(sched['to']))} is published; later days aren't changed")
         w1 = end_of
-    rule = _absence_rule(person, w0, w1)
+    return w0, w1, sched, notes, None
+
+
+def _new_times(bid, setup, sched, request, rows, uncovered, why_of, *, away: Optional[str] = None,
+               note_away: str = "", closed: Tuple[Dict[str, Any], ...] = ()) -> Tuple[List[Dict[str, Any]], List]:
+    """The slots that can't stay as they are: a slot of the fixed hours is listed to be left open; an appointment
+    gets new times from B (pick + 2) on the schedule as it would be, each placed around the previous pick.
+    `away`: the staff member who is out (their customers aren't kept with them); `closed`: closures to add.
+    Returns (items, rows with the picks)."""
+    business, staff, rooms, hours = setup
+    pending = {**sched, "request": request, "result": {**sched["result"], "schedule": rows}}
+    first, last = _d(sched["from"]), _d(sched["to"])
+    appts = {S.slot_id(a["id"]): a for a in _db(store.appointments, bid, first, last)}
+    rows_final = list(rows)
+    items = []
+    for i, slot in enumerate(uncovered):
+        a = appts.get(slot["id"])
+        if a is None:                                   # a slot of the fixed hours: no customer, no new time
+            start, end = datetime.fromisoformat(slot["start"]), datetime.fromisoformat(slot["end"])
+            room = next((r["name"] for r in rooms if r["ref"] == slot.get("resource")), slot.get("resource"))
+            items.append({"ref": f"u{i + 1}", "slot_id": slot["id"], "shift": True, "_slot": slot,
+                          "words": f"{P._fmt(start)}-{end:%H:%M} {slot.get('type') or 'slot'}"
+                                   + (f" in {room}" if room else "") + " (from your hours)",
+                          "why": why_of(pending, slot), "options": []})
+            continue
+        length = int((datetime.fromisoformat(a["end"]) - datetime.fromisoformat(a["start"])).total_seconds() // 60)
+        why_ = why_of(pending, slot)
+
+        def schedule_for(day, _p=pending):
+            return _p if first <= day <= last else None
+        rs = _db(store.rule_set, bid)
+        until = datetime.combine(last + timedelta(days=1), datetime.min.time())
+        usual = A._last_staff(bid, a["type"], S.customer_key(a), rs["rules"] if rs else [], until)
+        out = A.run_place(bid, a["type"], datetime.combine(_d(a["start"]), datetime.min.time()),   # from its own day
+                          datetime.combine(last + timedelta(days=1), datetime.min.time()), a["customers"],
+                          "" if away and usual == away else None,   # their usual person is the one away: earliest
+                          length=length, schedule_for=schedule_for, rules_for=lambda _s: request["rules"],
+                          closed_for=lambda s: AB.closures(bid, s) + list(closed), setup=setup)
+        if away and usual == away:
+            for o in out["options"]:
+                o.setdefault("note", f"{note_away} is out, booked with {', '.join(o['staff'])}")
+        what = f"{_cname(a['customers'][0])}'s {a['type']} on {_when(a)}"
+        item = {"ref": f"u{i + 1}", "appointment_id": a["id"], "words": what, "why": why_,
+                "cancel_emails": _emails(staff, set(), [(c, "cancellation") for c in a["customers"]]),
+                "options": [], "_appointment": a}
+        if out["status"] == "fits":
+            item["options"] = _options(out, staff, [(c, "update: new time") for c in a["customers"]], old=a,
+                                       rooms=rooms)
+            o = out["options"][0]                       # the next one is placed around this pick
+            new = {**a, "start": o["start"], "end": o["end"], "room_id": o["room_id"]}
+            nslot = S.appointment_slots([new], rooms)[0]
+            add_rows = [{"slot": nslot["id"], "person": pid, "start": nslot["start"], "end": nslot["end"],
+                         **{k: nslot[k] for k in ("resource", "type", "group") if nslot.get(k)}} for pid in o["staff_refs"]]
+            rows_final += add_rows
+            pending = {**pending, "request": {**pending["request"], "slots": pending["request"]["slots"] + [nslot]},
+                       "result": {**pending["result"], "schedule": pending["result"]["schedule"] + add_rows}}
+        else:
+            item["why_no_time"] = out["why"]
+        items.append(item)
+    return items, rows_final
+
+
+def _items_words(items: List[Dict[str, Any]], cant: str = "Can't be covered") -> str:
+    words = ""
+    for it in items:
+        if it.get("shift"):
+            words += f" {cant}: {it['words']} ({it['why']}): confirming leaves it open that day."
+        elif it["options"]:
+            pick = it["options"][0]
+            words += f" {cant}: {it['words']} ({it['why']}); new time: {pick['words']}" + \
+                     (f" ({pick['note']})" if pick.get("note") else "") + "."
+        else:
+            words += f" {cant}: {it['words']} ({it['why']}), and no new time fits " \
+                     f"({'; '.join(it.get('why_no_time', []))}): it can only be cancelled."
+    return words
+
+
+def _item_emails(staff, rows0, rows_final, items, rooms=()) -> List[Dict[str, str]]:
+    customers = [(c, "update: new time" if it["options"] else "cancellation") for it in items
+                 if not it.get("shift") and (not it["options"] or _seen_change(it["_appointment"], it["options"][0], rooms))
+                 for c in it["_appointment"]["customers"]]
+    return _emails(staff, _touched(rows0, rows_final), customers)
+
+
+def propose_absence(bid, setup, ctx, req) -> Dict[str, Any]:
+    """Someone or something is unavailable: a staff member (req["staff"]) or a resource (req["resource"])."""
+    if req.get("resource"):
+        return propose_closure(bid, setup, ctx, req)
+    business, staff, rooms, hours = setup
+    person = req["staff"]
+    names = {s["ref"]: s["name"] for s in staff}
+    name = names.get(person, person)
+    head = f"{name} is out {_span(req)}."
+    w0, w1, sched, notes, nope = _absence_window(bid, req)
+    if sched is None:
+        return {"status": "nothing_fits", "kind": "absence", "words": head, "why": [nope]}
+    record = _record(AB.STAFF, person, w0, w1)
+    rule = AB.rule(record)
     rows0 = sched["result"].get("schedule", [])
     mine = sorted({r["slot"] for r in rows0 if r["person"] == person
                    and datetime.fromisoformat(r["start"]) < w1 and w0 < datetime.fromisoformat(r["end"])})
@@ -401,78 +509,81 @@ def propose_absence(bid, setup, ctx, req) -> Dict[str, Any]:
                 rows = again.get("schedule", [])
                 request = {**request, "slots": request["slots"] + [slot_of[s]]}
     changes = _diff_words(rows0, rows, names, {u["id"] for u in uncovered})
-
-    # each appointment that can't be covered: new times from B, on the schedule as it would be
-    pending = {**sched, "request": request, "result": {**sched["result"], "schedule": rows}}
-    first, last = _d(sched["from"]), _d(sched["to"])
-    appts = {S.slot_id(a["id"]): a for a in _db(store.appointments, bid, first, last)}
-    rows_final = list(rows)
-    items = []
-    for i, slot in enumerate(uncovered):
-        a = appts.get(slot["id"])
-        if a is None:                                   # a slot of the fixed hours: no customer, no new time
-            start, end = datetime.fromisoformat(slot["start"]), datetime.fromisoformat(slot["end"])
-            room = next((r["name"] for r in rooms if r["ref"] == slot.get("resource")), slot.get("resource"))
-            items.append({"ref": f"u{i + 1}", "slot_id": slot["id"], "shift": True, "_slot": slot,
-                          "words": f"{P._fmt(start)}-{end:%H:%M} {slot.get('type') or 'slot'}"
-                                   + (f" in {room}" if room else "") + " (from your hours)",
-                          "why": _why_uncovered(pending, slot, rows, request["rules"]), "options": []})
-            continue
-        length = int((datetime.fromisoformat(a["end"]) - datetime.fromisoformat(a["start"])).total_seconds() // 60)
-        why_ = _why_uncovered(pending, slot, rows, request["rules"])
-
-        def schedule_for(day, _p=pending):
-            return _p if first <= day <= last else None
-        rs = _db(store.rule_set, bid)
-        until = datetime.combine(last + timedelta(days=1), datetime.min.time())
-        usual = A._last_staff(bid, a["type"], S.customer_key(a), rs["rules"] if rs else [], until)
-        out = A.run_place(bid, a["type"], datetime.combine(_d(a["start"]), datetime.min.time()),   # from its own day
-                          datetime.combine(last + timedelta(days=1), datetime.min.time()), a["customers"],
-                          "" if usual == person else None,     # their usual person is the one away: the earliest time
-                          length=length, schedule_for=schedule_for, rules_for=lambda _s: request["rules"], setup=setup)
-        if usual == person:
-            for o in out["options"]:
-                o.setdefault("note", f"{name} is out, booked with {', '.join(o['staff'])}")
-        what = f"{_cname(a['customers'][0])}'s {a['type']} on {_when(a)}"
-        item = {"ref": f"u{i + 1}", "appointment_id": a["id"], "words": what, "why": why_,
-                "cancel_emails": _emails(staff, set(), [(c, "cancellation") for c in a["customers"]]),
-                "options": [], "_appointment": a}
-        if out["status"] == "fits":
-            item["options"] = _options(out, staff, [(c, "update: new time") for c in a["customers"]])
-            o = out["options"][0]                       # the next one is placed around this pick
-            new = {**a, "start": o["start"], "end": o["end"], "room_id": o["room_id"]}
-            nslot = S.appointment_slots([new], rooms)[0]
-            add_rows = [{"slot": nslot["id"], "person": pid, "start": nslot["start"], "end": nslot["end"],
-                         **{k: nslot[k] for k in ("resource", "type", "group") if nslot.get(k)}} for pid in o["staff_refs"]]
-            rows_final += add_rows
-            pending = {**pending, "request": {**pending["request"], "slots": pending["request"]["slots"] + [nslot]},
-                       "result": {**pending["result"], "schedule": pending["result"]["schedule"] + add_rows}}
-        else:
-            item["why_no_time"] = out["why"]
-        items.append(item)
-
-    touched = _touched(rows0, rows_final)
-    customers = [(c, "update: new time" if it["options"] else "cancellation") for it in items
-                 if not it.get("shift") for c in it["_appointment"]["customers"]]
-    emails = _emails(staff, touched, customers)
+    items, rows_final = _new_times(bid, setup, sched, request, rows, uncovered,
+                                   lambda pending, slot: _why_uncovered(pending, slot, rows, request["rules"]),
+                                   away=person, note_away=name)
+    emails = _item_emails(staff, rows0, rows_final, items, rooms)
     words = head + (f" ({'; '.join(notes)})" if notes else "")
     if not mine:
         words += f" {name} has no work then; nothing else changes."
     if changes:
         words += " Changes: " + "; ".join(changes) + "."
-    for it in items:
-        if it.get("shift"):
-            words += f" Can't be covered: {it['words']} ({it['why']}): confirming leaves it open that day."
-        elif it["options"]:
-            pick = it["options"][0]
-            words += f" Can't be covered: {it['words']} ({it['why']}); new time: {pick['words']}" + \
-                     (f" ({pick['note']})" if pick.get("note") else "") + "."
-        else:
-            words += f" Can't be covered: {it['words']} ({it['why']}), and no new time fits " \
-                     f"({'; '.join(it.get('why_no_time', []))}): it can only be cancelled."
+    words += _items_words(items)
     return {"status": "ready", "kind": "absence", "words": words, "changes": changes, "uncovered": items,
             "emails": emails, "_base": {"request": request, "result": {**result, "schedule": rows}},
-            "_expect": str(sched["id"]), "_rule": rule}
+            "_expect": str(sched["id"]), "_record": record, "_left": []}
+
+
+def propose_closure(bid, setup, ctx, req) -> Dict[str, Any]:
+    """A resource (room, chair, car, machine...) is unavailable: every slot on it in that time is taken out. The
+    staff on them are freed; a slot of the fixed hours is left open (it comes back when the absence is removed);
+    each appointment there gets new times from B (pick + 2, never on that resource then), one choice each."""
+    from app.scheduling.problem import with_templates
+    business, staff, rooms, hours = setup
+    ref = req["resource"]
+    room = next((r for r in rooms if r["ref"] == ref), None)
+    name = room["name"] if room else ref
+    names = {s["ref"]: s["name"] for s in staff}
+    head = f"{name} is unavailable {_span(req)}."
+    w0, w1, sched, notes, nope = _absence_window(bid, req)
+    if sched is None:
+        return {"status": "nothing_fits", "kind": "absence", "words": head, "why": [nope]}
+    record = _record(AB.RESOURCE, ref, w0, w1)
+    rows0 = sched["result"].get("schedule", [])
+    expanded = {k: v for k, v in sched["request"].items() if k != "slot_templates"}
+    try:
+        expanded["slots"] = [dict(x) for x in with_templates(sched["request"])]
+    except OperationError:                              # an empty schedule (no slot on these days)
+        expanded["slots"] = [dict(x) for x in sched["request"].get("slots", [])]
+    hit = [x for x in expanded["slots"] if AB.overlaps(record, x.get("resource"), x["start"], x["end"])]
+    booked = [x for x in hit if x["id"].startswith("a-")]
+    fixed = [x for x in hit if not x["id"].startswith("a-")]
+    if len(booked) > MAX_MOVED:
+        return {"status": "cant", "kind": "absence", "words": f"{head} More than {MAX_MOVED} appointments would "
+                "need new times: change fewer days at once."}
+    request = {**expanded, "slots": [x for x in expanded["slots"] if x["id"] not in {y["id"] for y in hit}]}
+    request["rules"] = _rules(bid, sched, request, hours, rooms)
+    result: Dict[str, Any] = {**sched["result"], "schedule": rows0}
+    if hit:
+        result = _repair({**expanded, "rules": request["rules"]}, rows0, [{"remove_slot": x["id"]} for x in hit],
+                         request["rules"])
+        if result.get("status") == "conflict":
+            c = result.get("conflicts") or {}
+            return {"status": "cant", "kind": "absence", "words": f"{head} Without its slots the schedule can't "
+                    "keep every rule: " + "; ".join(c.get("words", [])) + "."}
+    rows = result.get("schedule", [])
+    gone = {x["id"] for x in hit}
+    changes = _diff_words(rows0, rows, names, gone)
+    was = {}
+    for r in rows0:
+        if r["slot"] in gone:
+            was.setdefault(r["slot"], []).append(names.get(r["person"], r["person"]))
+    left = [f"{P._fmt(datetime.fromisoformat(x['start']))}-{x['end'][11:16]} {x.get('type') or 'slot'}" +
+            (f" (was {', '.join(sorted(was[x['id']]))})" if was.get(x["id"]) else "") for x in fixed]
+    items, rows_final = _new_times(bid, setup, sched, request, rows, booked,
+                                   lambda _p, _s: f"{name} is unavailable", closed=(record,))
+    emails = _item_emails(staff, rows0, rows_final, items, rooms)
+    words = head + (f" ({'; '.join(notes)})" if notes else "")
+    if not hit:
+        words += f" Nothing is booked or scheduled on {name} then; nothing else changes."
+    if left:
+        words += " Left open: " + "; ".join(left) + "."
+    if changes:
+        words += " Changes: " + "; ".join(changes) + "."
+    words += _items_words(items, "Needs a new time")
+    return {"status": "ready", "kind": "absence", "words": words, "changes": changes, "uncovered": items,
+            "left_open": left, "emails": emails, "_base": {"request": request, "result": {**result, "schedule": rows}},
+            "_expect": str(sched["id"]), "_record": record, "_left": fixed}
 
 
 def _why_uncovered(sched_like: Dict[str, Any], slot: Dict[str, Any], rows, rules) -> str:
@@ -629,13 +740,16 @@ def chat_confirm(body: ChatConfirm, who: Dict[str, Any] = Depends(signed_in)):
         done = commit(bid, setup, p["id"], day=a["start"], base=prop["_base"], expect=prop["_expect"], saves=[a])
         return {**_public(done), "appointment": done["saved"][0], "emails": prop["emails"],
                 "emails_words": email_words(prop["emails"])}
-    # absence
+    # absence (staff or a resource)
+    record = prop.get("_record") or {"id": prop["_rule"]["id"], "kind": AB.STAFF,          # proposed before
+                                     "resource": prop["_rule"]["person"], "from": prop["_rule"]["from"],
+                                     "to": prop["_rule"]["to"]}
     items = prop.get("uncovered", [])
     missing = [f"{it['ref']} ({it['words']})" for it in items if it["ref"] not in body.choices]
     if missing:
         raise AppError(400, "choose", "for each slot that can't be covered, choose a new time (0-2) or \"cancel\" "
                                       "(an appointment), or \"leave_open\" (a slot of your hours): " + "; ".join(missing))
-    adds, saves, customers, left = [], [], [], []
+    adds, saves, customers, left = [], [], [], list(prop.get("_left") or [])
     for it in items:
         c = body.choices[it["ref"]]
         if it.get("shift"):
@@ -655,13 +769,14 @@ def chat_confirm(body: ChatConfirm, who: Dict[str, Any] = Depends(signed_in)):
         a.update({"start": o["start"], "end": o["end"], "room_id": o["room_id"]})
         adds.append((a, o["staff_refs"]))
         saves.append(a)
-        customers += [(x, "update: new time") for x in a["customers"]]
-    done = commit(bid, setup, p["id"], day=prop["_rule"]["from"], base=prop["_base"], expect=prop["_expect"],
-                  add=adds, saves=saves, new_absence=prop["_rule"])
-    _db(store.save_absence, bid, prop["_rule"], left)      # the record; what was left open comes back with it
+        if _seen_change(it["_appointment"], o, setup[2]):
+            customers += [(x, "update: new time") for x in a["customers"]]
+    done = commit(bid, setup, p["id"], day=record["from"], base=prop["_base"], expect=prop["_expect"],
+                  add=adds, saves=saves, new_absence=record)
+    _db(store.save_absence, bid, record, left)             # the record; what was left open comes back with it
     staff = setup[1]
     emails = _emails(staff, done["touched"], customers)
-    return {**_public(done), "words": prop["words"].split(" Changes:")[0],
+    return {**_public(done), "words": prop["words"].split(" Changes:")[0].split(" Left open:")[0],
             "emails": emails, "emails_words": email_words(emails)}
 
 
@@ -675,7 +790,8 @@ def commit(bid: uuid.UUID, setup, pid: Optional[uuid.UUID], *, day: str, base: O
     """Saves one change to the published schedule covering `day` and publishes it in repair mode. `base` (the
     repaired request + result a proposal holds) is used only if that schedule is still the one published
     (`expect`); `remove` takes slots out; `add` puts in appointments with their staff, each checked against the
-    schedule as it is now (people busy or away, the room taken, every rule)."""
+    schedule as it is now (people busy or away, the room taken or unavailable, every rule). `new_absence`: an
+    absence record being added; `skip_absence`: the id of one being removed."""
     from app.scheduling import check as checker
     from app.scheduling.problem import parse
     business, staff, rooms, hours = setup
@@ -691,8 +807,11 @@ def commit(bid: uuid.UUID, setup, pid: Optional[uuid.UUID], *, day: str, base: O
     rows = [r for r in bres.get("schedule", []) if r["slot"] not in remove]
     slots, assign = P.base({"request": {**breq, "slots": req_slots}, "result": {"schedule": rows}})
     probe = {**breq, "slots": req_slots + [S.appointment_slots([a], rooms)[0] for a, _ in add]}
-    rules = _rules(bid, cur, probe, hours, rooms, (new_absence,) if new_absence else (),
+    staff_away = new_absence is not None and new_absence["kind"] == AB.STAFF
+    rules = _rules(bid, cur, probe, hours, rooms, (AB.rule(new_absence),) if staff_away else (),
                    {skip_absence} if skip_absence else frozenset())
+    shut = [c for c in AB.closures(bid, cur) if c["id"] != skip_absence] + \
+        ([new_absence] if new_absence is not None and not staff_away else [])
     new_slots = []
     for a, people in add:
         slot = S.appointment_slots([a], rooms)[0]
@@ -700,7 +819,7 @@ def commit(bid: uuid.UUID, setup, pid: Optional[uuid.UUID], *, day: str, base: O
         clash = set(people) & (P.busy_people(slots, assign, start, end) | P.away(rules, start, end))
         room_taken = any(x.get("resource") == slot.get("resource") and (assign.get(x["id"]) or x.get("required", True))
                          and datetime.fromisoformat(x["start"]) < end and start < datetime.fromisoformat(x["end"])
-                         for x in slots)
+                         for x in slots) or AB.closed(shut, slot.get("resource"), start, end) is not None
         if clash or room_taken:
             raise AppError(409, "taken", f"{P._fmt(start)} no longer fits the schedule as it is now (or two of the "
                                          "chosen times clash); ask again")
@@ -730,15 +849,15 @@ def commit(bid: uuid.UUID, setup, pid: Optional[uuid.UUID], *, day: str, base: O
 
 
 # -- absences: list and take back ("Hana is back") -------------------------------------------------------------
-def _absences(bid: uuid.UUID, names: Dict[str, str]) -> List[Dict[str, Any]]:
+def _absences(bid: uuid.UUID, names: Dict[Tuple[str, str], str]) -> List[Dict[str, Any]]:
     business = _db(store.business, bid)
     today = P.now_local(business["time_zone"]).date()
     out = []
     for a in _db(store.absences, bid, today, None):
         f, t = datetime.fromisoformat(a["from"]), datetime.fromisoformat(a["to"])
-        who = names.get(a["person"], a["person"])
-        out.append({"id": a["id"], "person": who, "from": a["from"], "to": a["to"],
-                    "words": f"{who} is out {P._fmt(f)} to {P._fmt(t)}",
+        who = names.get((a["kind"], a["resource"]), a["resource"])
+        out.append({"id": a["id"], "kind": a["kind"], "name": who, "person": who, "from": a["from"], "to": a["to"],
+                    "words": f"{who} is {'out' if a['kind'] == AB.STAFF else 'unavailable'} {P._fmt(f)} to {P._fmt(t)}",
                     "left_open": [f"{P._fmt(datetime.fromisoformat(x['start']))} {x.get('type') or 'slot'}"
                                   for x in a["left_open"]], "_record": a})
     return out
@@ -746,17 +865,22 @@ def _absences(bid: uuid.UUID, names: Dict[str, str]) -> List[Dict[str, Any]]:
 
 @router.get("/absences")
 def list_absences(who: Dict[str, Any] = Depends(signed_in)):
-    """Staff absences from today on, with the slots of the hours left open because of them."""
-    staff = _db(store.list_items, "staff", who["business_id"])
+    """Absences from today on (staff away, resources unavailable), with the slots of the hours left open because
+    of them."""
     return {"absences": [{k: v for k, v in a.items() if not k.startswith("_")}
-                         for a in _absences(who["business_id"], {s["ref"]: s["name"] for s in staff})]}
+                         for a in _absences(who["business_id"], _away_names(who["business_id"]))]}
+
+
+def _away_names(bid: uuid.UUID) -> Dict[Tuple[str, str], str]:
+    return {**{(AB.STAFF, s["ref"]): s["name"] for s in _db(store.list_items, "staff", bid)},
+            **{(AB.RESOURCE, r["ref"]): r["name"] for r in _db(store.list_items, "rooms", bid)}}
 
 
 @router.delete("/absences/{absence_id}")
 def delete_absence(absence_id: str, who: Dict[str, Any] = Depends(signed_in)):
-    """The person is back: the schedule is repaired without the absence (the fewest changes; nobody is moved
-    back automatically), the slots of the hours left open because of it come back and are staffed, and it is
-    published; the staff whose shifts change are emailed."""
+    """The person is back, or the resource usable again: the schedule is repaired without the absence (the
+    fewest changes; nobody is moved back automatically), the slots of the hours left open because of it come back
+    and are staffed, and it is published; the staff whose shifts change are emailed."""
     bid = who["business_id"]
     setup = A._setup_all(bid)
     business, staff, rooms, hours = setup
@@ -777,8 +901,12 @@ def delete_absence(absence_id: str, who: Dict[str, Any] = Depends(signed_in)):
         req0["slots"] = [dict(x) for x in with_templates(sched["request"])]
     have = {AB.slot_key(x) for x in req0.get("slots", [])}
     back = [x for x in found["left_open"] if AB.slot_key(x) not in have]
-    result = _repair({**req0, "rules": rules}, sched["result"].get("schedule", []),
-                     [{"remove_rule": absence_id}] + [{"add_slot": x} for x in back], rules)
+    changes = ([{"remove_rule": absence_id}] if found["kind"] == AB.STAFF else []) + [{"add_slot": x} for x in back]
+    if not changes:                                 # a resource with nothing left open: only the record goes
+        _db(store.delete_absence, bid, absence_id)
+        return {"removed": absence_id, "scheduled": False, "reopened": 0, "emails": [],
+                "emails_words": email_words([])}
+    result = _repair({**req0, "rules": rules}, sched["result"].get("schedule", []), changes, rules)
     if result.get("status") == "conflict":
         c = result.get("conflicts") or {}
         raise AppError(409, "does_not_fit", "the slots left open can't be staffed again: " +

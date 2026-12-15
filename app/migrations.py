@@ -585,6 +585,15 @@ CREATE TABLE app_ai_usage (
 """
 
 
+V21_ENDUSER_UNAVAILABLE = """
+-- End-user app: "X is unavailable" for anything the business has, not only staff ("Room 2 is closed Thursday",
+-- "Van 1 is in the shop"). The absence names one resource: kind 'staff' (a staff ref; kept away by an internal
+-- unavailable rule) or kind 'resource' (a room/chair/car/machine ref; its slots in that time are taken out).
+ALTER TABLE app_absences RENAME COLUMN person TO resource;
+ALTER TABLE app_absences ADD COLUMN kind TEXT NOT NULL DEFAULT 'staff' CHECK (kind IN ('staff', 'resource'));
+"""
+
+
 V16_ENDUSER_BUSINESS_NAME = """
 -- End-user app: the business name the owner sets (at sign-up or later; until then "<name>'s business",
 -- name_set false), the calendar names we last wrote (renamed in Google when the business is renamed), and a
@@ -617,6 +626,7 @@ MIGRATIONS: List[Tuple[int, str, str]] = [
     (18, "enduser_event_guests", V18_ENDUSER_EVENT_GUESTS),
     (19, "enduser_horizon", V19_ENDUSER_HORIZON),
     (20, "enduser_ai_limit", V20_ENDUSER_AI_LIMIT),
+    (21, "enduser_unavailable", V21_ENDUSER_UNAVAILABLE),
 ]
 
 

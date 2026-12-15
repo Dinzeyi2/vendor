@@ -112,6 +112,21 @@ def _absence_rules(bid: uuid.UUID, sched: Dict[str, Any]) -> List[Dict[str, Any]
     return absences.for_schedule(bid, sched)
 
 
+def _not_closed(bid: uuid.UUID, a: Dict[str, Any], rooms: Dict[str, Dict[str, Any]]) -> None:
+    """409 unavailable when the appointment's room (or other resource) is unavailable then."""
+    from datetime import date as _date
+    from app.enduser import absences as AB
+    room = {str(k): v for k, v in rooms.items()}.get(str(a.get("room_id") or ""))
+    if room is None:
+        return
+    found = [x for x in _db(store.absences, bid, _date.fromisoformat(a["start"][:10]),
+                            _date.fromisoformat(a["end"][:10])) if x["kind"] == AB.RESOURCE]
+    c = AB.closed(found, room["ref"], a["start"], a["end"])
+    if c:
+        raise AppError(409, "unavailable", f"{room['name']} is unavailable {c['from'].replace('T', ' ')} to "
+                                           f"{c['to'].replace('T', ' ')}")
+
+
 def _slots_now(sched_request: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [dict(s) for s in sched_request.get("slots", [])]
 
@@ -133,6 +148,7 @@ def book(body: AppointmentIn, who: Dict[str, Any] = Depends(signed_in)):
     bid = who["business_id"]
     rooms = _rooms(bid)
     a = _check({**body.model_dump(), "id": str(uuid.uuid4()), "status": "booked", "source": "manual"}, rooms)
+    _not_closed(bid, a, rooms)
     slot = S.appointment_slots([a], list(rooms.values()))[0]
     req = _published_request(bid, a["start"])
     slots = (_slots_now(req) if req else []) + [slot]
@@ -149,6 +165,7 @@ def move(appointment_id: str, body: AppointmentPatch, who: Dict[str, Any] = Depe
         raise AppError(404, "not_found", "no such booked appointment")
     rooms = _rooms(bid)
     a = _check({**old, **body.model_dump(exclude_unset=True)}, rooms)
+    _not_closed(bid, a, rooms)
     slot = S.appointment_slots([a], list(rooms.values()))[0]
     old_sched, new_sched = _sched(bid, old["start"]), _sched(bid, a["start"])
     in_old = old_sched is not None and any(x["id"] == slot["id"] for x in old_sched["request"].get("slots", []))
@@ -282,10 +299,11 @@ def _setup_all(bid: uuid.UUID):
 def run_place(bid: uuid.UUID, kind: str, w0: datetime, w1: datetime, customers: List[Dict[str, Any]],
               preferred: Optional[str] = None, why: str = "", *, room_ids: Optional[List[str]] = None,
               length: Optional[int] = None, part: Optional[Dict[str, str]] = None, schedule_for=None,
-              rules_for=None, setup=None) -> Dict[str, Any]:
+              rules_for=None, closed_for=None, setup=None) -> Dict[str, Any]:
     """B's placing for one request (also used by the plain-English requests, step C): with no preferred person,
     a returning customer's last one under a same-person rule. `schedule_for`/`rules_for` default to the published
-    schedules and their rules (absences included)."""
+    schedules and their rules (absences included); `closed_for` the resources unavailable then."""
+    from app.enduser import absences as AB
     from app.enduser import place as P
     business, staff, rooms, hours = setup or _setup_all(bid)
     group = S.customer_key({"customers": customers})
@@ -316,9 +334,15 @@ def run_place(bid: uuid.UUID, kind: str, w0: datetime, w1: datetime, customers: 
             cache[("absences", sched["id"])] = _absence_rules(bid, sched)
         return S.with_absences(cache[key], cache[("absences", sched["id"])])
 
+    def published_closures(sched):
+        if ("closed", sched["id"]) not in cache:
+            cache[("closed", sched["id"])] = AB.closures(bid, sched)
+        return cache[("closed", sched["id"])]
+
     return P.place(business=business, rooms=rooms, hours=hours, rules_for=rules_for or published_rules, known=known,
                    schedule_for=schedule_for or published, kind=kind, length=length, w0=w0, w1=w1,
-                   room_ids=room_ids, group=group, preferred=preferred, preferred_why=why, names=names, part=part)
+                   room_ids=room_ids, group=group, preferred=preferred, preferred_why=why, names=names, part=part,
+                   closed_for=closed_for or published_closures)
 
 
 @router.post("/appointments/place")
@@ -381,6 +405,10 @@ def confirm_placement(proposal_id: str, body: Optional[PlaceConfirm] = None,
         raise AppError(409, "taken", "that day's schedule is no longer published; place it again")
     a = {"id": str(uuid.uuid4()), "type": prop["request"]["type"], "start": o["start"], "end": o["end"],
          "room_id": o["room_id"], "customers": prop["request"]["customers"], "status": "booked", "source": "placed"}
+    try:
+        _not_closed(bid, a, {str(r["id"]): r for r in rooms})
+    except AppError:
+        raise AppError(409, "taken", "that time no longer fits the schedule as it is now; place it again") from None
     slot = S.appointment_slots([a], rooms)[0]
     slots, assign = P.base(sched)
     rs = _db(store.rule_set_by_id, bid, sched["rule_set_id"])

@@ -562,12 +562,13 @@ def note(business_id: uuid.UUID, job_id: Optional[uuid.UUID], key: str, action: 
 
 # -- absences (migration 17) ---------------------------------------------------------------------------------------
 def _absence(row) -> Dict[str, Any]:
-    return {"id": row[0], "person": row[1], "from": row[2].isoformat(timespec="minutes"),
+    return {"id": row[0], "resource": row[1], "kind": row[6], "from": row[2].isoformat(timespec="minutes"),
             "to": row[3].isoformat(timespec="minutes"), "left_open": row[4] or [], "created_at": row[5].isoformat()}
 
 
 def absences(business_id: uuid.UUID, first=None, last=None) -> List[Dict[str, Any]]:
-    """Absences overlapping the days [first, last] (dates; None = open-ended), earliest first."""
+    """Absences (staff away, or a resource unavailable) overlapping the days [first, last] (dates; None =
+    open-ended), earliest first."""
     where, args = "business_id = %s", [business_id]
     if first is not None:
         where += " AND to_at > %s"
@@ -576,19 +577,21 @@ def absences(business_id: uuid.UUID, first=None, last=None) -> List[Dict[str, An
         where += " AND from_at < %s"
         args.append(datetime.combine(last, datetime.min.time()) + timedelta(days=1))
     with db.pool().connection() as conn:
-        rows = conn.execute(f"SELECT id, person, from_at, to_at, left_open, created_at FROM app_absences "
+        rows = conn.execute(f"SELECT id, resource, from_at, to_at, left_open, created_at, kind FROM app_absences "
                             f"WHERE {where} ORDER BY from_at, id", args).fetchall()
     return [_absence(r) for r in rows]
 
 
-def save_absence(business_id: uuid.UUID, rule: Dict[str, Any], left_open: List[Dict[str, Any]]) -> None:
+def save_absence(business_id: uuid.UUID, record: Dict[str, Any], left_open: List[Dict[str, Any]]) -> None:
+    """record: {id, kind ('staff' | 'resource'), resource (the ref), from, to}."""
     with db.pool().connection() as conn:
-        conn.execute("INSERT INTO app_absences (business_id, id, person, from_at, to_at, left_open) "
-                     "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (business_id, id) DO UPDATE SET "
-                     "person = EXCLUDED.person, from_at = EXCLUDED.from_at, to_at = EXCLUDED.to_at, "
-                     "left_open = EXCLUDED.left_open",
-                     (business_id, rule["id"], rule["person"], datetime.fromisoformat(rule["from"]),
-                      datetime.fromisoformat(rule["to"]), json.dumps(left_open)))
+        conn.execute("INSERT INTO app_absences (business_id, id, resource, kind, from_at, to_at, left_open) "
+                     "VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (business_id, id) DO UPDATE SET "
+                     "resource = EXCLUDED.resource, kind = EXCLUDED.kind, from_at = EXCLUDED.from_at, "
+                     "to_at = EXCLUDED.to_at, left_open = EXCLUDED.left_open",
+                     (business_id, record["id"], record["resource"], record["kind"],
+                      datetime.fromisoformat(record["from"]), datetime.fromisoformat(record["to"]),
+                      json.dumps(left_open)))
 
 
 def delete_absence(business_id: uuid.UUID, absence_id: str) -> bool:

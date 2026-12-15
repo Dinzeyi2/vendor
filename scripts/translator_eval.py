@@ -11,10 +11,10 @@ Each case sends its text (plus its context, rules and answers) to POST /v1/sched
   - asked: every case that must ask did ask (and named no block it should not have).
 Acceptance (PLAN.md 11.4): exact >= 90%, valid 100%, asked 100%.
 
-Cases in the clinic_appts context are appointment requests (APP_PLAN.md section 7, step C): they go to the operator
-endpoint POST /v1/admin/app/chat-interpret (read only: nothing is booked) and are compared on the request fields
-they list (kind, customer, appointment, type, days, time of day, staff, same_as_last). --category appointments
-runs only those.
+Cases of the appointments category (contexts clinic_appts, mobile_appts) are plain-English requests to the app
+(APP_PLAN.md section 7, step C): they go to the operator endpoint POST /v1/admin/app/chat-interpret (read only:
+nothing is booked) and are compared on the request fields they list (kind, customer, appointment, type, days, time
+of day, staff, resource, same_as_last). --category appointments runs only those.
 """
 from __future__ import annotations
 
@@ -118,7 +118,8 @@ def judge_appt(case: dict, res: dict, context: dict) -> dict:
                        for q in res.get("questions", []))
     invalid = []
     ids = {"customer": {c["id"] for c in context["customers"]}, "appointment": {a["id"] for a in context["appointments"]},
-           "staff": {p["id"] for p in context["staff"]}, "type": {t["type"] for t in context["types"]}}
+           "staff": {p["id"] for p in context["staff"]}, "type": {t["type"] for t in context["types"]},
+           "resource": {r["id"] for r in context.get("resources", [])}}
     for k, allowed in ids.items():
         v = req.get(k)
         v = v.get("id") if isinstance(v, dict) else v
@@ -168,7 +169,7 @@ def main() -> int:
     for c in cases:
         ctx = data["contexts"][c["context"]]
         body = {"text": c["text"], "context": ctx, **{k: c[k] for k in ("rules", "answers") if k in c}}
-        appt = c["context"] == APPT_CONTEXT
+        appt = c["category"] == "appointments"        # clinic_appts, mobile_appts: the chat's own contexts
         st, res, secs = post(base, key, body, "/v1/admin/app/chat-interpret" if appt else "/v1/schedule/translate")
         if st != 200:
             row = {"id": c["id"], "category": c["category"], "http": st, "error": res, "seconds": round(secs, 1),
