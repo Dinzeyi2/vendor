@@ -1,19 +1,21 @@
 """Appointments and absences in plain English against a real server, the real model and real Google
 (APP_PLAN.md section 7, step C).
 
-    python scripts/app_chat.py [BASE] [--cancel]
+    python scripts/app_chat.py [BASE] [--cancel] [--week YYYY-MM-DD]
 
 Runs on the test clinic of scripts/app_acceptance.py (its published schedule for next week, cleanings bookable
 Mon-Fri 15:00-17:00: run scripts/app_place.py once first), as APP_TEST_SESSION from .env (never printed).
-Customers are only the owner's own +test addresses, so every email lands in the owner's inbox:
-  1. add:          "book Test Customer (+test10) for a cleaning next Tuesday afternoon"      -> confirm the pick
-  2. same as last: "... again next Wednesday, same hygienist as last time"                   -> confirm
-  3. move:         "move Test Customer's Wednesday cleaning to Thursday afternoon"            -> one update email
-  4. absence:      three cleanings next Friday 15:00 on three chairs (+test11..13), then "<the hygienist of
-                   +test11's> is sick next Friday": nobody can cover it, so it gets new times; slots of the fixed
+Customers are only the owner's own +test addresses, so every email lands in the owner's inbox. Every step happens
+Monday-Thursday of one week (--week, its Monday; default next Monday: pick one with no holiday then), and every
+request says its date in full ("Tuesday 22 December"):
+  1. add:          "book Test Customer (+test10) for a cleaning on <Tuesday> in the afternoon" -> confirm
+  2. same as last: "... again on <Wednesday> ..., same hygienist as last time"                -> confirm
+  3. move:         "move Test Customer's cleaning on <Wednesday> to <Thursday> ..."            -> one update email
+  4. absence:      three cleanings on Monday 15:00 on three chairs (+test11..13), then "<the hygienist of
+                   +test11's> is sick on <Monday>": nobody can cover it, so it gets new times; slots of the fixed
                    hours nobody can take are listed too -> confirm (new times; those slots left open that day)
-  5. a resource:   a cleaning next Monday 15:00 on Downtown 1 (+test14), then "Downtown 1 is closed on Monday
-                   afternoon": its fixed hours then are left open, the appointment gets new times elsewhere ->
+  5. a resource:   a cleaning on Wednesday 15:00 on Downtown 1 (+test14), then "Downtown 1 is closed on
+                   <Wednesday> in the afternoon": its fixed hours then are left open, the appointment gets new times elsewhere ->
                    confirm; the customer is emailed exactly when the proposal said so
   6. (--cancel)    take the absences back (the slots left open come back) and cancel everything it booked
 """
@@ -43,6 +45,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("base", nargs="?", default="https://api.cognex.dev")
     ap.add_argument("--cancel", action="store_true")
+    ap.add_argument("--week", help="the Monday of the week to use (YYYY-MM-DD; default next Monday): steps run Mon-Thu,"
+                    " so pick a week with no holiday on those days")
     a = ap.parse_args()
     token = env().get("APP_TEST_SESSION")
     if not token:
@@ -77,11 +81,16 @@ def main() -> int:
     if not any(r["name"] == "Downtown 1" for r in rooms):
         print("run scripts/app_acceptance.py first (the test clinic)")
         return 2
-    monday = date.today() + timedelta(days=7 - date.today().weekday())
-    fri = monday + timedelta(days=4)
+    monday = date.fromisoformat(a.week) if a.week else date.today() + timedelta(days=7 - date.today().weekday())
+    if monday.weekday() != 0 or monday <= date.today():
+        print("--week must be a Monday after today")
+        return 2
+    tue, wed, thu = (monday + timedelta(days=n) for n in (1, 2, 3))
+    sick, shut = monday, wed          # the sick day (step 4); the closure (step 5): Wednesday is free after the move
+    said = lambda d: f"{d:%A} {d.day} {d:%B}"  # noqa: E731  (every request names its date: no weekday guessing)
 
     # 1. add
-    st, out = say(f"book Test Customer ({T(10)}) for a cleaning on Tuesday afternoon")
+    st, out = say(f"book Test Customer ({T(10)}) for a cleaning on {said(tue)} in the afternoon")
     ok("add: a proposal with who is emailed", st == 200 and out.get("status") == "ready" and out.get("kind") == "add"
        and "(invite)" in out.get("words", ""))
     if out.get("status") != "ready":
@@ -95,7 +104,7 @@ def main() -> int:
                         .get("appointments", []) if x["id"] == first.get("id")), None)
 
     # 2. same as last time
-    st, out = say("book Test Customer again on Wednesday afternoon, same hygienist as last time")
+    st, out = say(f"book Test Customer again on {said(wed)} in the afternoon, same hygienist as last time")
     pick = (out.get("options") or [{}])[0]
     ok(f"same as last time: {first_staff} again (or who is out, said)", st == 200 and out.get("status") == "ready"
        and (pick.get("staff") == first_staff or "is out" in (pick.get("note") or "")), pick.get("words", ""))
@@ -104,7 +113,7 @@ def main() -> int:
         booked.append(done.get("appointment", {}).get("id"))
 
     # 3. move
-    st, out = say("move Test Customer's Wednesday cleaning to Thursday afternoon")
+    st, out = say(f"move Test Customer's cleaning on {said(wed)} to {said(thu)} in the afternoon")
     ok("move: a proposal with one update to the customer", st == 200 and out.get("status") == "ready" and
        "(update: new time)" in out.get("words", ""))
     if out.get("status") == "ready":
@@ -117,7 +126,7 @@ def main() -> int:
     chairs = rooms[:3]
     fri_ids = []
     for n, room in zip((11, 12, 13), chairs):
-        st, out = api("POST", "/app/v1/appointments", {"type": "cleaning", "start": f"{fri}T15:00", "end": f"{fri}T15:45",
+        st, out = api("POST", "/app/v1/appointments", {"type": "cleaning", "start": f"{sick}T15:00", "end": f"{sick}T15:45",
                                                        "room_id": room["id"], "customers": [{"email": T(n),
                                                                                              "name": f"Test {n}"}]})
         if st == 201:
@@ -125,12 +134,12 @@ def main() -> int:
             booked.append(out["appointment"]["id"])
             wait(api, out["job_id"]) if out.get("job_id") else None
         else:
-            print(f"  booking Friday 15:00 on {room['name']}: HTTP {st} {out}")
-    got = api("GET", f"/app/v1/appointments?from={fri}&to={fri}")[1]["appointments"]
+            print(f"  booking {sick} 15:00 on {room['name']}: HTTP {st} {out}")
+    got = api("GET", f"/app/v1/appointments?from={sick}&to={sick}")[1]["appointments"]
     mine = next((x for x in got if fri_ids and x["id"] == fri_ids[0]), None)
     if mine and mine.get("staff"):
         who = mine["staff"][0]
-        st, out = say(f"{who} is sick on {fri:%A} {fri.day} {fri:%B}")
+        st, out = say(f"{who} is sick on {sick:%A} {sick.day} {sick:%B}")
         unc = out.get("uncovered") or []
         for u in unc:
             print(f"  can't be covered: {u['words']} ({u['why']})")
@@ -147,18 +156,18 @@ def main() -> int:
                f"{sends}")
             absences += [x["id"] for x in api("GET", "/app/v1/absences")[1].get("absences", []) if x["person"] == who]
     else:
-        ok("absence: Friday 15:00 bookings staffed", False, f"{mine}")
+        ok("absence: Monday 15:00 bookings staffed", False, f"{mine}")
 
     # 5. a resource is unavailable
     room = next(r for r in rooms if r["name"] == "Downtown 1")
-    st, out = api("POST", "/app/v1/appointments", {"type": "cleaning", "start": f"{monday}T15:00",
-                                                   "end": f"{monday}T15:45", "room_id": room["id"],
+    st, out = api("POST", "/app/v1/appointments", {"type": "cleaning", "start": f"{shut}T15:00",
+                                                   "end": f"{shut}T15:45", "room_id": room["id"],
                                                    "customers": [{"email": T(14), "name": "Test 14"}]})
     mon_id = out.get("appointment", {}).get("id") if st == 201 else None
     if mon_id:
         booked.append(mon_id)
         wait(api, out["job_id"]) if out.get("job_id") else None
-        st, out = say(f"Downtown 1 is closed on {monday:%A} {monday.day} {monday:%B} in the afternoon")
+        st, out = say(f"Downtown 1 is closed on {shut:%A} {shut.day} {shut:%B} in the afternoon")
         unc = out.get("uncovered") or []
         for x in out.get("left_open") or []:
             print(f"  left open: {x}")
@@ -169,7 +178,7 @@ def main() -> int:
         mine = next((u for u in unc if u.get("appointment_id") == mon_id), None)
         ok("resource: its appointment gets new times, never on Downtown 1 while it is closed",
            st == 200 and out.get("status") == "ready" and mine and mine.get("options")
-           and all(o["room"] != "Downtown 1" or not o["start"].startswith(str(monday)) for o in mine["options"]), f"{len(unc)} need new times")
+           and all(o["room"] != "Downtown 1" or not o["start"].startswith(str(shut)) for o in mine["options"]), f"{len(unc)} need new times")
         if out.get("status") == "ready":
             told = any(e["email"] == T(14) for e in (mine or {}).get("options", [{}])[0].get("emails", []))
             st, done, job = go(out, choices={u["ref"]: (0 if u.get("options") else "cancel") for u in unc})
@@ -178,13 +187,13 @@ def main() -> int:
                st == 201 and [n["action"] for n in sends] == (["update"] if told else []), f"{sends}")
             absences += [x["id"] for x in api("GET", "/app/v1/absences")[1].get("absences", [])
                          if x.get("kind") == "resource" and x.get("name") == "Downtown 1"]
-            st, out = api("POST", "/app/v1/appointments", {"type": "cleaning", "start": f"{monday}T16:00",
-                                                           "end": f"{monday}T16:45", "room_id": room["id"],
+            st, out = api("POST", "/app/v1/appointments", {"type": "cleaning", "start": f"{shut}T16:00",
+                                                           "end": f"{shut}T16:45", "room_id": room["id"],
                                                            "customers": [{"email": T(15), "name": "Test 15"}]})
             ok("... booking Downtown 1 that afternoon by hand is refused", st == 409 and out.get("error") == "unavailable",
                out.get("message", ""))
     else:
-        ok("resource: Monday 15:00 booking on Downtown 1", False, f"HTTP {st} {out}")
+        ok("resource: Wednesday 15:00 booking on Downtown 1", False, f"HTTP {st} {out}")
 
     if a.cancel:
         for ab in absences:
