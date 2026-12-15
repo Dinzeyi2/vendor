@@ -158,7 +158,12 @@ def _match(words: str, items: List[Dict[str, Any]], fields=("name",)) -> List[Di
 WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 _DAYWORD = re.compile(r"\b(?:(next|this|coming|on)\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
                       r"mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)\b|\b(today|tonight|tomorrow)\b", re.IGNORECASE)
+_MONTH = (r"(jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|june?|july?|aug(ust)?|sep(t(ember)?)?|oct(ober)?"
+          r"|nov(ember)?|dec(ember)?)\.?")
+# a date written out ("the 25th", "December 25", "25 December", "25 Dec", "25/12", "2026-12-25") or a week or month:
+# the weekday word next to it ("Friday 25 December") is then not read on its own
 _EXPLICIT = re.compile(r"\b\d{1,2}(st|nd|rd|th)\b|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d"
+                       r"|\b\d{1,2}\s+(of\s+)?" + _MONTH + r"(?![a-z])|\b\d{1,2}[/.]\d{1,2}\b"
                        r"|\b\d{4}-\d{2}-\d{2}\b|\bweeks?\b|\bmonth\b", re.IGNORECASE)
 
 

@@ -130,7 +130,7 @@ def main() -> int:
     mine = next((x for x in got if fri_ids and x["id"] == fri_ids[0]), None)
     if mine and mine.get("staff"):
         who = mine["staff"][0]
-        st, out = say(f"{who} is sick on Friday")
+        st, out = say(f"{who} is sick on {fri:%A} {fri.day} {fri:%B}")
         unc = out.get("uncovered") or []
         for u in unc:
             print(f"  can't be covered: {u['words']} ({u['why']})")
@@ -158,7 +158,7 @@ def main() -> int:
     if mon_id:
         booked.append(mon_id)
         wait(api, out["job_id"]) if out.get("job_id") else None
-        st, out = say("Downtown 1 is closed on Monday afternoon")
+        st, out = say(f"Downtown 1 is closed on {monday:%A} {monday.day} {monday:%B} in the afternoon")
         unc = out.get("uncovered") or []
         for x in out.get("left_open") or []:
             print(f"  left open: {x}")
@@ -167,9 +167,9 @@ def main() -> int:
             for i, o in enumerate(u.get("options", [])):
                 print(f"     option {i}: {o['words']}" + (f" ({o['note']})" if o.get("note") else ""))
         mine = next((u for u in unc if u.get("appointment_id") == mon_id), None)
-        ok("resource: its appointment gets new times, never on Downtown 1",
+        ok("resource: its appointment gets new times, never on Downtown 1 while it is closed",
            st == 200 and out.get("status") == "ready" and mine and mine.get("options")
-           and all(o["room"] != "Downtown 1" for o in mine["options"]), f"{len(unc)} need new times")
+           and all(o["room"] != "Downtown 1" or not o["start"].startswith(str(monday)) for o in mine["options"]), f"{len(unc)} need new times")
         if out.get("status") == "ready":
             told = any(e["email"] == T(14) for e in (mine or {}).get("options", [{}])[0].get("emails", []))
             st, done, job = go(out, choices={u["ref"]: (0 if u.get("options") else "cancel") for u in unc})

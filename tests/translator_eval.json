@@ -2399,6 +2399,37 @@
     "status": "needs_answers",
     "asks_about": "what"
    }
+  },
+  {
+   "id": "ap-sick-weekday-and-date",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Jon is sick on Friday 18 December",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "absence",
+     "staff": "jon",
+     "from_day": "2026-12-18",
+     "to_day": "2026-12-18"
+    }
+   }
+  },
+  {
+   "id": "ap-closed-weekday-and-date",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Downtown 1 is closed on Monday 21 Dec in the afternoon",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "absence",
+     "resource": "downtown-1",
+     "from_day": "2026-12-21",
+     "to_day": "2026-12-21",
+     "part": "afternoon"
+    }
+   }
   }
  ]
 }

@@ -309,7 +309,9 @@ def test_the_day_a_request_names_is_computed_not_left_to_the_model():
              "Dr. Patel is sick tomorrow": "2026-12-14", "today at 4": "2026-12-13", "Thurs morning": "2026-12-17",
              "Tuesday or Wednesday": None, "move his Wednesday cleaning to Thursday": None, "on the 18th": None,
              "next week": None, "in two weeks": None, "on December 18": None, "sometime soon": None,
-             "every month": None}
+             "every month": None, "Jon is sick on Friday 25 December": None, "Friday 25 Dec": None,
+             "Friday the 25th of December": None, "on Friday 25/12": None, "Monday 21 Dec. afternoon": None,
+             "Tuesday at 4 with Marco": "2026-12-15", "Friday at 10 maybe": "2026-12-18"}
     for text, want in cases.items():
         got, other = said_day(text, sun)
         assert (got.isoformat() if got else None) == want and other is None, (text, got, other)
