@@ -341,6 +341,16 @@ def admin_horizon_run():
     return horizon.tick()
 
 
+@app.post("/v1/admin/app/watch/{action}", dependencies=[Depends(require_operator)], include_in_schema=False)
+def admin_app_watch(action: str, body: Dict[str, Any] = Body(...)):
+    """Push notifications for one business's calendars (operator): start | stop | sync | status, body {email}.
+    start: a channel per calendar we created; sync: what changed since the last sync (attendee answers too)."""
+    from app.enduser import watch
+    if action not in ("start", "stop", "sync", "status") or not isinstance(body.get("email"), str):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="POST .../watch/start|stop|sync|status {email}")
+    return watch.operator(action, body["email"])
+
+
 @app.get("/v1/admin/collections", dependencies=[Depends(require_operator)], include_in_schema=False)
 def admin_collections():
     """Every catalog collection with its items (operator)."""

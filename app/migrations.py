@@ -594,6 +594,34 @@ ALTER TABLE app_absences ADD COLUMN kind TEXT NOT NULL DEFAULT 'staff' CHECK (ki
 """
 
 
+V22_ENDUSER_WATCH = """
+-- End-user app: watching our Google calendars for changes (customers declining, the owner editing by hand).
+-- A channel is one Google push subscription on one calendar; Google POSTs to /app/v1/google/push with the
+-- channel id and our token (only its hash is stored). Each calendar's sync token reads what changed since.
+CREATE TABLE app_watch_channels (
+    id           UUID PRIMARY KEY,
+    business_id  UUID NOT NULL REFERENCES app_businesses (id) ON DELETE CASCADE,
+    calendar_id  TEXT NOT NULL,
+    resource_id  TEXT NOT NULL,
+    token_hash   TEXT NOT NULL,
+    expires_at   TIMESTAMPTZ,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    stopped_at   TIMESTAMPTZ,
+    received     INTEGER NOT NULL DEFAULT 0,
+    last_state   TEXT,
+    last_message BIGINT,
+    last_at      TIMESTAMPTZ
+);
+CREATE INDEX app_watch_channels_business ON app_watch_channels (business_id) WHERE stopped_at IS NULL;
+CREATE TABLE app_calendar_sync (
+    business_id UUID NOT NULL REFERENCES app_businesses (id) ON DELETE CASCADE,
+    calendar_id TEXT NOT NULL,
+    sync_token  TEXT NOT NULL,
+    synced_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (business_id, calendar_id)
+);
+"""
+
 V16_ENDUSER_BUSINESS_NAME = """
 -- End-user app: the business name the owner sets (at sign-up or later; until then "<name>'s business",
 -- name_set false), the calendar names we last wrote (renamed in Google when the business is renamed), and a
@@ -627,6 +655,7 @@ MIGRATIONS: List[Tuple[int, str, str]] = [
     (19, "enduser_horizon", V19_ENDUSER_HORIZON),
     (20, "enduser_ai_limit", V20_ENDUSER_AI_LIMIT),
     (21, "enduser_unavailable", V21_ENDUSER_UNAVAILABLE),
+    (22, "enduser_watch", V22_ENDUSER_WATCH),
 ]
 
 

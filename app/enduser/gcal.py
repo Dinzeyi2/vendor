@@ -117,6 +117,39 @@ class Client:
                 return out
 
 
+    # -- watching for changes (push notifications + incremental sync) -----------------------------------
+    def watch_events(self, calendar_id: str, channel_id: str, address: str, token: str,
+                     ttl_seconds: int) -> Dict[str, Any]:
+        """Asks Google to POST to `address` whenever an event of this calendar changes: {resourceId, expiration}.
+        Each notification carries no content, only the channel id, our `token` and a resource state."""
+        return self.call("POST", f"/calendars/{_q(calendar_id)}/events/watch",
+                         {"id": channel_id, "type": "web_hook", "address": address, "token": token,
+                          "params": {"ttl": str(ttl_seconds)}})
+
+    def stop_channel(self, channel_id: str, resource_id: str) -> None:
+        try:
+            self.call("POST", "/channels/stop", {"id": channel_id, "resourceId": resource_id})
+        except Gone:
+            pass
+
+    def changes(self, calendar_id: str, sync_token: Optional[str]) -> Tuple[List[Dict[str, Any]], str]:
+        """The events changed since `sync_token` (deleted ones too, status 'cancelled'), and the next token.
+        Without a token: every event, and the first token. A token Google no longer accepts raises Gone (410):
+        start again without one."""
+        out, page = [], None
+        while True:
+            params = {"showDeleted": "true", "maxResults": "2500"}
+            if sync_token:
+                params["syncToken"] = sync_token
+            if page:
+                params["pageToken"] = page
+            got = self.call("GET", f"/calendars/{_q(calendar_id)}/events", None, params)
+            out += got.get("items", [])
+            page = got.get("nextPageToken")
+            if not page:
+                return out, got.get("nextSyncToken", "")
+
+
 def _q(s: str) -> str:
     from urllib.parse import quote
     return quote(s, safe="")

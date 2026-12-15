@@ -434,3 +434,4 @@ from app.enduser import schedule_api  # noqa: E402,F401  (milestone 2 routes on 
 from app.enduser import appointments_api  # noqa: E402,F401  (section 7: customer appointments)
 from app.enduser import chat_api  # noqa: E402,F401  (section 7 step C: requests in plain English)
 from app.enduser import horizon_api  # noqa: E402,F401  (the rolling horizon and the needs-you list)
+from app.enduser import watch  # noqa: E402,F401  (Google push notifications for our calendars)
