@@ -1,14 +1,14 @@
 """Watching our Google calendars on real Google (push notifications + incremental sync), on the test clinic.
 
-    python scripts/app_watch_check.py start|check|end [BASE] [--day YYYY-MM-DD]
+    python scripts/app_watch_check.py start|check|end [BASE] [--day YYYY-MM-DD] [--guest EMAIL]
 
 As APP_TEST_SESSION from .env (never printed), with the operator key API_KEY from .env (never printed):
-  start   books a cleaning for "Watch Test" <mpakaobed90+test17@gmail.com> on --day (default Tuesday 5 January
+  start   books a cleaning for "Watch Test" <--guest> on --day (default Tuesday 5 January
           2027) at 15:00 on Downtown 1 (Google sends the invite), then starts a push channel on every calendar
           of the business: what Google grants (or refuses) per calendar is printed
-  (you)   in Gmail, open the invite to +test17 and answer "No"
+  (you)   signed in to Gmail as the guest, open the invite and answer "No"
   check   the notifications received per channel, and what changed since: PASS when our copy of the event shows
-          +test17's "declined"
+          the guest's "declined"
   end     stops the channels and cancels the booking
 """
 from __future__ import annotations
@@ -24,7 +24,9 @@ sys.path.insert(0, __file__.rsplit("scripts", 1)[0])
 from scripts.app_acceptance import Api, env  # noqa: E402
 from scripts.app_chat import wait  # noqa: E402
 
-GUEST = "mpakaobed90+test17@gmail.com"
+# the guest must be a different Google account from the owner's (an alias of the owner, +testN, is the organizer
+# itself): the owner's second account, approved by the owner for this test
+GUEST = "businessplan064@gmail.com"
 
 
 def operator(base: str, key: str, action: str, email: str) -> dict:
@@ -43,6 +45,7 @@ def main() -> int:
     ap.add_argument("phase", choices=("start", "check", "end"))
     ap.add_argument("base", nargs="?", default="https://api.cognex.dev")
     ap.add_argument("--day", default="2027-01-05")
+    ap.add_argument("--guest", default=GUEST)
     a = ap.parse_args()
     dot = env()
     if not dot.get("APP_TEST_SESSION") or not dot.get("API_KEY"):
@@ -54,7 +57,7 @@ def main() -> int:
 
     def mine():
         got = api("GET", f"/app/v1/appointments?from={a.day}&to={a.day}")[1].get("appointments", [])
-        return [x for x in got if any(c.get("email") == GUEST for c in x.get("customers", []))]
+        return [x for x in got if any(c.get("email") == a.guest for c in x.get("customers", []))]
 
     if a.phase == "start":
         if not mine():
@@ -62,8 +65,8 @@ def main() -> int:
             room = next(r for r in rooms if r["name"] == "Downtown 1")
             st, out = api("POST", "/app/v1/appointments", {
                 "type": "cleaning", "start": f"{a.day}T15:00", "end": f"{a.day}T15:45", "room_id": room["id"],
-                "customers": [{"email": GUEST, "name": "Watch Test"}]})
-            print(f"booked {a.day} 15:00 on Downtown 1 for {GUEST}: HTTP {st}", "" if st == 201 else out)
+                "customers": [{"email": a.guest, "name": "Watch Test"}]})
+            print(f"booked {a.day} 15:00 on Downtown 1 for {a.guest}: HTTP {st}", "" if st == 201 else out)
             if st != 201:
                 return 1
             job = wait(api, out["job_id"]) if out.get("job_id") else {}
@@ -77,7 +80,7 @@ def main() -> int:
             print(f"  REFUSED {e['calendar']}: {e['error']}")
         if "http_error" in out:
             print(f"  {out}")
-        print(f"\nNow, in Gmail: open the invite to {GUEST} ({a.day} 15:00) and answer No. Then run 'check'.")
+        print(f"\nNow, in Gmail: open the invite to {a.guest} ({a.day} 15:00) and answer No. Then run 'check'.")
         return 0 if out.get("channels") else 1
 
     if a.phase == "check":
@@ -89,11 +92,11 @@ def main() -> int:
             print(f"  changed: {c['calendar']} {c['summary']!r} {c['start']} status={c['status']} ours={c['ours']} "
                   f"guests={c['attendees']} (updated {c['updated']})")
         print(f"  restarted: {out.get('restarted')}; not watched: {out.get('not_watched')}")
-        declined = any(g["email"] == GUEST and g["response"] == "declined"
+        declined = any(g["email"] == a.guest and g["response"] == "declined"
                        for c in out.get("changed", []) for g in c["attendees"])
         pushed = any(c["received"] > 1 for c in st.get("channels", []))   # more than Google's first 'sync'
         print(f"[{'PASS' if pushed else 'FAIL'}] a push notification arrived after the change")
-        print(f"[{'PASS' if declined else 'FAIL'}] our copy of the event shows {GUEST} declined")
+        print(f"[{'PASS' if declined else 'FAIL'}] our copy of the event shows {a.guest} declined")
         return 0 if declined and pushed else 1
 
     print("watch stop:", op("stop"))
