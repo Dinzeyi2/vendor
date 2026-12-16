@@ -196,7 +196,7 @@ Show `words`, then the options as choices (option 0 is the pick; each option has
 POST /app/v1/chat/confirm  {"proposal_id": "c4b1c4fd-...", "option": 0}
 
 201 {"scheduled": true, "schedule_id": "6f5d840c-...", "job_id": "a16921e2-...",
-     "changes": ["Tue 3 Mar 13:00 cleaning (chair-1): now Hana"],
+     "changes": ["Tue 3 Mar 13:00 cleaning (Chair 1): now Hana"],
      "appointment": {"id": "95a19ec1-...", "type": "cleaning", "start": "2026-03-03T13:00", "end": "2026-03-03T13:45",
                      "room_id": "1fa21031-...", "customers": [{"name": "Anna Test", "email": "mpakaobed90+test10@gmail.com"}],
                      "status": "booked", "source": "chat", ...},
@@ -249,7 +249,7 @@ POST /app/v1/chat/confirm  {"proposal_id": "8d5d11b2-..."}
 
 POST /app/v1/chat/confirm  {"proposal_id": "8d5d11b2-...", "choices": {"u1": 0}}
 201 {"scheduled": true, "job_id": "6a5f490b-...",
-     "changes": ["cleaning moved from Tue 3 Mar 13:00 to Tue 3 Mar 13:45 (chair-1): Hana"],
+     "changes": ["cleaning moved from Tue 3 Mar 13:00 to Tue 3 Mar 13:45 (Chair 1): Hana"],
      "words": "Mia is out Tuesday 3 Mar. ...", "emails": [...], "emails_words": "Emails: Ben Test <...> (update: new time); ..."}
 ```
 
