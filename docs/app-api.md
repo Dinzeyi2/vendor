@@ -293,13 +293,14 @@ and `not_understood` (with `message`). Each `chat` and `chat/answer` counts as o
 ### Chat history
 
 Every request is kept (text, questions and answers, the latest reply) until the owner deletes it or their account.
-A request can be confirmed for a day after it was made (`open`).
+A request can be confirmed for a day after it was made (`open`). `source` is `owner` (typed in chat) or `calendar` (a staff member's
+declined shift, section 11). A 404 `not_found` on deleting one: no such conversation.
 
 ```
-GET /app/v1/chat/history?limit=30            (newest first; next page: &before=<next_before>)
+GET /app/v1/chat/history?limit=30            (newest first, limit 1-100; next page: &before=<next_before>)
 200 {"conversations": [
   {"id": "...", "created_at": "2026-03-01T13:00:02+00:00", "text": "book Ben Test for a cleaning on Tuesday afternoon",
-   "answers": [{"question": "What is Ben Test's email address? ...", "answer": "..."}],
+   "source": "owner", "answers": [{"question": "What is Ben Test's email address? ...", "answer": "..."}],
    "reply": {"status": "ready", "kind": "add", "words": "Book Ben Test for a cleaning: Cleaning with Hana, Tue 3 Mar 13:00-13:45, ..."},
    "confirmed_at": "2026-03-01T13:00:09+00:00", "open": false}, ...],
  "next_before": null}
@@ -335,7 +336,8 @@ removing the absence brings them back (`reopened`), staffed. Nobody is moved bac
 
 ## 8. Needs you
 
-The owner's to-do list. Show it on the home screen (empty list: nothing to do).
+The owner's to-do list. Show it on the home screen (empty list: nothing to do). Each item has a `kind`, `words` to
+show, and what to do about it.
 
 ```
 GET /app/v1/needs-you
@@ -349,17 +351,53 @@ GET /app/v1/needs-you
    "words": "2 published weeks still follow your old hours.", "action": {"method": "POST", "path": "/app/v1/future/apply"}},
   {"kind": "left_open", "absence_id": "absence-jon-20261218T0000",
    "words": "Fri 18 Dec 10:00 cleaning is left open (Jon is out)."},
-  {"kind": "left_open", "absence_id": "absence-res-chair-1-20260303T0000",
-   "words": "Tue 3 Mar 09:00 exam is left open (Chair 1 is unavailable)."},
   {"kind": "publish_failed", "words": "The last calendar update failed: ...", "job_id": "..."},
-  {"kind": "automation_proposed", "action_id": "...",
-   "words": "Anna Test declined Tue 3 Mar 13:00-13:45 cleaning. Free it (Anna Test isn't emailed) and offer it to Ben Test?",
-   "action": {"confirm": {"method": "POST", "path": "/app/v1/actions/.../confirm"},
-              "dismiss": {"method": "POST", "path": "/app/v1/actions/.../dismiss"}}},
-  {"kind": "ai_limit", "words": "Today's 100 plain-English requests are used; they come back tomorrow. Everything can still be changed by hand."}]}
+  {"kind": "ai_limit", "words": "Today's 100 plain-English requests are used; they come back tomorrow. Everything can still be changed by hand."},
+  ... and the automation items below]}
 ```
 
-(The items above are each kind's real wording, gathered from different runs.)
+Automation items (section 11) are `automation_proposed`: one action waiting for the owner, with
+`action.confirm` / `action.dismiss`. What the buttons say depends on the item:
+
+| The item has | Buttons (from `buttons` when given, else suggested) | Confirm sends |
+|---|---|---|
+| nothing extra (waiting list, ask mode) | "Yes" / "No" | `POST .../confirm` (no body) |
+| `buttons: {"confirm": "Send", "dismiss": "They know"}` (tell the customer) | use those labels | `POST .../confirm` (no body) |
+| `choices: ["keep", "put_back"]` (an edit in Google Calendar that breaks a rule) | "Keep it there" / "Put it back" | `{"choice": "keep"}` or `{"choice": "put_back"}` |
+| `uncovered: [...]` (staff rework: a booking needs a new time) | one picker per booking, then "Confirm" | `{"choices": {"u1": 0}}` (0-2 or `"cancel"`) |
+
+```
+{"kind": "automation_proposed", "action_id": "b651bcdb-...",
+ "words": "Anna Test declined Tue 3 Mar 13:00-13:45 cleaning. Free it (Anna Test isn't emailed) and offer it to Ben Test, Cara Test?",
+ "action": {"confirm": {"method": "POST", "path": "/app/v1/actions/b651bcdb-.../confirm"},
+            "dismiss": {"method": "POST", "path": "/app/v1/actions/b651bcdb-.../dismiss"}}}
+
+{"kind": "automation_proposed", "action_id": "dc0810b6-...",
+ "words": "Tell Cara Test their cleaning on Wed 4 Mar 13:00-13:45 is cancelled? You deleted it in Google Calendar; Google asked you whether to email them, and Cognex can't see what you chose. Send: they get the cancellation.",
+ "action": {"confirm": {...}, "dismiss": {...}}, "buttons": {"confirm": "Send", "dismiss": "They know"}}
+
+{"kind": "automation_proposed", "action_id": "a0ccc071-...",
+ "words": "You moved Anna Test's cleaning from Tue 3 Mar 13:00-13:45 to Tue 3 Mar 15:00-15:45 in Google Calendar, but this doesn't fit the rules: Chair 1 would have two bookings at once: Ben Test's cleaning (Tue 3 Mar 15:00) and Anna Test's cleaning (Tue 3 Mar 15:00). Keep it there (it stays unstaffed until you change something), or put it back?",
+ "action": {"confirm": {...}, "dismiss": {...}}, "choices": ["keep", "put_back"]}
+
+{"kind": "automation_proposed", "action_id": "265bd853-...",
+ "words": "Hana declined their Tue 3 Mar 13:00-13:45 shift in their calendar. Hana is out Tuesday 3 Mar (13:00-13:45). Can't be covered: Anna Test's cleaning on Tue 3 Mar 13:00 (no hygienist free); new time: Cleaning with Hana, Tue 3 Mar 13:45-14:30, Chair 1 (Downtown). Emails: Anna Test <mpakaobed90+test10@gmail.com> (update: new time); Hana <mpakaobed90+test2@gmail.com> (shift update). An appointment would need a new time: you choose it.",
+ "action": {"confirm": {...}, "dismiss": {...}},
+ "uncovered": [{"ref": "u1", "why": "no hygienist free", "words": "Anna Test's cleaning on Tue 3 Mar 13:00",
+                "options": [{"start": "2026-03-03T13:45", "end": "2026-03-03T14:30", "room": "Chair 1", "staff": ["Hana"],
+                             "words": "Cleaning with Hana, Tue 3 Mar 13:45-14:30, Chair 1 (Downtown)",
+                             "emails": [{"name": "Anna Test", "what": "update: new time", "email": "mpakaobed90+test10@gmail.com"},
+                                        {"name": "Hana", "what": "shift update", "email": "mpakaobed90+test2@gmail.com"}], ...},
+                            {"start": "2026-03-03T14:30", "end": "2026-03-03T15:15", ...}]}]}
+```
+
+A booking kept where the owner put it, with nobody on it yet, has its own item with a one-tap "Staff it":
+
+```
+{"kind": "kept_unstaffed", "appointment_id": "60da380b-...",
+ "words": "Anna Test's Tue 3 Mar 15:00 cleaning is where you put it, but nobody is staffed on it. Change a rule, your hours or your staff, then staff it.",
+ "action": {"method": "POST", "path": "/app/v1/appointments/60da380b-.../staff"}}
+```
 
 ## 9. Weeks ahead (rolling horizon) and applying changes to future weeks
 
@@ -389,109 +427,251 @@ fewest changes (the staff whose shifts change are emailed).
   {"option": 0}`.
 - `POST /app/v1/appointments` (a given time), `PATCH /app/v1/appointments/{id}` (move), `DELETE
   /app/v1/appointments/{id}` (cancel).
+- `POST /app/v1/appointments/{id}/staff`: "Staff it" for a booking kept where the owner put it (section 11).
+- An owner cancel (here or in chat) is offered to the waiting list when that rule is on (section 11).
 
-## 11. The waiting list (acting on declines and cancels)
+## 11. Automations: what Cognex does by itself
 
-When a customer declines their invite in their calendar, or the owner cancels a booking, the slot is offered to
-the waiting list: an invite ("Offer: ...") to the first 1-3 people who fit it, in the order they joined. The first
-"Yes" gets it (booked like any booking: the rules are checked, the fewest changes); the others are told it's gone.
-"No", or no reply in time, goes to the next people. A customer who declined isn't emailed when their booking is
-freed (they know). Someone giving up a later booking (`move_from`) is moved, and their old time is offered on, up to
-3 offers in a chain.
+Cognex watches the calendars it created. Three things can happen without the owner opening the app:
+
+- **Waiting list:** a customer declines their invite, or the owner cancels a booking. The slot is offered to people
+  on the waiting list.
+- **Staff rework:** a staff member declines one of their shifts. Their work is handed to others.
+- **Edits in Google Calendar:** the owner moves or deletes one of our events by hand. Cognex reads the change and
+  follows it, or asks.
+
+The waiting list and staff rework each have a mode: `off`, `ask` (each time, an item in needs-you to confirm or
+dismiss) or `auto`. The owner's own edits are always read (they have no mode). Whatever happens is in one log
+(`/actions`), with who was emailed and an undo where it makes sense.
+
+### On/off/ask-first
 
 ```
 GET /app/v1/automations
-200 {"automations": [{"rule": "waitlist", "mode": "off", "batch": 1, "reply_minutes": 120,
-                      "words": "Waiting list: off. A declined or cancelled booking is left as it is."}]}
+200 {"automations": [
+  {"rule": "waitlist", "mode": "off", "batch": 1, "reply_minutes": 120,
+   "words": "Waiting list: off. A declined or cancelled booking is left as it is."},
+  {"rule": "rework", "mode": "off", "move_customers": false,
+   "words": "Staff rework: off. Nothing changes when a staff member declines a shift in their calendar; tell me in chat if someone is out."}]}
 
 PUT /app/v1/automations/waitlist {"mode": "ask", "batch": 2, "reply_minutes": 60}
 200 {"rule": "waitlist", "mode": "ask", "batch": 2, "reply_minutes": 60,
      "words": "Waiting list: when a customer declines or you cancel a booking, I ask you first, then offer the slot to the first 2 people on the waiting list who fit it (1 hour to reply, 30 minutes when it's less than 3 hours away). First yes gets it."}
-```
 
-`mode`: `off`, `ask` (each time, a proposal in needs-you: confirm or dismiss; what follows goes on by itself) or
-`auto`. `batch` 1-3, `reply_minutes` 15-1440 (30 minutes when the slot is under 3 hours away; never past its start).
-
-```
-POST /app/v1/waitlist {"email": "...", "name": "Cara Test", "type": "cleaning", "days": ["TU"],
-                       "from_time": "12:00", "to_time": "17:00", "first_day": "2027-01-04", "last_day": null,
-                       "move_from": null}
-201 {"id": "...", "status": "waiting", ...}
-GET /app/v1/waitlist                 -> {"waitlist": [...]}   (waiting or offered, in order)
-DELETE /app/v1/waitlist/{id}
-```
-
-Everything it does is in the log, newest first, each step with who was emailed and whether it can be undone:
-
-```
-GET /app/v1/actions
-200 {"actions": [
-  {"id": "...", "kind": "book", "status": "done", "undo": true,
-   "words": "Cara Test said yes: booked Tue 3 Mar 13:00-13:45 cleaning. Emails: Cara Test <...> (invite); Ben Test <...> (cancellation: taken).",
-   "emails": [...], "parent_id": "..."},
-  {"kind": "offer", "status": "done", "undo": true,
-   "words": "Offered Tue 3 Mar 13:00-13:45 cleaning to Ben Test, Cara Test (reply by Sun 1 Mar 10:00). Emails: Ben Test <...> (offer); Cara Test <...> (offer)."},
-  {"kind": "free_slot", "status": "done", "undo": true, "words": "Freed Tue 3 Mar 13:00-13:45 cleaning (Anna Test declined; not emailed)."},
-  {"kind": "declined", "status": "done", "undo": false, "words": "Anna Test declined Tue 3 Mar 13:00-13:45 cleaning."}]}
-
-POST /app/v1/actions/{id}/confirm     (a proposal, ask mode)   409 changed: what it was about changed since
-POST /app/v1/actions/{id}/dismiss
-GET  /app/v1/actions/{id}/undo        -> {"can": true, "words": "Cancels Cara Test's Tue 3 Mar 13:00 booking; Cara Test goes back on the waiting list; the slot isn't offered again. Emails: Cara Test <...> (cancellation).", "emails": [...]}
-POST /app/v1/actions/{id}/undo        409 cant_undo: "Can't undo: Cara Test took Tue 3 Mar 13:00; undo that booking first."
-```
-
-Show the undo preview's `words` before the owner presses Undo: emails that were sent can't be unsent, so undoing
-sends the correction.
-
-### Staff rework (someone declines a shift)
-
-A staff member who declines one of their shifts in their own calendar is out for it: the same absence as "Hana is
-sick" in chat, for that shift's hours. Their work goes to others with the fewest changes; slots of the hours nobody
-can take are left open (needs-you lists them).
-
-```
 PUT /app/v1/automations/rework {"mode": "auto", "move_customers": false}
 200 {"rule": "rework", "mode": "auto", "move_customers": false,
      "words": "Staff rework: when a staff member declines a shift in their calendar, I hand their work to others right away (the staff whose shifts change are told); an appointment that would need a new time is left to you."}
 ```
 
-`auto` acts at once when only staff change. An appointment that would need a new time becomes a proposal in
-needs-you (`automation_proposed` with `uncovered`, each with up to 3 `options`, as in chat), unless `move_customers`
-is true (then it takes the first new time, and its customer is told). Confirm a proposal with the owner's choices:
+Every field is optional in a PUT (only what is sent changes). Show `words` under the switch: it says exactly what
+the rule will do.
+
+- Waiting list: `batch` 1-3 (how many people are offered a slot at once; the first Yes gets it), `reply_minutes`
+  15-1440 (30 minutes when the slot is under 3 hours away; never past its start).
+- Rework: `move_customers` false (default: a booking that would need a new time is asked in needs-you) or true (it
+  takes the first new time, and the customer is told).
+
+### The waiting list
 
 ```
-POST /app/v1/actions/{id}/confirm {"choices": {"u1": 0}}       (0-2: a new time, or "cancel")
+POST /app/v1/waitlist {"type": "cleaning", "email": "mpakaobed90+test11@gmail.com", "name": "Ben Test",
+                       "days": ["TU"], "from_time": "12:00", "to_time": "17:00"}
+201 {"id": "9cb219fd-...", "email": "mpakaobed90+test11@gmail.com", "name": "Ben Test", "type": "cleaning",
+     "days": ["TU"], "from_time": "12:00", "to_time": "17:00", "first_day": null, "last_day": null,
+     "move_from": null, "status": "waiting", "booked": null, "created_at": "2026-12-16T09:18:48.525213+00:00"}
+
+GET /app/v1/waitlist                                    (waiting or offered, in the order they joined)
+200 {"waitlist": [{"id": "9cb219fd-...", "name": "Ben Test", "type": "cleaning", "days": ["TU"], "status": "waiting", ...},
+                  {"id": "ccfdeb74-...", "name": "Cara Test", "type": "cleaning", "days": null, "from_time": null,
+                   "status": "waiting", ...}]}
+
+DELETE /app/v1/waitlist/ccfdeb74-...
+200 {"removed": "ccfdeb74-..."}                         (404 not_found: no such entry waiting)
 ```
+
+Only `type` and `email` are required. `days` (`MO`..`SU`), `from_time`/`to_time` (`HH:MM`) and
+`first_day`/`last_day` (dates) narrow what fits; left out, any time fits. `move_from` is a booking of theirs they'd
+give up for an earlier time: if they get the offer, they are moved, and their old time is offered on (at most 3
+offers in a chain). Errors are 400 `invalid_input` with the reason ("to_time must be after from_time", "move_from
+must be a booked appointment of this customer"). The type isn't checked against the business's types, so offer the
+type as a picker.
+
+What happens: the customer who declined isn't emailed (they know) and their booking is freed; the first `batch`
+people who fit get an "Offer: ..." invite in their calendar; the first Yes is booked like any booking (rules
+checked, the fewest changes) and the others are told it's gone; No, or no reply in time, moves on to the next
+people.
+
+### The log, confirm, dismiss, undo
+
+```
+GET /app/v1/actions?limit=50                            (newest first; limit 1-200)
+200 {"actions": [
+  {"id": "e8e9d5fe-...", "rule": "waitlist", "kind": "book", "status": "done", "undo": true,
+   "words": "Cara Test said yes: booked Tue 3 Mar 13:00-13:45 cleaning. Emails: Cara Test <mpakaobed90+test12@gmail.com> (invite); Ben Test <mpakaobed90+test11@gmail.com> (cancellation: taken).",
+   "emails": [{"name": "Cara Test", "what": "invite", "email": "mpakaobed90+test12@gmail.com"},
+              {"name": "Ben Test", "what": "cancellation: taken", "email": "mpakaobed90+test11@gmail.com"}],
+   "data": {...}, "parent_id": "b8f36cc0-...", "undo_of": null, "created_at": "2026-12-16T09:18:48.911325+00:00"},
+  {"id": "b8f36cc0-...", "rule": "waitlist", "kind": "offer", "status": "done", "undo": true,
+   "words": "Offered Tue 3 Mar 13:00-13:45 cleaning to Ben Test, Cara Test (reply by Sun 1 Mar 09:00). Emails: Ben Test <mpakaobed90+test11@gmail.com> (offer); Cara Test <mpakaobed90+test12@gmail.com> (offer).", ...},
+  {"kind": "free_slot", "status": "done", "undo": true,
+   "words": "Freed Tue 3 Mar 13:00-13:45 cleaning (Anna Test declined; not emailed).", ...},
+  {"kind": "declined", "status": "done", "undo": false,
+   "words": "Anna Test declined Tue 3 Mar 13:00-13:45 cleaning. Free it (Anna Test isn't emailed) and offer it to Ben Test, Cara Test?", ...}]}
+```
+
+Show `words` for each entry; `undo: true` shows an Undo button. `status` is `proposed` (waiting in needs-you),
+`done`, `dismissed`, `undone`, `failed` or `stale` (what it was about changed). `rule` is `waitlist`, `rework` or
+`edits`. Steps that followed from one another are linked by `parent_id`.
+
+**Confirm** an item in needs-you (the steps it led to come back in `followed_by`):
+
+```
+POST /app/v1/actions/b651bcdb-.../confirm
+200 {"action": {"id": "b651bcdb-...", "kind": "declined", "status": "done", ...},
+     "followed_by": [
+       {"kind": "free_slot", "status": "done", "undo": true,
+        "words": "Freed Tue 3 Mar 13:00-13:45 cleaning (Anna Test declined; not emailed).", ...},
+       {"kind": "offer", "status": "done", "undo": true,
+        "words": "Offered Tue 3 Mar 13:00-13:45 cleaning to Ben Test, Cara Test (reply by Sun 1 Mar 09:00). Emails: Ben Test <mpakaobed90+test11@gmail.com> (offer); Cara Test <mpakaobed90+test12@gmail.com> (offer).", ...}]}
+
+POST /app/v1/actions/b651bcdb-.../confirm               (again)
+404 {"error": "not_found", "message": "no such proposal waiting for you"}
+```
+
+Other errors: 409 `changed` (what it was about changed since; nothing was done), 400 `choose` (a choice is
+missing, see below).
+
+**Dismiss** ("No", "They know"): nothing is done, nobody is emailed.
+
+```
+POST /app/v1/actions/c713a8a3-.../dismiss
+200 {"action": {"id": "c713a8a3-...", "rule": "waitlist", "kind": "cancelled", "status": "dismissed",
+                "words": "You cancelled Wed 4 Mar 13:00-13:45 cleaning: nobody on the waiting list fits it now?", ...}}
+```
+
+**Undo**: show the preview first. Emails already sent can't be unsent, so undoing sends the correction, and the
+preview says to whom.
+
+```
+GET /app/v1/actions/e8e9d5fe-.../undo
+200 {"can": true, "why": null,
+     "words": "Cancels Cara Test's Tue 3 Mar 13:00 booking; Cara Test goes back on the waiting list; the slot isn't offered again. Emails: Cara Test <mpakaobed90+test12@gmail.com> (cancellation).",
+     "emails": [{"email": "mpakaobed90+test12@gmail.com", "name": "Cara Test", "what": "cancellation"}]}
+
+POST /app/v1/actions/e8e9d5fe-.../undo
+200 {"undone": {"id": "e8e9d5fe-...", "kind": "book", "status": "undone", ...},
+     "undo": {"id": "8523f633-...", "kind": "undo", "status": "done", "undo_of": "e8e9d5fe-...",
+              "words": "Undone: Cancels Cara Test's Tue 3 Mar 13:00 booking; Cara Test goes back on the waiting list; the slot isn't offered again. Emails: Cara Test <mpakaobed90+test12@gmail.com> (cancellation).", ...}}
+
+GET /app/v1/actions/b8f36cc0-.../undo                   (the offer, while the booking it led to stands)
+200 {"can": false, "why": "Cara Test took Tue 3 Mar 13:00; undo that booking first",
+     "words": "Can't undo: Cara Test took Tue 3 Mar 13:00; undo that booking first.", "emails": []}
+POST /app/v1/actions/b8f36cc0-.../undo
+409 {"error": "cant_undo", "message": "Can't undo: Cara Test took Tue 3 Mar 13:00; undo that booking first."}
+```
+
+What can be undone: `free_slot`, `offer`, `book` (waiting list) and `rework`. Undoing a `rework` removes the
+absence (as `DELETE /app/v1/absences/{id}` does; nobody is moved back):
+
+```
+GET /app/v1/actions/aac44ac0-.../undo
+200 {"can": true, "why": null, "emails": [],
+     "words": "Hana counts as working again then: the absence is removed, the slots left open come back and are staffed, and nobody is moved back (the fewest changes). The staff whose shifts change are told."}
+```
+
+### Staff rework (someone declines a shift)
+
+A staff member who declines one of their shifts in their own calendar is out for it: the same absence as "Hana is
+sick" in chat, for that shift's hours. In `auto`, when only staff change, it is done at once; slots of the hours
+nobody can take are left open (needs-you lists them). A booking that would need a new time becomes an item in
+needs-you with `uncovered` (section 8), unless `move_customers` is true. Confirm it with one choice per booking:
+
+```
+POST /app/v1/actions/265bd853-.../confirm {"choices": {"u1": 0}}        (0-2: a new time, or "cancel")
+200 {"action": {"kind": "staff_out", "status": "done", ...},
+     "followed_by": [{"kind": "rework", "status": "done", "undo": true,
+       "words": "Hana is out Tuesday 3 Mar (13:00-13:45). Can't be covered: Anna Test's cleaning on Tue 3 Mar 13:00 (no hygienist free); new time: Cleaning with Hana, Tue 3 Mar 13:45-14:30, Chair 1 (Downtown). Anna Test's cleaning on Tue 3 Mar 13:00: moved to Cleaning with Hana, Tue 3 Mar 13:45-14:30, Chair 1 (Downtown). Emails: Anna Test <mpakaobed90+test10@gmail.com> (update: new time); Hana <mpakaobed90+test2@gmail.com> (shift update).", ...}]}
+```
+
+Without a choice: 400 `choose`. The request also shows in the chat history with `"source": "calendar"`.
 
 ### Edits the owner makes in Google Calendar
 
-The owner can move or delete our events in their own Google Calendar; the app reads it (only edits made after its
-own last write count):
+Only edits made after Cognex's own last write count; Cognex's own changes never trigger anything.
 
-- a customer's booking moved to a time that fits the rules: adopted (staff re-assigned, the fewest changes; the
-  customer isn't emailed again: Google asked the owner whether to tell them). Log: `hand_move`.
-- moved to a time that breaks a rule: held in needs-you (`automation_proposed`, `choices: ["keep", "put_back"]`):
+| The owner, in Google Calendar | Cognex | Log `kind` |
+|---|---|---|
+| moves a customer's booking to a time that fits the rules | follows it (staff re-assigned, the fewest changes), then asks "Tell ...?" | `hand_move` (done) |
+| moves it to a time that breaks a rule | holds it: needs-you, `choices: ["keep", "put_back"]` | `hand_move` (proposed) |
+| deletes a customer's booking | cancels it (no other email; the waiting list may offer the slot), then asks "Tell ...?" | `hand_cancel` |
+| deletes a staff shift | that person is out for it (as a declined shift, staff rework) | `staff_out`, `rework` |
+| moves a staff shift | holds it: confirm puts it back (nobody is emailed) | `hand_shift` |
+
+Real wording from the production test: "You moved Test 24's cleaning from Tue 5 Jan 15:00-15:45 to Tue 5 Jan
+16:00-16:45 in Google Calendar: done (it fits the rules). Changes: Tue 5 Jan 16:00 cleaning (Downtown 1): now Jon."
+and "You deleted Jon's Mon 4 Jan 10:00-10:45 shift in Google Calendar."
+
+**Keep / Put back** (a held move):
 
 ```
-POST /app/v1/actions/{id}/confirm {"choice": "keep"}       (the booking stays where it was put, unstaffed)
-POST /app/v1/actions/{id}/confirm {"choice": "put_back"}   (the event goes back to Cognex's time; the customer is told)
+POST /app/v1/actions/a0ccc071-.../confirm {}
+400 {"error": "choose", "message": "choose \"keep\" (leave it where you put it) or \"put_back\""}
+
+POST /app/v1/actions/a0ccc071-.../confirm {"choice": "keep"}
+200 {"action": {"kind": "hand_move", "status": "done", ...},
+     "followed_by": [{"kind": "keep", "status": "done",
+       "words": "Kept Anna Test's cleaning at Tue 3 Mar 15:00-15:45, where you put it. It has nobody until you change something; then use 'Staff it'.", ...}]}
+
+POST /app/v1/actions/917b56fd-.../confirm {"choice": "put_back"}
+200 {"action": {"kind": "hand_move", "status": "done", ...},
+     "followed_by": [{"kind": "put_back", "status": "done",
+       "words": "Put Cara Test's cleaning back to Thu 5 Mar 13:00-13:45. Emails: Cara Test (update: new time).", ...}]}
 ```
 
-  A kept booking is listed in needs-you (`kept_unstaffed`) until it can be staffed: `POST
-  /app/v1/appointments/{id}/staff` (409 `does_not_fit` with why while it still can't be).
-- a customer's booking deleted: cancelled, no other email (`hand_cancel`); the waiting-list rule may offer the slot.
-- a staff shift deleted: that person is out for it (the staff rework rule decides, as for a declined shift).
-- a staff shift moved: held (`hand_shift`); confirm puts it back (nobody is emailed).
+Keep leaves the booking at the owner's time with nobody on it, listed as `kept_unstaffed` (section 8), and is
+followed by a "Tell ...?" item too. Put back writes the event back to Cognex's time, and the customer gets the
+updated invitation.
 
-After every move or delete of a customer's booking that Cognex adopts (or keeps), needs-you asks "Tell <customer>
-about the change?" (`automation_proposed`, kind of action `tell`, `buttons: {"confirm": "Send", "dismiss": "They
-know"}`): Google asked the owner whether to email the customer, and nothing tells Cognex what they chose. Send:
-Google emails them the updated invitation (a move) or the cancellation (a delete). Never a customer left with a wrong
-time silently.
+**Staff it** (a kept booking, once something changed):
 
-The log has `staff_out` (the decline) and `rework` (what changed, who was emailed); undoing a `rework` removes the
-absence (as `DELETE /app/v1/absences/{id}` does: nobody is moved back). The request also shows in the chat history
-with `"source": "calendar"`.
+```
+POST /app/v1/appointments/60da380b-.../staff
+409 {"error": "does_not_fit", "message": "this doesn't fit the rules: Chair 1 would have two bookings at once: Ben Test's cleaning (Tue 3 Mar 15:00) and Anna Test's cleaning (Tue 3 Mar 15:00)"}
+
+(Ben Test's booking cancelled, then again)
+POST /app/v1/appointments/60da380b-.../staff
+200 {"appointment": {"id": "60da380b-...", "type": "cleaning", "start": "2026-03-03T15:00", "end": "2026-03-03T15:45",
+                     "customers": [{"name": "Anna Test", "email": "mpakaobed90+test10@gmail.com"}],
+                     "status": "booked", "optional": false, ...},
+     "scheduled": true, "schedule_id": "be5df9d5-...", "job_id": "7428b13f-...",
+     "changes": ["Tue 3 Mar 15:00 cleaning (Chair 1): now Mia"]}
+```
+
+404 `not_found` when the booking isn't a kept, unstaffed one.
+
+**Send / They know** (tell the customer). After every move or delete of a customer's booking that Cognex follows
+or keeps, needs-you asks "Tell <customer> about the change?" (`buttons: {"confirm": "Send", "dismiss": "They
+know"}`). Google asked the owner whether to email the customer, and nothing tells Cognex what they chose, so a
+customer is never left with a wrong time silently.
+
+```
+POST /app/v1/actions/c1700755-.../confirm               (Send, a move)
+200 {"action": {"kind": "tell", "status": "done", "data": {"what": "update", ...}, ...},
+     "followed_by": [{"kind": "told", "status": "done",
+       "words": "Told Anna Test. Emails: Anna Test <mpakaobed90+test10@gmail.com> (update: new time).",
+       "emails": [{"name": "Anna Test", "what": "update: new time", "email": "mpakaobed90+test10@gmail.com"}], ...}]}
+
+POST /app/v1/actions/dc0810b6-.../confirm               (Send, a delete)
+200 {"action": {"kind": "tell", "status": "done", "data": {"what": "cancel", ...}, ...},
+     "followed_by": [{"kind": "told", "status": "done",
+       "words": "Told Cara Test. Emails: Cara Test <mpakaobed90+test12@gmail.com> (cancellation).", ...}]}
+
+POST /app/v1/actions/b6ad1280-.../dismiss               (They know)
+200 {"action": {"kind": "tell", "status": "dismissed", ...}}
+```
+
+Send: Google emails the customer the updated invitation (a move) or the cancellation (a delete); both were checked
+arriving in a real inbox. 409 `changed` when the booking changed since (nothing is sent).
 
 ## Limits
 
