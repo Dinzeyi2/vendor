@@ -304,9 +304,10 @@ def save_rule_set(business_id: uuid.UUID, rules: List[Dict[str, Any]], text: Opt
 
 
 def new_proposal(business_id: uuid.UUID, kind: str, request: Dict[str, Any], result: Dict[str, Any]) -> uuid.UUID:
+    """A request in plain English (or a placing) and what it gave. It can be confirmed for a day (expires_at); it
+    is kept until the owner deletes it (chat history) or their account."""
     pid = uuid.uuid4()
     with db.pool().connection() as conn:
-        conn.execute("DELETE FROM app_proposals WHERE expires_at < now() - interval '7 days'")
         conn.execute("INSERT INTO app_proposals (id, business_id, kind, request, result, expires_at) VALUES "
                      "(%s, %s, %s, %s, %s, now() + interval '1 day')",
                      (pid, business_id, kind, json.dumps(request), json.dumps(result)))
@@ -325,6 +326,25 @@ def update_proposal(pid: uuid.UUID, request: Dict[str, Any], result: Dict[str, A
     with db.pool().connection() as conn:
         conn.execute("UPDATE app_proposals SET request = %s, result = %s WHERE id = %s",
                      (json.dumps(request), json.dumps(result), pid))
+
+
+def proposals(business_id: uuid.UUID, kind: str, limit: int, before: Optional[datetime] = None) -> List[Dict[str, Any]]:
+    """This business's requests of one kind, newest first (`before`: older than that time)."""
+    with db.pool().connection() as conn:
+        rows = conn.execute("SELECT id, request, result, created_at, expires_at, used_at FROM app_proposals WHERE "
+                            "business_id = %s AND kind = %s" + (" AND created_at < %s" if before else "") +
+                            " ORDER BY created_at DESC, id DESC LIMIT %s",
+                            (business_id, kind, before, limit) if before else (business_id, kind, limit)).fetchall()
+    return [{"id": r[0], "request": r[1], "result": r[2], "created_at": r[3], "expires_at": r[4], "used_at": r[5]}
+            for r in rows]
+
+
+def delete_proposals(business_id: uuid.UUID, kind: str, pid: Optional[uuid.UUID] = None) -> int:
+    """Deletes one request of this kind (pid) or all of them; returns how many."""
+    with db.pool().connection() as conn:
+        return conn.execute("DELETE FROM app_proposals WHERE business_id = %s AND kind = %s"
+                            + (" AND id = %s" if pid else ""),
+                            (business_id, kind, pid) if pid else (business_id, kind)).rowcount
 
 
 def use_proposal(business_id: uuid.UUID, pid: uuid.UUID) -> bool:

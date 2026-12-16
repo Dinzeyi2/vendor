@@ -112,6 +112,8 @@ def schema(ctx: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def user_message(ctx: Dict[str, Any], text: str, answers: List[Dict[str, str]]) -> str:
+    """What the model reads: the business's names (customers by name only; a customer's email only when the
+    owner's own words contain it), a dated calendar, earlier answers, then the text."""
     today = date.fromisoformat(ctx["today"])
     cal = "\n".join(f"- {d} {w}" + ("  (today)" if i == 0 else "") for i, (d, w) in enumerate(calendar(today)))
     types = "\n".join(f"- {t['type']}" + (f": {t['length_minutes']} min" if t.get("length_minutes") else "") +
@@ -120,9 +122,11 @@ def user_message(ctx: Dict[str, Any], text: str, answers: List[Dict[str, str]]) 
                       for p in ctx.get("staff", [])) or "(none)"
     resources = "\n".join(f"- {r['id']}: {r['name']}" + (f" ({r['type']})" if r.get("type") else "") +
                           (f", {r['location']}" if r.get("location") else "") for r in ctx.get("resources", [])) or "(none)"
-    customers = "\n".join(f"- {c['id']}: {c.get('name') or '(no name)'} <{c['email']}>"
+    said = {m.lower() for m in EMAIL.findall(" ".join([text] + [a.get("answer", "") for a in answers]))}
+    shown = lambda c: c["email"].lower() in said   # noqa: E731  (an email only when the owner wrote it)
+    customers = "\n".join(f"- {c['id']}: {c.get('name') or '(no name)'}" + (f" <{c['email']}>" if shown(c) else "")
                           for c in ctx.get("customers", [])) or "(none)"
-    who = {c["id"]: c.get("name") or c["email"] for c in ctx.get("customers", [])}
+    who = {c["id"]: c.get("name") or (c["email"] if shown(c) else c["id"]) for c in ctx.get("customers", [])}
     appts = "\n".join(f"- {a['id']}: {who.get(a['customer'], a['customer'])}, {a['type']} "
                       f"{datetime.fromisoformat(a['start']):%a %d %b %Y %H:%M}-{a['end'][11:16]}"
                       + (f" with {', '.join(a['staff'])}" if a.get("staff") else "")

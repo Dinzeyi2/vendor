@@ -289,6 +289,27 @@ POST /app/v1/chat  {"text": "Hana never works Fridays"}
 
 and `not_understood` (with `message`). Each `chat` and `chat/answer` counts as one plain-English request.
 
+### Chat history
+
+Every request is kept (text, questions and answers, the latest reply) until the owner deletes it or their account.
+A request can be confirmed for a day after it was made (`open`).
+
+```
+GET /app/v1/chat/history?limit=30            (newest first; next page: &before=<next_before>)
+200 {"conversations": [
+  {"id": "...", "created_at": "2026-03-01T13:00:02+00:00", "text": "book Ben Test for a cleaning on Tuesday afternoon",
+   "answers": [{"question": "What is Ben Test's email address? ...", "answer": "..."}],
+   "reply": {"status": "ready", "kind": "add", "words": "Book Ben Test for a cleaning: Cleaning with Hana, Tue 3 Mar 13:00-13:45, ..."},
+   "confirmed_at": "2026-03-01T13:00:09+00:00", "open": false}, ...],
+ "next_before": null}
+
+DELETE /app/v1/chat/history/{id}   -> {"deleted": 1}      (it can't be confirmed any more)
+DELETE /app/v1/chat/history        -> {"deleted": 12}
+```
+
+What the model reads: the business's types, staff, resources, known customers by name (a customer's email only
+when the owner's own words contain it), upcoming appointments, and the text. Nothing else is sent anywhere.
+
 ## 7. Absences
 
 Staff away and resources unavailable, from today on (`kind`: `staff` or `resource`; `name` is what the owner

@@ -353,3 +353,71 @@ def test_plain_english_requests_have_a_daily_limit(fake, cal, monkeypatch):  # n
     assert any(i["kind"] == "ai_limit" for i in items), items
     monkeypatch.setattr(P, "now_local", lambda tz: datetime(2026, 3, 2, 8, 0))     # the next day
     assert client.get("/app/v1/me", headers=h).json()["ai_today"]["used"] == 0
+
+
+def test_the_chat_history_is_kept_until_the_owner_deletes_it(fake, cal, monkeypatch):  # noqa: F811
+    import uuid
+    from app import db
+    h, staff, rooms = clinic(fake, cal, monkeypatch)
+    first = chat(h, monkeypatch, "book Ben Test for a cleaning on Tuesday afternoon",
+                 says(type="cleaning", customer="new", customer_words="Ben Test", new_customer_name="Ben Test",
+                      from_day="2026-03-03", to_day="2026-03-03", day_part="afternoon"))
+    assert first["status"] == "needs_answers"
+    q = first["questions"][0]
+    model_says(monkeypatch, says(type="cleaning", customer="new", customer_words="Ben Test", new_customer_name="Ben Test",
+                                 new_customer_email=BEN, from_day="2026-03-03", to_day="2026-03-03", day_part="afternoon"))
+    r = client.post("/app/v1/chat/answer", headers=h, json={"proposal_id": first["proposal_id"],
+                                                            "answers": [{"question_id": q["id"], "answer": BEN}]})
+    assert r.json()["status"] == "ready", r.text
+    assert confirm(h, r.json()).status_code == 201
+    second = chat(h, monkeypatch, f"book Anna Test ({ANNA}) for a cleaning on Wednesday afternoon",
+                  says(type="cleaning", customer="new", customer_words="Anna Test", new_customer_name="Anna Test",
+                       new_customer_email=ANNA, from_day="2026-03-04", to_day="2026-03-04", day_part="afternoon"))
+    got = client.get("/app/v1/chat/history", headers=h).json()
+    convs = got["conversations"]
+    assert [c["text"] for c in convs] == [f"book Anna Test ({ANNA}) for a cleaning on Wednesday afternoon",
+                                          "book Ben Test for a cleaning on Tuesday afternoon"]       # newest first
+    newest, oldest = convs
+    assert newest["id"] == second["proposal_id"] and newest["open"] and newest["confirmed_at"] is None
+    assert newest["reply"]["status"] == "ready" and newest["reply"]["words"] == second["words"]
+    assert oldest["answers"] == [{"question": q["question"], "answer": BEN}]
+    assert oldest["confirmed_at"] and not oldest["open"]
+    assert oldest["reply"]["words"].startswith("Book Ben Test for a cleaning: Cleaning with Hana, Tue 3 Mar")
+    assert got["next_before"] is None
+    page = client.get("/app/v1/chat/history", headers=h, params={"limit": 1}).json()
+    assert [c["id"] for c in page["conversations"]] == [newest["id"]]
+    page2 = client.get("/app/v1/chat/history", headers=h, params={"limit": 1, "before": page["next_before"]}).json()
+    assert [c["id"] for c in page2["conversations"]] == [oldest["id"]]
+    # nothing is deleted by itself: a request expired long ago is still there after a new one
+    with db.pool().connection() as conn:
+        conn.execute("UPDATE app_proposals SET expires_at = now() - interval '400 days', created_at = created_at - "
+                     "interval '401 days' WHERE id = %s", (uuid.UUID(oldest["id"]),))
+    chat(h, monkeypatch, "book Anna Test again", says(kind="add", type="cleaning", customer_words="Anna Test"))
+    ids = [c["id"] for c in client.get("/app/v1/chat/history", headers=h).json()["conversations"]]
+    assert len(ids) == 3 and ids[-1] == oldest["id"]
+    # another business sees and deletes nothing of it
+    other = auth(sign_in(fake)[0])
+    assert client.get("/app/v1/chat/history", headers=other).json()["conversations"] == []
+    assert client.delete(f"/app/v1/chat/history/{newest['id']}", headers=other).status_code == 404
+    assert client.delete("/app/v1/chat/history", headers=other).json() == {"deleted": 0}
+    # delete one (it can't be confirmed any more), then all
+    assert client.delete(f"/app/v1/chat/history/{newest['id']}", headers=h).json() == {"deleted": 1}
+    assert confirm(h, second).status_code == 404
+    assert client.delete(f"/app/v1/chat/history/{newest['id']}", headers=h).status_code == 404
+    assert client.delete("/app/v1/chat/history", headers=h).json() == {"deleted": 2}
+    assert client.get("/app/v1/chat/history", headers=h).json()["conversations"] == []
+    assert client.get("/app/v1/chat/history", headers=h, params={"before": "yesterday"}).status_code == 400
+
+
+def test_the_model_gets_customer_names_and_an_email_only_when_the_owner_wrote_it():
+    from app.enduser.chat import user_message
+    ctx = {"today": "2026-12-10", "types": [], "staff": [], "resources": [],
+           "customers": [{"id": "c1", "name": "Lena Test", "email": "mpakaobed90+test15@gmail.com"},
+                         {"id": "c2", "name": "", "email": "mpakaobed90+test16@gmail.com"}],
+           "appointments": [{"id": "a1", "customer": "c2", "type": "wash", "start": "2026-12-14T09:00",
+                             "end": "2026-12-14T10:00"}]}
+    plain = user_message(ctx, "book Lena for a wash", [])
+    assert "@" not in plain and "- c1: Lena Test\n- c2: (no name)" in plain and "- a1: c2, wash" in plain
+    named = user_message(ctx, "move the wash", [{"question": "Who?", "answer": "mpakaobed90+TEST16@gmail.com"}])
+    assert "- c2: (no name) <mpakaobed90+test16@gmail.com>" in named and "Lena Test\n" in named
+    assert "test15" not in named and "- a1: mpakaobed90+test16@gmail.com, wash" in named

@@ -24,7 +24,7 @@ import uuid
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
-from fastapi import Depends
+from fastapi import Depends, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.enduser import absences as AB
@@ -690,6 +690,50 @@ def chat_answer(body: ChatAnswersIn, who: Dict[str, Any] = Depends(signed_in)):
     _, interp, prop = _run(bid, req["text"], req["answers"], req["context"])
     _db(store.update_proposal, p["id"], req, {"interpret": interp, "proposal": prop})
     return _view(p["id"], interp, prop)
+
+
+def _conversation(p: Dict[str, Any], now: datetime) -> Dict[str, Any]:
+    """One request in the chat history: what the owner wrote, the questions and their answers, the latest reply."""
+    interp, prop = p["result"].get("interpret") or {}, p["result"].get("proposal")
+    view = _view(p["id"], interp, prop) if interp.get("request") is not None else {}
+    questions = view.get("questions") or []
+    return {"id": str(p["id"]), "created_at": p["created_at"].isoformat(), "text": p["request"].get("text", ""),
+            "answers": p["request"].get("answers", []),
+            "reply": {"status": view.get("status"), "kind": view.get("kind"),
+                      "words": view.get("words") or view.get("message") or " ".join(q["question"] for q in questions),
+                      **({"questions": questions} if questions else {})},
+            "confirmed_at": p["used_at"].isoformat() if p["used_at"] else None,
+            "open": p["used_at"] is None and p["expires_at"] > now}
+
+
+@router.get("/chat/history")
+def chat_history(limit: int = Query(30, ge=1, le=100), before: Optional[str] = None,
+                 who: Dict[str, Any] = Depends(signed_in)):
+    """The owner's plain-English requests, newest first: the text, questions and answers, the latest reply, whether
+    it was confirmed, and whether it can still be confirmed (`open`). Kept until the owner deletes them. `before`:
+    the `next_before` of the previous page."""
+    try:
+        cut = datetime.fromisoformat(before) if before else None
+    except ValueError:
+        raise AppError(400, "invalid_input", "before must be a time from next_before") from None
+    rows = _db(store.proposals, who["business_id"], "chat", limit, cut)
+    now = datetime.now(rows[0]["expires_at"].tzinfo) if rows else datetime.now()
+    out = [_conversation(p, now) for p in rows]
+    return {"conversations": out, "next_before": out[-1]["created_at"] if len(out) == limit else None}
+
+
+@router.delete("/chat/history/{conversation_id}")
+def delete_conversation(conversation_id: str, who: Dict[str, Any] = Depends(signed_in)):
+    """Deletes one request from the history (it can no longer be confirmed)."""
+    if not _db(store.delete_proposals, who["business_id"], "chat", _id(conversation_id)):
+        raise AppError(404, "not_found", "no such conversation")
+    return {"deleted": 1}
+
+
+@router.delete("/chat/history")
+def delete_chat_history(who: Dict[str, Any] = Depends(signed_in)):
+    """Deletes the whole chat history."""
+    return {"deleted": _db(store.delete_proposals, who["business_id"], "chat")}
 
 
 class ChatConfirm(BaseModel):
