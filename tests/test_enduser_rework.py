@@ -86,6 +86,7 @@ def test_automatic_when_others_can_cover_and_undo(fake, cal, monkeypatch):  # no
     assert kinds == [("staff_out", "done"), ("rework", "done")]
     assert log(h)[0][2] == f"{hyg} declined their Tue 3 Mar 13:00-13:45 shift in their calendar."
     assert f"{hyg} is out Tuesday 3 Mar (13:00-13:45)." in log(h)[1][2] and "(shift update)" in log(h)[1][2]
+    assert f"Changes: Tue 3 Mar 13:00 cleaning (Chair " in log(h)[1][2] and f"{other} instead of {hyg}" in log(h)[1][2]
     assert not [1 for what, _, send, b in cal.sent if send == "all" and any(
         a["email"] == ANNA for a in b.get("attendees") or [])]     # the customer isn't emailed: nothing she sees changed
     hist = client.get("/app/v1/chat/history", headers=h).json()["conversations"][0]
@@ -166,3 +167,26 @@ def test_ask_first_with_only_staff_changes_confirms_without_choices(fake, cal, m
     e["attendees"].append({"email": ANNA, "responseStatus": "declined"})
     react(bid)
     assert len(log(h)) == n and store.appointment(bid, uuid.UUID(b["id"]))["status"] == "booked"
+
+
+def test_a_staff_email_change_reaches_their_shifts_at_once(fake, cal, monkeypatch):  # noqa: F811
+    h, bid, rooms = setup(fake, cal, monkeypatch, mode="off", two=False)
+    book(h, rooms, "2026-03-03T13:00", ANNA, "Anna Test")
+    hana = next(s for s in client.get("/app/v1/staff", headers=h).json()["staff"] if s["name"] == "Hana")
+
+    def guests_of_her_shifts():
+        return sorted({a["email"] for c in cal.cals.values() for e in c["events"].values()
+                       if e.get("summary", "").startswith(("Cleaning", "Shift")) and "Anna" not in e.get("summary", "")
+                       for a in e.get("attendees") or []})
+    assert HANA in guests_of_her_shifts()
+    cal.sent.clear()
+    r = client.patch(f"/app/v1/staff/{hana['id']}", headers=h, json={"email": None})
+    assert r.status_code == 200 and r.json()["republishing"] is True and r.json()["email"] is None
+    idle(bid)
+    assert HANA not in guests_of_her_shifts()                      # off her shifts now, not at the next publish
+    assert cal.sent and {send for what, _, send, _ in cal.sent} == {"none"}    # nobody is emailed
+    r = client.patch(f"/app/v1/staff/{hana['id']}", headers=h, json={"email": MIA})
+    idle(bid)
+    assert MIA in guests_of_her_shifts() and HANA not in guests_of_her_shifts()
+    r = client.patch(f"/app/v1/staff/{hana['id']}", headers=h, json={"skills": ["hygienist"]})
+    assert "republishing" not in r.json()                          # nothing the calendars show changed

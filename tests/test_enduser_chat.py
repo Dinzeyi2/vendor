@@ -176,7 +176,7 @@ def test_an_absence_others_can_cover(fake, cal, monkeypatch):  # noqa: F811
     out = chat(h, monkeypatch, f"{who} is sick on Tuesday",
                says(kind="absence", staff=who.lower(), staff_words=who, from_day="2026-03-03", to_day="2026-03-03"))
     assert out["status"] == "ready" and out["uncovered"] == [], out
-    assert out["changes"] == [f"Tue 3 Mar 13:00 cleaning (chair-1): {other} instead of {who}"]
+    assert out["changes"] == [f"Tue 3 Mar 13:00 cleaning (Chair 1): {other} instead of {who}"]
     assert {e["name"]: e["what"] for e in out["emails"]} == {"Hana": "shift update", "Mia": "shift update"}
     r = confirm(h, out)
     assert r.status_code == 201, r.text

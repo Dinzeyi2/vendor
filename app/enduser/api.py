@@ -353,6 +353,28 @@ def _id(item_id: str) -> uuid.UUID:
         raise AppError(404, "not_found", "no such item") from None
 
 
+def _republish_now(bid: uuid.UUID) -> bool:
+    """Quietly re-publishes the schedules from today on (once the calendars aren't being written, if they are)."""
+    from app.enduser import place, publish
+    business = _db(store.business, bid)
+    sids = _db(store.published_schedules, bid, place.now_local(business["time_zone"]).date())
+    if not sids:
+        return False
+    if publish.start_quiet(bid, sids):
+        return True
+
+    def later() -> None:
+        import time
+        for _ in range(120):                       # up to ten minutes
+            time.sleep(5)
+            if publish.start_quiet(bid, sids):
+                return
+        log.warning("re-publishing after a staff change gave up: the calendars stayed busy")
+    import threading
+    threading.Thread(target=later, daemon=True, name=f"republish-staff-{bid}").start()
+    return True
+
+
 def _crud(kind: str, model_in, model_patch) -> None:
     @router.get(f"/{kind}", name=f"list_{kind}")
     def list_(who: Dict[str, Any] = Depends(signed_in)):
@@ -364,9 +386,15 @@ def _crud(kind: str, model_in, model_patch) -> None:
 
     @router.patch(f"/{kind}/{{item_id}}", name=f"update_{kind}")
     def update(item_id: str, body: model_patch, who: Dict[str, Any] = Depends(signed_in)):  # type: ignore[valid-type]
-        out = _db(store.update_item, kind, who["business_id"], _id(item_id), _skills(body.model_dump(exclude_unset=True)))
+        bid = who["business_id"]
+        before = next((x for x in _db(store.list_items, kind, bid) if str(x["id"]) == item_id), None)
+        out = _db(store.update_item, kind, bid, _id(item_id), _skills(body.model_dump(exclude_unset=True)))
         if out is None:
             raise AppError(404, "not_found", f"no such {kind[:-1] if kind == 'rooms' else 'staff member'}")
+        if kind == "staff" and before and any((before.get(k) or None) != (out.get(k) or None) for k in ("email", "name")):
+            # their shift events change now, not at the next publish: a removed or changed email comes off them
+            # (Google drops the event from that calendar; nobody is emailed), a new name shows in their titles
+            out = {**out, "republishing": _republish_now(bid)}
         return out
 
     @router.delete(f"/{kind}/{{item_id}}", name=f"delete_{kind}")

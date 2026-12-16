@@ -146,7 +146,9 @@ def email_words(emails: List[Dict[str, str]]) -> str:
     return "Emails: " + "; ".join(f"{e['name']} <{e['email']}> ({e['what']})" for e in emails) + "."
 
 
-def _diff_words(old: List[Dict[str, Any]], new: List[Dict[str, Any]], names: Dict[str, str], skip: Set[str]) -> List[str]:
+def _diff_words(old: List[Dict[str, Any]], new: List[Dict[str, Any]], names: Dict[str, str], skip: Set[str],
+                rooms=()) -> List[str]:
+    place = {r["ref"]: r["name"] for r in rooms}
     def by(rows):
         out: Dict[str, Tuple[Dict[str, Any], Set[str]]] = {}
         for r in rows:
@@ -163,13 +165,14 @@ def _diff_words(old: List[Dict[str, Any]], new: List[Dict[str, Any]], names: Dic
             r0, r1 = a[slot][0], b[slot][0]
             words.append(f"{r1.get('type') or 'slot'} moved from {P._fmt(datetime.fromisoformat(r0['start']))} to "
                          f"{P._fmt(datetime.fromisoformat(r1['start']))}" +
-                         (f" ({r1['resource']})" if r1.get("resource") else "") + f": {who(n)}")
+                         (f" ({place.get(r1['resource'], r1['resource'])})" if r1.get("resource") else "") +
+                         f": {who(n)}")
             continue
         if o == n:
             continue
         row = (b.get(slot) or a.get(slot))[0]
         what = f"{P._fmt(datetime.fromisoformat(row['start']))} {row.get('type') or 'slot'}" + \
-               (f" ({row['resource']})" if row.get("resource") else "")
+               (f" ({place.get(row['resource'], row['resource'])})" if row.get("resource") else "")
         if not n:
             words.append(f"{what}: nobody now (was {who(o)})")
         elif not o:
@@ -357,7 +360,7 @@ def propose_cancel(bid, setup, ctx, req) -> Dict[str, Any]:
                 + "; ".join(c.get("words", []))}
     old_rows, new_rows = sched["result"].get("schedule", []), result.get("schedule", [])
     names = {s["ref"]: s["name"] for s in staff}
-    changes = _diff_words(old_rows, new_rows, names, {sid})
+    changes = _diff_words(old_rows, new_rows, names, {sid}, rooms)
     emails = _emails(staff, _touched(old_rows, new_rows), customers)
     return {"status": "ready", "kind": "cancel", "words": f"Cancel {what}." +
             (f" Also: {'; '.join(changes)}." if changes else ""), "changes": changes, "emails": emails,
@@ -520,7 +523,7 @@ def propose_absence(bid, setup, ctx, req) -> Dict[str, Any]:
             else:
                 rows = again.get("schedule", [])
                 request = {**request, "slots": request["slots"] + [slot_of[s]]}
-    changes = _diff_words(rows0, rows, names, {u["id"] for u in uncovered})
+    changes = _diff_words(rows0, rows, names, {u["id"] for u in uncovered}, rooms)
     items, rows_final = _new_times(bid, setup, sched, request, rows, uncovered,
                                    lambda pending, slot: _why_uncovered(pending, slot, rows, request["rules"]),
                                    away=person, note_away=name)
@@ -575,7 +578,7 @@ def propose_closure(bid, setup, ctx, req) -> Dict[str, Any]:
                     "keep every rule: " + "; ".join(c.get("words", [])) + "."}
     rows = result.get("schedule", [])
     gone = {x["id"] for x in hit}
-    changes = _diff_words(rows0, rows, names, gone)
+    changes = _diff_words(rows0, rows, names, gone, rooms)
     was = {}
     for r in rows0:
         if r["slot"] in gone:
@@ -841,8 +844,12 @@ def confirm_proposal(bid: uuid.UUID, pid: uuid.UUID, option: int = 0,
     _db(store.save_absence, bid, record, left)             # the record; what was left open comes back with it
     staff = setup[1]
     emails = _emails(staff, done["touched"], customers)
-    return {**_public(done), "words": prop["words"].split(" Changes:")[0].split(" Left open:")[0],
-            "emails": emails, "emails_words": email_words(emails)}
+    head = prop["words"].split(" Changes:")[0].split(" Left open:")[0].split(" Needs a new time:")[0]
+    chosen = [f"{it['words']}: " + ("cancelled" if choices[it["ref"]] == "cancel" else "left open" if it.get("shift")
+                                   else f"moved to {it['options'][choices[it['ref']]]['words']}") for it in items]
+    words = " ".join([head] + ([f"Changes: {'; '.join(prop['changes'])}."] if prop.get("changes") else []) +
+                     ([f"{'; '.join(chosen)}."] if chosen else []))
+    return {**_public(done), "words": words, "emails": emails, "emails_words": email_words(emails)}
 
 
 def _public(done: Dict[str, Any]) -> Dict[str, Any]:
@@ -903,7 +910,7 @@ def commit(bid: uuid.UUID, setup, pid: Optional[uuid.UUID], *, day: str, base: O
     new_rows.sort(key=lambda x: (x["start"], x["slot"], x["person"]))
     names = {s["ref"]: s["name"] for s in staff}
     old_rows = cur["result"].get("schedule", [])
-    changes = _diff_words(old_rows, new_rows, names, set())
+    changes = _diff_words(old_rows, new_rows, names, set(), rooms)
     request = {**breq, "slots": req_slots + new_slots, "rules": rules}
     result = {**bres, "schedule": new_rows, "changes": [{"words": w} for w in changes],
               "rules_met": rep["rules_met"], "soft_score": rep["soft_score"]}
