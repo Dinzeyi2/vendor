@@ -88,10 +88,18 @@ def test_a_move_that_fits_is_adopted_without_a_second_email(fake, cal, monkeypat
     idle(bid)
     a = store.appointment(bid, uuid.UUID(anna["id"]))
     assert (a["start"], a["end"], a["optional"]) == ("2026-03-03T15:00", "2026-03-03T15:45", False)
-    assert sent_to(cal, ANNA) == []                                # Google told her (the owner's choice); we don't
-    assert log(h)[-1][:2] == ("hand_move", "done")
-    assert log(h)[-1][2].startswith("You moved Anna Test's cleaning from Tue 3 Mar 13:00-13:45 to Tue 3 Mar "
+    assert sent_to(cal, ANNA) == []                                # nothing written to her yet
+    assert log(h)[-2][:2] == ("hand_move", "done")
+    assert log(h)[-2][2].startswith("You moved Anna Test's cleaning from Tue 3 Mar 13:00-13:45 to Tue 3 Mar "
                                     "15:00-15:45 in Google Calendar: done (it fits the rules).")
+    tell = needs(h, "automation_proposed")[0]                      # Cognex can't see whether Google told her: asks
+    assert tell["buttons"] == {"confirm": "Send", "dismiss": "They know"}
+    assert tell["words"].startswith("Tell Anna Test about the change? You moved their cleaning to Tue 3 Mar "
+                                    "15:00-15:45 in Google Calendar")
+    assert client.post(f"/app/v1/actions/{tell['action_id']}/confirm", headers=h).status_code == 200
+    assert sent_to(cal, ANNA) == [("update", "all")]               # the updated invitation, once
+    assert log(h)[-1] == ("told", "done", f"Told Anna Test. Emails: Anna Test <{ANNA}> (update: new time).")
+    assert needs(h, "automation_proposed") == []
     # our own changes never count as the owner's: moving it in the app, then reading the calendars
     n = len(log(h))
     r = client.patch(f"/app/v1/appointments/{anna['id']}", headers=h, json={"start": "2026-03-03T14:00",
@@ -124,6 +132,10 @@ def test_a_move_that_breaks_a_rule_is_held_then_kept_or_put_back(fake, cal, monk
     a = store.appointment(bid, uuid.UUID(anna["id"]))
     assert (a["start"], a["optional"]) == ("2026-03-03T15:00", True)
     assert sent_to(cal, ANNA) == []                                # her event already shows it: not written again
+    tell = needs(h, "automation_proposed")[0]
+    assert tell["words"].startswith("Tell Anna Test about the change?")
+    assert client.post(f"/app/v1/actions/{tell['action_id']}/dismiss", headers=h).status_code == 200   # they know
+    assert sent_to(cal, ANNA) == []
     kept = needs(h, "kept_unstaffed")
     assert [k["appointment_id"] for k in kept] == [anna["id"]]
     assert kept[0]["words"] == ("Anna Test's Tue 3 Mar 15:00 cleaning is where you put it, but nobody is staffed on "
@@ -167,10 +179,15 @@ def test_deleting_a_customers_event_cancels_quietly_and_the_waiting_list_gets_it
     idle(bid)
     assert store.appointment(bid, uuid.UUID(anna["id"]))["status"] == "removed"
     assert [x for x in sent_to(cal, ANNA) if x[1] == "all"] == []    # no second email from us
-    assert [x[0] for x in log(h)] == ["hand_cancel", "cancelled", "offer"]
-    assert log(h)[0][2] == ("You deleted Anna Test's Tue 3 Mar 13:00-13:45 cleaning in Google Calendar: cancelled "
-                            "(Google told them if you chose to; no other email).")
-    assert "Offered Tue 3 Mar 13:00-13:45 cleaning to Ben Test" in log(h)[2][2]
+    assert [x[0] for x in log(h)] == ["hand_cancel", "tell", "cancelled", "offer"]
+    assert log(h)[0][2] == "You deleted Anna Test's Tue 3 Mar 13:00-13:45 cleaning in Google Calendar: cancelled."
+    assert "Offered Tue 3 Mar 13:00-13:45 cleaning to Ben Test" in log(h)[3][2]
+    tell = needs(h, "automation_proposed")[0]
+    assert tell["words"].startswith("Tell Anna Test their cleaning on Tue 3 Mar 13:00-13:45 is cancelled?")
+    cal.sent.clear()
+    assert client.post(f"/app/v1/actions/{tell['action_id']}/confirm", headers=h).status_code == 200
+    assert [x for x in sent_to(cal, ANNA) if x[1] == "all"] == [("delete", "all")]    # the cancellation, once
+    assert client.post(f"/app/v1/actions/{tell['action_id']}/confirm", headers=h).status_code == 404
 
 
 def test_deleting_a_shift_means_out_and_moving_one_is_held(fake, cal, monkeypatch):  # noqa: F811

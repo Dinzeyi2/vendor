@@ -483,6 +483,12 @@ POST /app/v1/actions/{id}/confirm {"choice": "put_back"}   (the event goes back 
 - a staff shift deleted: that person is out for it (the staff rework rule decides, as for a declined shift).
 - a staff shift moved: held (`hand_shift`); confirm puts it back (nobody is emailed).
 
+After every move or delete of a customer's booking that Cognex adopts (or keeps), needs-you asks "Tell <customer>
+about the change?" (`automation_proposed`, kind of action `tell`, `buttons: {"confirm": "Send", "dismiss": "They
+know"}`): Google asked the owner whether to email the customer, and nothing tells Cognex what they chose. Send:
+Google emails them the updated invitation (a move) or the cancellation (a delete). Never a customer left with a wrong
+time silently.
+
 The log has `staff_out` (the decline) and `rework` (what changed, who was emailed); undoing a `rework` removes the
 absence (as `DELETE /app/v1/absences/{id}` does: nobody is moved back). The request also shows in the chat history
 with `"source": "calendar"`.

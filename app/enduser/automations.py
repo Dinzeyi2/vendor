@@ -852,7 +852,7 @@ def _hand_edit(bid: uuid.UUID, e: Dict[str, Any], link: Dict[str, Any]) -> None:
         if a is None or a["status"] != "booked" or _dt(a["end"]) <= now:
             return
         if gone:
-            _hand_cancel(bid, a)
+            _hand_cancel(bid, a, link)
             return
         s0, s1 = _local(e.get("start"), tz), _local(e.get("end"), tz)
         if s0 is None or s1 is None or (_iso(s0), _iso(s1)) == (a["start"], a["end"]):
@@ -876,13 +876,66 @@ def _hand_edit(bid: uuid.UUID, e: Dict[str, Any], link: Dict[str, Any]) -> None:
          data={"key": link["key"], "event_id": e_id(link)}, rule=EDITS)
 
 
-def _hand_cancel(bid: uuid.UUID, a: Dict[str, Any]) -> None:
+def _hand_cancel(bid: uuid.UUID, a: Dict[str, Any], link: Dict[str, Any]) -> None:
     from app.enduser import appointments_api as A
     _retrying(bid, lambda: A.cancel_internal(bid, uuid.UUID(a["id"]), "removed"))
     _log(bid, "hand_cancel", "done", f"You deleted {_who(a)}'s {_when(a['start'], a['end'])} {a['type']} in Google "
-         "Calendar: cancelled (Google told them if you chose to; no other email).",
-         data={"appointment_id": a["id"]}, rule=EDITS)
+         "Calendar: cancelled.", data={"appointment_id": a["id"]}, rule=EDITS)
+    _ask_tell(bid, a, "cancel", link)
     freed(bid, a, "cancelled")                       # the waiting-list rule may offer the slot
+
+
+def _ask_tell(bid: uuid.UUID, a: Dict[str, Any], what: str, link: Dict[str, Any]) -> None:
+    """After the owner moved or deleted a customer's booking in Google Calendar: Google asked them whether to email
+    the customer, and nothing tells Cognex what they chose. So the owner is asked, with a one-tap send: never a
+    customer left with a wrong time silently."""
+    who = _who(a)
+    if what == "update":
+        words = (f"Tell {who} about the change? You moved their {a['type']} to {_when(a['start'], a['end'])} in "
+                 f"Google Calendar; Google asked you whether to email them, and Cognex can't see what you chose. "
+                 f"Send: they get the updated invitation.")
+    else:
+        words = (f"Tell {who} their {a['type']} on {_when(a['start'], a['end'])} is cancelled? You deleted it in "
+                 f"Google Calendar; Google asked you whether to email them, and Cognex can't see what you chose. "
+                 f"Send: they get the cancellation.")
+    _log(bid, "tell", "proposed", words, data={"appointment_id": a["id"], "what": what,
+                                               "calendar_id": link["calendar_id"], "event_id": link["event_id"]},
+         rule=EDITS)
+
+
+def _tell(bid: uuid.UUID, act: Dict[str, Any], client: gcal.Client) -> None:
+    """The one-tap send: Google emails the customer the updated invitation, or the cancellation."""
+    d = act["data"]
+    appt = store.appointment(bid, uuid.UUID(d["appointment_id"]))
+    if appt is None or (d["what"] == "update" and appt["status"] != "booked"):
+        _update(act["id"], status="stale")
+        raise AppError(409, "changed", "that booking was changed since; nothing was sent")
+    business = store.business(bid)
+    key = f"appt:{appt['id']}"
+    mine = next(x for x in S.events(business, [], store.list_items("rooms", bid), [], [{**appt, "status": "booked"}])
+                if x["key"] == key)
+    c = (appt.get("customers") or [{}])[0]
+    if d["what"] == "update":
+        link = next((x for x in _links(bid).values() if x["key"] == key), None)
+        if link is None:
+            raise AppError(409, "changed", "that booking's event isn't ours any more; nothing was sent")
+        client.update_event(link["calendar_id"], link["event_id"], mine["body"], "all")
+        store.save_link(bid, key, link["day"], link["calendar_id"], link["event_id"], mine["hash"],
+                        link["schedule_id"], mine.get("guest_hash"), link["guests"])
+        emails = [{"email": c.get("email", ""), "name": _who(appt), "what": "update: new time"}]
+    else:
+        if appt["status"] == "booked":
+            _update(act["id"], status="stale")
+            raise AppError(409, "changed", "that booking is booked again; nothing was sent")
+        try:                                         # the deleted event back for a moment, deleted with an email
+            client.update_event(d["calendar_id"], d["event_id"], {**mine["body"], "status": "confirmed"}, "none")
+            client.delete_event(d["calendar_id"], d["event_id"], "all")
+        except gcal.Gone:                            # gone for good: the same event once more, then cancelled
+            eid = client.insert_event(d["calendar_id"], mine["body"], "none")
+            client.delete_event(d["calendar_id"], eid, "all")
+        emails = [{"email": c.get("email", ""), "name": _who(appt), "what": "cancellation"}]
+    _update(act["id"], status="done")
+    _log(bid, "told", "done", f"Told {_who(appt)}. {_email_words(emails)}", emails, parent=act["id"], rule=EDITS)
 
 
 def _hand_move(bid: uuid.UUID, a: Dict[str, Any], s0: datetime, s1: datetime, link: Dict[str, Any]) -> None:
@@ -900,8 +953,9 @@ def _hand_move(bid: uuid.UUID, a: Dict[str, Any], s0: datetime, s1: datetime, li
                                                          "event_id": e_id(link)}, rule=EDITS)
         return
     changes = "; ".join(done.get("changes") or [])
-    _log(bid, "hand_move", "done", f"{head}: done (it fits the rules)." + (f" Changes: {changes}." if changes else "")
-         + " Google told them if you chose to; no other email.", data={"appointment_id": a["id"], **to}, rule=EDITS)
+    _log(bid, "hand_move", "done", f"{head}: done (it fits the rules)." + (f" Changes: {changes}." if changes else ""),
+         data={"appointment_id": a["id"], **to}, rule=EDITS)
+    _ask_tell(bid, {**a, **to}, "update", link)
 
 
 def _hand_answer(bid: uuid.UUID, a: Dict[str, Any], choice: Optional[str]) -> None:
@@ -940,6 +994,8 @@ def _hand_answer(bid: uuid.UUID, a: Dict[str, Any], choice: Optional[str]) -> No
     _log(bid, "keep", "done", f"Kept {_who(appt)}'s {appt['type']} at {_when(d['start'], d['end'])}, where you put it. "
          "It has nobody until you change something; then use 'Staff it'.", data={"appointment_id": appt["id"]},
          parent=a["id"], rule=EDITS)
+    if link:
+        _ask_tell(bid, {**appt, "start": d["start"], "end": d["end"]}, "update", link)
 
 
 def _put_back(bid: uuid.UUID, key: str, quiet: bool) -> None:
@@ -973,6 +1029,10 @@ def confirm(bid: uuid.UUID, aid: uuid.UUID, client: Optional[gcal.Client] = None
     if a["kind"] in ("hand_move", "hand_shift"):
         with _lock(bid):
             _hand_answer(bid, a, choice)
+        return {"action": action(bid, aid), "followed_by": _tree(a["id"])}
+    if a["kind"] == "tell":
+        with _lock(bid):
+            _tell(bid, a, client or gcal.Client(bid))
         return {"action": action(bid, aid), "followed_by": _tree(a["id"])}
     business = store.business(bid)
     now = P.now_local(business["time_zone"])

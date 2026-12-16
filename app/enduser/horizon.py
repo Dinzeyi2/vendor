@@ -375,6 +375,8 @@ def needs_you(bid: uuid.UUID) -> List[Dict[str, Any]]:
                            "dismiss": {"method": "POST", "path": f"/app/v1/actions/{a['id']}/dismiss"}}}
         if a["kind"] == "hand_move":                    # an edit in Google Calendar that breaks a rule
             item["choices"] = ["keep", "put_back"]
+        if a["kind"] == "tell":                         # after the owner's own edit: tell the customer?
+            item["buttons"] = {"confirm": "Send", "dismiss": "They know"}
         if a["data"].get("proposal_id"):                # a staff rework: what needs a choice, as in chat
             p = store.proposal(bid, uuid.UUID(a["data"]["proposal_id"]), "chat")
             if p is None:

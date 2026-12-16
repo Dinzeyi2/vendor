@@ -8,6 +8,8 @@ addresses (when Google asks whether to email guests about an edit, choose "Don't
            16:00 (onto the other booking); delete Thu 15:00. Calendar "Jon · <business>": delete Mon 10:00
   check    Tue adopted (it fits); Wed held (it breaks a rule); Thu cancelled (no other email); Jon out Mon 10:00
   keep     keeps the Wed move where it was put (unstaffed, listed in needs-you); "Staff it" refused while it can't be
+  tell     each "Tell <customer> about the change?" in needs-you: Send for Tue (+test24: the updated invitation) and
+           Thu (+test27: the cancellation), "They know" for Wed; both emails land in the owner's own inbox
   end      cancels the test bookings, removes Jon's absence, the rule off, the watch stopped
 """
 from __future__ import annotations
@@ -29,7 +31,7 @@ T = lambda n: f"mpakaobed90+test{n}@gmail.com"  # noqa: E731
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("phase", choices=("setup", "check", "keep", "end"))
+    ap.add_argument("phase", choices=("setup", "check", "keep", "tell", "end"))
     ap.add_argument("base", nargs="?", default="https://api.cognex.dev")
     ap.add_argument("--week", default="2027-01-04")
     a = ap.parse_args()
@@ -122,6 +124,17 @@ Then run 'check'.""")
         ok("... listed in needs-you as unstaffed", kept)
         st, out = api("POST", f"/app/v1/appointments/{t25[0]['id']}/staff")
         ok("... 'Staff it' refused while it still can't be", st == 409, out.get("message"))
+    elif a.phase == "tell":
+        items = [i for i in api("GET", "/app/v1/needs-you")[1]["items"] if i.get("buttons", {}).get("confirm") == "Send"]
+        for i in items:
+            print(f"  needs you: {i['words']}")
+            send = "Test 25" not in i["words"]
+            st, out = api("POST", f"/app/v1/actions/{i['action_id']}/{'confirm' if send else 'dismiss'}")
+            print(f"     {'Send' if send else 'They know'}: HTTP {st}; " + "; ".join(
+                x["words"] for x in out.get("followed_by", [])))
+        ok("asked about each moved or deleted booking (Tue, Wed, Thu)", len(items) == 3, f"{len(items)} asked")
+        print()
+        print(f"In your inbox: an updated invitation for Test 24 ({tue:%a %d %b} 16:00) and a cancellation for Test 27.")
     else:
         st, s = api("PUT", "/app/v1/automations/rework", {"mode": "off"})
         print(f"  rule: {s.get('words')}")
