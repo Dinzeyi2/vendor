@@ -87,7 +87,8 @@ POST /app/v1/rooms  {"name": "Chair 1", "type": "chair", "location": "Downtown"}
 ```
 
 Also `GET /app/v1/staff`, `PATCH /app/v1/staff/{id}`, `DELETE /app/v1/staff/{id}` (same for `/rooms`). Staff without
-an email get a calendar but no emails.
+an email get a calendar but no emails. Changing a staff member's email or name updates their shift events at once
+(`"republishing": true`; a removed or changed email comes off them; nobody is emailed).
 
 Hours are fixed times (shifts that always run) or bookable windows (where customers are placed):
 
