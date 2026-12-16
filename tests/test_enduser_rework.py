@@ -169,6 +169,15 @@ def test_ask_first_with_only_staff_changes_confirms_without_choices(fake, cal, m
     assert len(log(h)) == n and store.appointment(bid, uuid.UUID(b["id"]))["status"] == "booked"
 
 
+def settled(cond, seconds=15):
+    """The quiet re-publish runs in the background: wait for it to show."""
+    import time
+    end = time.monotonic() + seconds
+    while not cond():
+        assert time.monotonic() < end, "not re-published in time"
+        time.sleep(0.05)
+
+
 def test_a_staff_email_change_reaches_their_shifts_at_once(fake, cal, monkeypatch):  # noqa: F811
     h, bid, rooms = setup(fake, cal, monkeypatch, mode="off", two=False)
     book(h, rooms, "2026-03-03T13:00", ANNA, "Anna Test")
@@ -182,11 +191,9 @@ def test_a_staff_email_change_reaches_their_shifts_at_once(fake, cal, monkeypatc
     cal.sent.clear()
     r = client.patch(f"/app/v1/staff/{hana['id']}", headers=h, json={"email": None})
     assert r.status_code == 200 and r.json()["republishing"] is True and r.json()["email"] is None
-    idle(bid)
-    assert HANA not in guests_of_her_shifts()                      # off her shifts now, not at the next publish
+    settled(lambda: HANA not in guests_of_her_shifts())           # off her shifts now, not at the next publish
     assert cal.sent and {send for what, _, send, _ in cal.sent} == {"none"}    # nobody is emailed
     r = client.patch(f"/app/v1/staff/{hana['id']}", headers=h, json={"email": MIA})
-    idle(bid)
-    assert MIA in guests_of_her_shifts() and HANA not in guests_of_her_shifts()
+    settled(lambda: MIA in guests_of_her_shifts() and HANA not in guests_of_her_shifts())
     r = client.patch(f"/app/v1/staff/{hana['id']}", headers=h, json={"skills": ["hygienist"]})
     assert "republishing" not in r.json()                          # nothing the calendars show changed

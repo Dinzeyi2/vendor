@@ -38,9 +38,16 @@ def start_quiet(business_id: uuid.UUID, schedule_ids: List[uuid.UUID]) -> bool:
         return False
 
     def go() -> None:
+        import time
         for sid in schedule_ids:
-            jid = store.new_publish_job(business_id, sid, "publish")
+            jid = None
+            for _ in range(600):                        # another publish began meanwhile: wait for it (10 min)
+                jid = store.new_publish_job(business_id, sid, "publish")
+                if jid is not None:
+                    break
+                time.sleep(1)
             if jid is None:
+                log.warning("quiet re-publish of %s gave up: the calendars stayed busy", sid)
                 return
             run(business_id, sid, jid, None, "publish")
 
