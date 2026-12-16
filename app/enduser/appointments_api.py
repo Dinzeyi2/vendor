@@ -99,12 +99,12 @@ def _apply(bid: uuid.UUID, day: str, changes: List[Dict[str, Any]], slots: List[
     result = _repair(sched, changes, request["rules"])
     if result.get("status") == "conflict":
         c = result.get("conflicts") or {}
-        raise AppError(409, "does_not_fit", "this doesn't fit the rules: " + "; ".join(c.get("words", [])))
+        raise AppError(409, "does_not_fit", "this doesn't fit the rules: " + "; ".join(S.say(bid, c.get("words", []))))
     out = save()
     sid = _db(store.save_schedule, bid, sched["from"], sched["to"], sched["rule_set_id"], "draft", request, result)
     jid = _db(publish.start, bid, sid, "repair")
     return {"appointment": out, "scheduled": True, "schedule_id": str(sid), "job_id": str(jid) if jid else None,
-            "changes": [c["words"] for c in result.get("changes", [])]}
+            "changes": S.say(bid, [c["words"] for c in result.get("changes", [])])}
 
 
 def _absence_rules(bid: uuid.UUID, sched: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -460,7 +460,9 @@ def confirm_placement(proposal_id: str, body: Optional[PlaceConfirm] = None,
     saved = _db(store.save_appointment, bid, a)
     names = {s["ref"]: s["name"] for s in staff}
     s = p.slot[slot["id"]]
-    words = f"{P._fmt(s.start)} {s.type} ({s.resource}): now {', '.join(names.get(x, x) for x in people)}"
+    place = {r["ref"]: r["name"] for r in rooms}
+    words = (f"{P._fmt(s.start)} {s.type} ({place.get(s.resource, s.resource)}): now "
+             f"{', '.join(names.get(x, x) for x in people)}")
     request = {**sched["request"], "slots": list(sched["request"].get("slots", [])) + [slot], "rules": req["rules"]}
     result = {**sched["result"],
               "schedule": sorted(sched["result"].get("schedule", []) + P.rows_for(p, slot["id"], people),

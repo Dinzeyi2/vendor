@@ -110,7 +110,7 @@ def build_range(bid: uuid.UUID, first: date, last: date, setup=None) -> Tuple[st
         return "error", None, [getattr(exc, "message", None) or str(exc)[:300]]
     if result.get("status") == "conflict":
         c = result.get("conflicts") or {}
-        return "conflict", None, list(c.get("words", [])) or ["the rules can't all hold"]
+        return "conflict", None, S.say(bid, c.get("words", [])) or ["the rules can't all hold"]
     sid = store.save_schedule(bid, first, last, rs["id"] if rs else None, "draft", inputs, result)
     return "built", sid, []
 
@@ -287,7 +287,7 @@ def repair_to_current(bid: uuid.UUID, sched: Dict[str, Any], setup) -> Tuple[str
             return "error", None, [getattr(exc, "message", None) or str(exc)[:300]]
         if result.get("status") == "conflict":
             c = result.get("conflicts") or {}
-            return "conflict", None, list(c.get("words", [])) or ["the rules can't all hold"]
+            return "conflict", None, S.say(bid, c.get("words", [])) or ["the rules can't all hold"]
         rows = result.get("schedule", [])
         for c in chunk:                                   # the request as the repair left it, for the next chunk
             (kind, v), = c.items()

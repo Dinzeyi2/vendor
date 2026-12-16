@@ -92,6 +92,7 @@ def test_a_move_that_fits_is_adopted_without_a_second_email(fake, cal, monkeypat
     assert log(h)[-2][:2] == ("hand_move", "done")
     assert log(h)[-2][2].startswith("You moved Anna Test's cleaning from Tue 3 Mar 13:00-13:45 to Tue 3 Mar "
                                     "15:00-15:45 in Google Calendar: done (it fits the rules).")
+    assert "(Chair 1): now" in log(h)[-2][2] and "chair-1" not in log(h)[-2][2]   # the room's name, not its ref
     tell = needs(h, "automation_proposed")[0]                      # Cognex can't see whether Google told her: asks
     assert tell["buttons"] == {"confirm": "Send", "dismiss": "They know"}
     assert tell["words"].startswith("Tell Anna Test about the change? You moved their cleaning to Tue 3 Mar "
@@ -123,6 +124,9 @@ def test_a_move_that_breaks_a_rule_is_held_then_kept_or_put_back(fake, cal, monk
     assert item["words"].startswith("You moved Anna Test's cleaning from Tue 3 Mar 13:00-13:45 to Tue 3 Mar "
                                     "15:00-15:45 in Google Calendar, but this doesn't fit the rules")
     assert item["words"].endswith("Keep it there (it stays unstaffed until you change something), or put it back?")
+    assert "Chair 1 would have two bookings at once: " in item["words"]          # names, never ids
+    assert "Ben Test's cleaning (Tue 3 Mar 15:00)" in item["words"] and "Anna Test's cleaning" in item["words"]
+    assert " a-" not in item["words"] and "chair-1" not in item["words"]
     r = client.post(f"/app/v1/actions/{item['action_id']}/confirm", headers=h, json={})
     assert r.status_code == 400 and r.json()["error"] == "choose"
     cal.sent.clear()
@@ -142,6 +146,7 @@ def test_a_move_that_breaks_a_rule_is_held_then_kept_or_put_back(fake, cal, monk
                                 "it. Change a rule, your hours or your staff, then staff it.")
     r = client.post(f"/app/v1/appointments/{anna['id']}/staff", headers=h)
     assert r.status_code == 409 and r.json()["error"] == "does_not_fit"            # Chair 1 is still Ben's
+    assert "Chair 1 would have two bookings at once" in r.json()["message"] and " a-" not in r.json()["message"]
     assert client.delete(f"/app/v1/appointments/{ben['id']}", headers=h).status_code == 200
     idle(bid)
     r = client.post(f"/app/v1/appointments/{anna['id']}/staff", headers=h)

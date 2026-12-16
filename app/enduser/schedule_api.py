@@ -226,7 +226,7 @@ def build_schedule(body: BuildIn, who: Dict[str, Any] = Depends(signed_in)):
     from app.scheduling import rules as R
     names = {s["ref"]: s["name"] for s in staff}
     return {"schedule_id": str(sid), "from": first.isoformat(), "to": last.isoformat(),
-            **S.summary(result, staff, rooms),
+            **S.summary(result, staff, rooms, bid),
             "not_active": [{"words": R.words(r, lambda x: names.get(x, x), business.get("group_label") or ""),
                             "why": why} for r, why in off]}
 
@@ -244,7 +244,7 @@ def get_schedule(day: Optional[str] = None, who: Dict[str, Any] = Depends(signed
         raise AppError(404, "not_found", "no schedule yet")
     _, staff, rooms, _ = _setup(_bid(who))
     return {"schedule_id": str(sched["id"]), "from": sched["from"].isoformat(), "to": sched["to"].isoformat(),
-            "published_at": sched["published_at"], **S.summary(sched["result"], staff, rooms),
+            "published_at": sched["published_at"], **S.summary(sched["result"], staff, rooms, _bid(who)),
             "state": sched["status"]}
 
 

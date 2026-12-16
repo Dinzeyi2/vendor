@@ -357,7 +357,7 @@ def propose_cancel(bid, setup, ctx, req) -> Dict[str, Any]:
     if result.get("status") == "conflict":
         c = result.get("conflicts") or {}
         return {"status": "cant", "kind": "cancel", "words": f"{what} can't be cancelled without breaking a rule: "
-                + "; ".join(c.get("words", []))}
+                + "; ".join(S.say(bid, c.get("words", [])))}
     old_rows, new_rows = sched["result"].get("schedule", []), result.get("schedule", [])
     names = {s["ref"]: s["name"] for s in staff}
     changes = _diff_words(old_rows, new_rows, names, {sid}, rooms)
@@ -512,7 +512,7 @@ def propose_absence(bid, setup, ctx, req) -> Dict[str, Any]:
         if result.get("status") == "conflict":
             c = result.get("conflicts") or {}
             return {"status": "cant", "kind": "absence", "words": f"{head} Even without their work the schedule "
-                    "can't keep every rule: " + "; ".join(c.get("words", [])) + "."}
+                    "can't keep every rule: " + "; ".join(S.say(bid, c.get("words", []))) + "."}
         slot_of = {x["id"]: x for x in expanded["slots"]}
         rows = result.get("schedule", [])
         request = {**expanded, "slots": [x for x in expanded["slots"] if x["id"] not in mine]}
@@ -575,7 +575,7 @@ def propose_closure(bid, setup, ctx, req) -> Dict[str, Any]:
         if result.get("status") == "conflict":
             c = result.get("conflicts") or {}
             return {"status": "cant", "kind": "absence", "words": f"{head} Without its slots the schedule can't "
-                    "keep every rule: " + "; ".join(c.get("words", [])) + "."}
+                    "keep every rule: " + "; ".join(S.say(bid, c.get("words", []))) + "."}
     rows = result.get("schedule", [])
     gone = {x["id"] for x in hit}
     changes = _diff_words(rows0, rows, names, gone, rooms)
@@ -986,7 +986,7 @@ def remove_absence(bid: uuid.UUID, absence_id: str) -> Dict[str, Any]:
     if result.get("status") == "conflict":
         c = result.get("conflicts") or {}
         raise AppError(409, "does_not_fit", "the slots left open can't be staffed again: " +
-                       "; ".join(c.get("words", [])))
+                       "; ".join(S.say(bid, c.get("words", []))))
     base = {"request": {**req0, "rules": keep, "slots": list(req0.get("slots", [])) + back}, "result": result}
     done = commit(bid, setup, None, day=found["from"], base=base, expect=str(sched["id"]), skip_absence=absence_id)
     _db(store.delete_absence, bid, absence_id)

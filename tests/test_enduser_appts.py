@@ -76,7 +76,7 @@ def test_booking_invites_the_customer_and_tells_only_the_staff_it_affects(fake, 
         "customers": [{"email": ANNA, "name": "Anna Test"}]})
     assert r.status_code == 201, r.text
     out = r.json()
-    assert out["scheduled"] is True and out["changes"] == ["Tue 3 Mar 15:00 cleaning (chair-1): now Hana"]
+    assert out["scheduled"] is True and out["changes"] == ["Tue 3 Mar 15:00 cleaning (Chair 1): now Hana"]
     job = wait_job(h, out["job_id"])
     assert job["mode"] == "repair"
     # the customer's own event: on the Appointments calendar, the customer the only guest, no staff anywhere
@@ -193,7 +193,7 @@ def test_a_rule_for_a_type_with_no_bookings_yet_is_shown_as_not_active(fake, cal
     a = client.post("/app/v1/appointments", headers=h, json={
         "type": "cleaning", "start": "2026-03-03T15:00", "end": "2026-03-03T15:45", "room_id": room["id"],
         "customers": [{"email": ANNA}]}).json()
-    assert a["changes"] == ["Tue 3 Mar 15:00 cleaning (chair-1): now Hana"]
+    assert a["changes"] == ["Tue 3 Mar 15:00 cleaning (Chair 1): now Hana"]
     wait_job(h, a["job_id"])
 
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
@@ -90,6 +91,45 @@ def _bookable(s: Dict[str, Any], where: str, room_ids: set, hhmm) -> Dict[str, A
 
 def fixed(hours: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return [h for h in hours if h.get("kind", "fixed") == "fixed"]
+
+
+APPT_ID = re.compile(r"\ba-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b")
+HOURS_ID = re.compile(r"\bh(\d+)t\d+-\d{4}-\d{2}-\d{2}T\d{4}\b")
+
+
+def readable(text: str, staff, rooms, hours, appts) -> str:
+    """Words from the solver (a conflict, a change) as the owner reads them: a booking's slot id becomes
+    "Test 26's cleaning", a slot of the hours "the cleaning from your hours", a staff or room ref its name."""
+    by_appt = {str(a["id"]): a for a in appts or []}
+
+    def appt(m):
+        a = by_appt.get(m.group(1))
+        if a is None:
+            return "a booking"
+        c = (a.get("customers") or [{}])[0]
+        return f"{c.get('name') or c.get('email') or 'a customer'}'s {a['type']}"
+
+    fx = fixed(hours or [])
+    text = APPT_ID.sub(appt, text)
+    text = re.sub(r"\ba-new\b", "the new booking", text)
+    text = HOURS_ID.sub(lambda m: f"the {fx[int(m.group(1))]['type']} from your hours" if int(m.group(1)) < len(fx)
+                        else "a slot from your hours", text)
+    refs = {x["ref"]: x["name"] for x in list(staff or []) + list(rooms or []) if x.get("ref") and x.get("name")}
+    if refs:
+        pat = re.compile(r"(?<![\w-])(" + "|".join(sorted(map(re.escape, refs), key=len, reverse=True)) + r")(?![\w-])")
+        text = pat.sub(lambda m: refs[m.group(1)], text)
+    return text.replace(" has two required slots at once: ", " would have two bookings at once: ")
+
+
+def say(bid, texts: List[str]) -> List[str]:
+    """readable() for one business's words, loading only what they mention."""
+    texts = list(texts or [])
+    if not texts:
+        return texts
+    from app.enduser import store
+    appts = store.appointments(bid, None, None, False) if any(APPT_ID.search(t) for t in texts) else []
+    staff, rooms, hours = store.list_items("staff", bid), store.list_items("rooms", bid), store.hours(bid)
+    return [readable(t, staff, rooms, hours, appts) for t in texts]
 
 
 # -- the scheduling request --------------------------------------------------------------------------------
@@ -369,12 +409,15 @@ def assignments_from_events(staff_events: Dict[str, List[Dict[str, Any]]]) -> Di
     return out
 
 
-def summary(result: Dict[str, Any], staff, rooms) -> Dict[str, Any]:
+def summary(result: Dict[str, Any], staff, rooms, bid=None) -> Dict[str, Any]:
     """What the app shows for a built schedule."""
     if result.get("status") == "conflict":
         c = result.get("conflicts") or {}
-        return {"status": "conflict", "conflict": c.get("words", []),
-                "suggestions": [{"words": s["words"], "change": s["change"]} for s in result.get("suggestions", [])]}
+        sug = result.get("suggestions", [])
+        tell = (lambda w: say(bid, w)) if bid else (lambda w: list(w))
+        return {"status": "conflict", "conflict": tell(c.get("words", [])),
+                "suggestions": [{"words": w, "change": s["change"]}
+                                for s, w in zip(sug, tell([s["words"] for s in sug]))]}
     by_ref = {s["ref"]: s for s in staff}
     days: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for sh in shifts(result.get("schedule", [])):
