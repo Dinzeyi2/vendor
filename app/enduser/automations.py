@@ -561,14 +561,13 @@ def _slot_of(a: Dict[str, Any]) -> Dict[str, Any]:
     return {"type": a["type"], "start": a["start"], "end": a["end"], "room_id": a.get("room_id")}
 
 
-def _preview(bid: uuid.UUID, slot: Dict[str, Any], skip: str) -> str:
+def _preview(bid: uuid.UUID, slot: Dict[str, Any], skip: str) -> List[str]:
+    """Who would be offered the slot now (names; empty: nobody on the waiting list fits it)."""
     o = {**slot, "id": str(uuid.uuid4()), "skip_email": skip.lower()}
     n = settings(bid)["batch"]
     fit = [w for w in waitlist(bid) if w["status"] == "waiting" and w["email"].lower() != skip.lower()
            and fits(bid, w, o)][:n]
-    if not fit:
-        return "nobody on the waiting list fits it now"
-    return "offer it to " + ", ".join(w["name"] or w["email"] for w in fit)
+    return [w["name"] or w["email"] for w in fit]
 
 
 def _customer_name(a: Dict[str, Any], email: str) -> str:
@@ -589,8 +588,10 @@ def _on_appt_decline(bid: uuid.UUID, appt_id: uuid.UUID, email: str, client: gca
     if mode == "off":
         _log(bid, "declined", "done", f"{who} declined {what}. The waiting list is off, so it stays booked.", data=data)
     elif mode == "ask":
-        _log(bid, "declined", "proposed", f"{who} declined {what}. Free it ({who} isn't emailed) and "
-             f"{_preview(bid, _slot_of(a), email)}?", data=data)
+        fit = _preview(bid, _slot_of(a), email)
+        _log(bid, "declined", "proposed", f"{who} declined {what}. Free it ({who} isn't emailed) and offer it to "
+             f"{', '.join(fit)}?" if fit else f"{who} declined {what}. Free it ({who} isn't emailed)? Nobody on the "
+             "waiting list fits it now.", data=data)
     else:
         aid = _log(bid, "declined", "done", f"{who} declined {what}.", data=data)
         _free_declined(bid, a, email, aid, client)
@@ -618,7 +619,11 @@ def freed(bid: uuid.UUID, a: Optional[Dict[str, Any]], why: str) -> None:
         what = f"{_when(a['start'], a['end'])} {a['type']}"
         data = {"slot": _slot_of(a), "skip_email": skip}
         if settings(bid)["mode"] == "ask":
-            _log(bid, "cancelled", "proposed", f"You cancelled {what}: {_preview(bid, _slot_of(a), skip)}?", data=data)
+            fit = _preview(bid, _slot_of(a), skip)
+            if not fit:                              # nothing to ask: noted in the log, no buttons
+                _log(bid, "cancelled", "done", f"You cancelled {what}. Nobody on the waiting list fits it.", data=data)
+                return
+            _log(bid, "cancelled", "proposed", f"You cancelled {what}: offer it to {', '.join(fit)}?", data=data)
             return
         aid = _log(bid, "cancelled", "done", f"You cancelled {what}.", data=data)
         _soon(lambda: _locked(bid, lambda c: offer_slot(bid, _slot_of(a), 1, skip, aid, c)))
@@ -979,8 +984,10 @@ def _hand_answer(bid: uuid.UUID, a: Dict[str, Any], choice: Optional[str]) -> No
     if choice == "put_back":
         _put_back(bid, key, quiet=False)
         _update(a["id"], status="done")
+        emails = [{"email": c["email"], "name": c.get("name") or c["email"], "what": "update: new time"}
+                  for c in appt.get("customers") or []]
         _log(bid, "put_back", "done", f"Put {_who(appt)}'s {appt['type']} back to {_when(appt['start'], appt['end'])}. "
-             f"Emails: {_who(appt)} (update: new time).", parent=a["id"], rule=EDITS)
+             f"{_email_words(emails)}", emails, parent=a["id"], rule=EDITS)
         return
     link = next((x for x in _links(bid).values() if x["key"] == key), None)
     to = {"start": d["start"], "end": d["end"], "optional": True}

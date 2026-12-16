@@ -269,6 +269,26 @@ def test_an_owner_cancel_is_offered_and_off_does_nothing(fake, cal, monkeypatch)
     assert removed(cal, ANNA)[-1][1] == "all"                      # the owner cancelled: she is told, as always
 
 
+def test_ask_first_with_nobody_fitting_asks_nothing(fake, cal, monkeypatch):  # noqa: F811
+    h, bid, rooms = setup(fake, cal, monkeypatch, mode="ask")
+    a = book(h, rooms, "2026-03-03T13:00", ANNA, "Anna Test")
+    wait(h, email=BEN, name="Ben Test", days=["FR"])               # only Fridays: doesn't fit
+    assert client.delete(f"/app/v1/appointments/{a['id']}", headers=h).status_code == 200
+    idle(bid)
+    assert log(h) == [("cancelled", "done", "You cancelled Tue 3 Mar 13:00-13:45 cleaning. Nobody on the waiting "
+                                            "list fits it.")]
+    items = client.get("/app/v1/needs-you", headers=h).json()["items"]
+    assert [i for i in items if i["kind"] == "automation_proposed"] == [] and offers_sent(cal) == []
+    # a customer's decline still asks (freeing it is the owner's call), in a sentence that reads
+    b = book(h, rooms, "2026-03-04T13:00", CARA, "Cara Test")
+    react(bid)
+    respond(cal, CARA, "declined", offer=False)
+    react(bid)
+    assert log(h)[-1] == ("declined", "proposed", "Cara Test declined Wed 4 Mar 13:00-13:45 cleaning. Free it (Cara "
+                                                  "Test isn't emailed)? Nobody on the waiting list fits it now.")
+    assert appt(bid, b["id"])["status"] == "booked"
+
+
 def test_short_notice_replies_in_30_minutes_and_too_soon_isnt_offered(fake, cal, monkeypatch):  # noqa: F811
     h, bid, rooms = setup(fake, cal, monkeypatch)
     a = book(h, rooms, "2026-03-03T13:00", ANNA, "Anna Test")
@@ -325,6 +345,10 @@ def test_the_rule_and_the_list_are_checked(fake, cal, monkeypatch):  # noqa: F81
                                                                        "to_time": "14:00"},
                 {"email": BEN, "first_day": "soon"}):
         assert client.post("/app/v1/waitlist", headers=h, json={"type": "cleaning", **bad}).status_code == 400, bad
+    r = client.post("/app/v1/waitlist", headers=h, json={"type": "massage", "email": BEN})   # not a type it offers
+    assert r.status_code == 400 and r.json() == {"error": "invalid_input",
+                                                 "message": "'massage' isn't one of your types: cleaning, exam"}
+    assert client.get("/app/v1/waitlist", headers=h).json()["waitlist"] == []
     e = wait(h, email=BEN, name="Ben Test")
     assert client.delete(f"/app/v1/waitlist/{e['id']}", headers=h).status_code == 200
     assert client.get("/app/v1/waitlist", headers=h).json()["waitlist"] == []

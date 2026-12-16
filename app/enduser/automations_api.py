@@ -75,6 +75,10 @@ def add_to_waitlist(body: WaitIn, who: Dict[str, Any] = Depends(signed_in)):
     bid = who["business_id"]
     e = body.model_dump()
     e["email"], e["type"] = e["email"].strip(), e["type"].strip().lower()
+    types = sorted({h["type"] for h in _db(store.hours, bid)} | {a["type"] for a in _db(store.appointments, bid)})
+    if e["type"] not in types:
+        raise AppError(400, "invalid_input", f"'{e['type']}' isn't one of your types" + (
+            f": {', '.join(types)}" if types else " (set your hours first)"))
     if not EMAIL.match(e["email"]):
         raise AppError(400, "invalid_input", f"'{e['email']}' isn't an email address")
     for k in ("from_time", "to_time"):

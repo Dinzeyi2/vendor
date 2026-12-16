@@ -487,14 +487,16 @@ GET /app/v1/waitlist                                    (waiting or offered, in 
 
 DELETE /app/v1/waitlist/ccfdeb74-...
 200 {"removed": "ccfdeb74-..."}                         (404 not_found: no such entry waiting)
+
+POST /app/v1/waitlist {"type": "massage", "email": "mpakaobed90+test12@gmail.com", "name": "Cara Test"}
+400 {"error": "invalid_input", "message": "'massage' isn't one of your types: cleaning, exam"}
 ```
 
-Only `type` and `email` are required. `days` (`MO`..`SU`), `from_time`/`to_time` (`HH:MM`) and
+Only `type` and `email` are required; `type` must be one the business offers (from its hours or bookings). `days` (`MO`..`SU`), `from_time`/`to_time` (`HH:MM`) and
 `first_day`/`last_day` (dates) narrow what fits; left out, any time fits. `move_from` is a booking of theirs they'd
 give up for an earlier time: if they get the offer, they are moved, and their old time is offered on (at most 3
 offers in a chain). Errors are 400 `invalid_input` with the reason ("to_time must be after from_time", "move_from
-must be a booked appointment of this customer"). The type isn't checked against the business's types, so offer the
-type as a picker.
+must be a booked appointment of this customer"). Offer the type as a picker of the business's types.
 
 What happens: the customer who declined isn't emailed (they know) and their booking is freed; the first `batch`
 people who fit get an "Offer: ..." invite in their calendar; the first Yes is booked like any booking (rules
@@ -544,10 +546,22 @@ missing, see below).
 **Dismiss** ("No", "They know"): nothing is done, nobody is emailed.
 
 ```
-POST /app/v1/actions/c713a8a3-.../dismiss
-200 {"action": {"id": "c713a8a3-...", "rule": "waitlist", "kind": "cancelled", "status": "dismissed",
-                "words": "You cancelled Wed 4 Mar 13:00-13:45 cleaning: nobody on the waiting list fits it now?", ...}}
+POST /app/v1/actions/9dedde4d-.../dismiss
+200 {"action": {"id": "9dedde4d-...", "rule": "waitlist", "kind": "cancelled", "status": "dismissed",
+                "words": "You cancelled Wed 4 Mar 13:00-13:45 cleaning: offer it to Ben Test?", ...}}
 ```
+
+When the owner cancels and nobody on the waiting list fits, there is nothing to ask: the log notes it (`status`
+`done`, no buttons) and needs-you stays empty.
+
+```
+{"id": "7e0d2f88-...", "rule": "waitlist", "kind": "cancelled", "status": "done", "undo": false, "emails": [],
+ "words": "You cancelled Tue 3 Mar 13:00-13:45 cleaning. Nobody on the waiting list fits it.", ...}
+```
+
+A customer's decline with nobody fitting is still asked (freeing their booking is the owner's call): "Cara Test
+declined Wed 4 Mar 13:00-13:45 cleaning. Free it (Cara Test isn't emailed)? Nobody on the waiting list fits it
+now."
 
 **Undo**: show the preview first. Emails already sent can't be unsent, so undoing sends the correction, and the
 preview says to whom.
@@ -625,7 +639,8 @@ POST /app/v1/actions/a0ccc071-.../confirm {"choice": "keep"}
 POST /app/v1/actions/917b56fd-.../confirm {"choice": "put_back"}
 200 {"action": {"kind": "hand_move", "status": "done", ...},
      "followed_by": [{"kind": "put_back", "status": "done",
-       "words": "Put Cara Test's cleaning back to Thu 5 Mar 13:00-13:45. Emails: Cara Test (update: new time).", ...}]}
+       "words": "Put Cara Test's cleaning back to Thu 5 Mar 13:00-13:45. Emails: Cara Test <mpakaobed90+test12@gmail.com> (update: new time).",
+       "emails": [{"name": "Cara Test", "what": "update: new time", "email": "mpakaobed90+test12@gmail.com"}], ...}]}
 ```
 
 Keep leaves the booking at the owner's time with nobody on it, listed as `kept_unstaffed` (section 8), and is

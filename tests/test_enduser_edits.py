@@ -167,6 +167,10 @@ def test_a_move_that_breaks_a_rule_is_held_then_kept_or_put_back(fake, cal, monk
     _, _, e = event_of(cal, CARA)
     assert e["start"]["dateTime"] == "2026-03-04T13:00:00" and ("update", "all") in sent_to(cal, CARA)
     assert store.appointment(bid, uuid.UUID(cara["id"]))["start"] == "2026-03-04T13:00"
+    put = client.get("/app/v1/actions", headers=h).json()["actions"][0]
+    assert put["kind"] == "put_back" and put["emails"] == [{"email": CARA, "name": "Cara Test",
+                                                            "what": "update: new time"}]
+    assert put["words"] == f"Put Cara Test's cleaning back to Wed 4 Mar 13:00-13:45. Emails: Cara Test <{CARA}> (update: new time)."
     n = len(log(h))
     react(bid)                                                     # the put-back is our own write: nothing more
     assert len(log(h)) == n
