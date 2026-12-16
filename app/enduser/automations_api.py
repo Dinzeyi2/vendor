@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import date, time as dtime
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Union
 
 from fastapi import Depends, Query
 from pydantic import BaseModel, ConfigDict, Field
@@ -27,7 +27,20 @@ class AutomationIn(BaseModel):
 @router.get("/automations")
 def get_automations(who: Dict[str, Any] = Depends(signed_in)):
     """The rules that act on what happens, each with its mode (off, ask first, automatic)."""
-    return {"automations": [_db(AU.settings, who["business_id"])]}
+    return {"automations": [_db(AU.settings, who["business_id"]), _db(AU.rework_settings, who["business_id"])]}
+
+
+class ReworkIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Optional[Literal["off", "ask", "auto"]] = None
+    move_customers: Optional[bool] = None
+
+
+@router.put("/automations/rework")
+def put_rework_rule(body: ReworkIn, who: Dict[str, Any] = Depends(signed_in)):
+    """Staff rework: a staff member who declines a shift in their calendar is out for it. Automatic changes only
+    staff unless move_customers (then an appointment that needs a new time gets the first one)."""
+    return _db(AU.set_rework, who["business_id"], body.mode, body.move_customers)
 
 
 @router.put("/automations/waitlist")
@@ -97,10 +110,17 @@ def get_actions(limit: int = Query(50, ge=1, le=200), who: Dict[str, Any] = Depe
     return {"actions": _db(AU.actions, who["business_id"], limit)}
 
 
+class ConfirmIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    choices: Dict[str, Union[int, str]] = Field(default_factory=dict)
+
+
 @router.post("/actions/{action_id}/confirm")
-def confirm_action(action_id: str, who: Dict[str, Any] = Depends(signed_in)):
-    """Does what a proposal (ask-first mode) says; 409 changed when what it was about changed since."""
-    return AU.confirm(who["business_id"], _id(action_id))
+def confirm_action(action_id: str, body: Optional[ConfirmIn] = None, who: Dict[str, Any] = Depends(signed_in)):
+    """Does what a proposal (ask-first mode) says; 409 changed when what it was about changed since. A staff
+    rework: `choices` for each appointment that needs a new time ({"u1": 0-2 or "cancel"}, as in chat confirm);
+    slots of the hours nobody can take are left open."""
+    return AU.confirm(who["business_id"], _id(action_id), choices=(body.choices if body else {}))
 
 
 @router.post("/actions/{action_id}/dismiss")

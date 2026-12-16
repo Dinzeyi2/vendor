@@ -709,6 +709,14 @@ CREATE TABLE app_guest_answers (
 );
 """
 
+V24_ENDUSER_STAFF_REWORK = """
+-- End-user app: a staff member who declines a shift in their calendar is out for it (the same absence as "Jon is
+-- sick" in chat): rule 'rework', off / ask first / automatic. Automatic changes only staff unless move_customers.
+ALTER TABLE app_automations DROP CONSTRAINT app_automations_rule_check;
+ALTER TABLE app_automations ADD CONSTRAINT app_automations_rule_check CHECK (rule IN ('waitlist', 'rework'));
+ALTER TABLE app_automations ADD COLUMN move_customers BOOLEAN NOT NULL DEFAULT false;
+"""
+
 V16_ENDUSER_BUSINESS_NAME = """
 -- End-user app: the business name the owner sets (at sign-up or later; until then "<name>'s business",
 -- name_set false), the calendar names we last wrote (renamed in Google when the business is renamed), and a
@@ -744,6 +752,7 @@ MIGRATIONS: List[Tuple[int, str, str]] = [
     (21, "enduser_unavailable", V21_ENDUSER_UNAVAILABLE),
     (22, "enduser_watch", V22_ENDUSER_WATCH),
     (23, "enduser_automations", V23_ENDUSER_AUTOMATIONS),
+    (24, "enduser_staff_rework", V24_ENDUSER_STAFF_REWORK),
 ]
 
 

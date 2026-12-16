@@ -370,9 +370,17 @@ def needs_you(bid: uuid.UUID) -> List[Dict[str, Any]]:
                       "come back tomorrow. Everything can still be changed by hand."})
     from app.enduser import automations
     for a in automations.actions(bid, 20, "proposed"):
-        items.append({"kind": "automation_proposed", "action_id": a["id"], "words": a["words"],
-                      "action": {"confirm": {"method": "POST", "path": f"/app/v1/actions/{a['id']}/confirm"},
-                                 "dismiss": {"method": "POST", "path": f"/app/v1/actions/{a['id']}/dismiss"}}})
+        item = {"kind": "automation_proposed", "action_id": a["id"], "words": a["words"],
+                "action": {"confirm": {"method": "POST", "path": f"/app/v1/actions/{a['id']}/confirm"},
+                           "dismiss": {"method": "POST", "path": f"/app/v1/actions/{a['id']}/dismiss"}}}
+        if a["data"].get("proposal_id"):                # a staff rework: what needs a choice, as in chat
+            p = store.proposal(bid, uuid.UUID(a["data"]["proposal_id"]), "chat")
+            if p is None:
+                continue                                # over a day old: no longer confirmable
+            item["uncovered"] = [{k: v for k, v in u.items() if not k.startswith("_") and k != "staff_refs"} | (
+                {"options": [{k: v for k, v in o.items() if k not in ("staff_refs",)} for o in u.get("options", [])]}
+                if u.get("options") is not None else {}) for u in p["result"]["proposal"].get("uncovered", [])]
+        items.append(item)
     names = {x["ref"]: x["name"] for kind in ("staff", "rooms") for x in store.list_items(kind, bid)}
     for a in store.absences(bid, today, None):
         who = names.get(a["resource"], a["resource"])

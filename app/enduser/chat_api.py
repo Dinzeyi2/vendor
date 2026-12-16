@@ -194,6 +194,18 @@ def _rules(bid: uuid.UUID, sched: Dict[str, Any], request: Dict[str, Any], hours
 
 def _repair(request: Dict[str, Any], rows: List[Dict[str, Any]], changes: List[Dict[str, Any]],
             rules: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Repairs with the rules that apply to the schedule as it will be after `changes`: a rule about a type,
+    location or customer with no slot left then (e.g. the only cleaning taken out for a moment while someone's
+    work is put back one slot at a time) constrains nothing, so it is left out, as a build leaves it out."""
+    gone = {c["remove_slot"] for c in changes if "remove_slot" in c}
+    added = [c["add_slot"] for c in changes if "add_slot" in c]
+    before = list(request.get("slots", []))
+    after = {**request, "slots": [x for x in before if x["id"] not in gone] + added}
+    loc_of = {r["id"]: r.get("location") for r in request.get("resources", [])}
+    every = before + added + list(request.get("slot_templates", []))
+    known = {"types": {x.get("type") for x in every},
+             "locations": {x.get("location") or loc_of.get(x.get("resource")) for x in every} | set(loc_of.values())}
+    rules, _ = S.split_rules(rules, after, known)
     return A._repair({"request": request, "result": {"schedule": rows}}, changes, rules)
 
 
@@ -698,6 +710,7 @@ def _conversation(p: Dict[str, Any], now: datetime) -> Dict[str, Any]:
     view = _view(p["id"], interp, prop) if interp.get("request") is not None else {}
     questions = view.get("questions") or []
     return {"id": str(p["id"]), "created_at": p["created_at"].isoformat(), "text": p["request"].get("text", ""),
+            "source": p["request"].get("source", "owner"),
             "answers": p["request"].get("answers", []),
             "reply": {"status": view.get("status"), "kind": view.get("kind"),
                       "words": view.get("words") or view.get("message") or " ".join(q["question"] for q in questions),
@@ -747,8 +760,14 @@ class ChatConfirm(BaseModel):
 def chat_confirm(body: ChatConfirm, who: Dict[str, Any] = Depends(signed_in)):
     """Does what the proposal says. add/move: `option` (0 = the pick, 1-2 the alternatives). absence: `choices`,
     one per appointment that can't be covered: {"u1": 0-2 (a new time) or "cancel"}."""
-    bid = who["business_id"]
-    p = _db(store.proposal, bid, _id(body.proposal_id), "chat")
+    return confirm_proposal(who["business_id"], _id(body.proposal_id), body.option, body.choices)
+
+
+def confirm_proposal(bid: uuid.UUID, pid: uuid.UUID, option: int = 0,
+                     choices: Optional[Dict[str, Union[int, str]]] = None) -> Dict[str, Any]:
+    """Confirms a chat proposal (the route, and the automations through the very same path)."""
+    choices = choices or {}
+    p = _db(store.proposal, bid, pid, "chat")
     if p is None:
         raise AppError(404, "not_found", "no such request (it may be used or expired)")
     interp, prop = p["result"]["interpret"], p["result"]["proposal"]
@@ -760,9 +779,9 @@ def chat_confirm(body: ChatConfirm, who: Dict[str, Any] = Depends(signed_in)):
     setup = A._setup_all(bid)
     if kind in ("add", "move"):
         opts = prop["options"]
-        if body.option >= len(opts):
+        if option >= len(opts):
             raise AppError(400, "invalid_input", f"option must be 0-{len(opts) - 1}")
-        o = opts[body.option]
+        o = opts[option]
         if kind == "add":
             a = {"id": str(uuid.uuid4()), "type": prop["_type"], "customers": prop["_customers"], "status": "booked",
                  "source": "chat"}
@@ -791,13 +810,13 @@ def chat_confirm(body: ChatConfirm, who: Dict[str, Any] = Depends(signed_in)):
                                      "resource": prop["_rule"]["person"], "from": prop["_rule"]["from"],
                                      "to": prop["_rule"]["to"]}
     items = prop.get("uncovered", [])
-    missing = [f"{it['ref']} ({it['words']})" for it in items if it["ref"] not in body.choices]
+    missing = [f"{it['ref']} ({it['words']})" for it in items if it["ref"] not in choices]
     if missing:
         raise AppError(400, "choose", "for each slot that can't be covered, choose a new time (0-2) or \"cancel\" "
                                       "(an appointment), or \"leave_open\" (a slot of your hours): " + "; ".join(missing))
     adds, saves, customers, left = [], [], [], list(prop.get("_left") or [])
     for it in items:
-        c = body.choices[it["ref"]]
+        c = choices[it["ref"]]
         if it.get("shift"):
             if c not in ("leave_open", "cancel"):
                 raise AppError(400, "invalid_input", f"{it['ref']}: a slot of your hours can only be \"leave_open\"")
@@ -927,7 +946,11 @@ def delete_absence(absence_id: str, who: Dict[str, Any] = Depends(signed_in)):
     """The person is back, or the resource usable again: the schedule is repaired without the absence (the
     fewest changes; nobody is moved back automatically), the slots of the hours left open because of it come back
     and are staffed, and it is published; the staff whose shifts change are emailed."""
-    bid = who["business_id"]
+    return remove_absence(who["business_id"], absence_id)
+
+
+def remove_absence(bid: uuid.UUID, absence_id: str) -> Dict[str, Any]:
+    """The route, and an automation's undo."""
     setup = A._setup_all(bid)
     business, staff, rooms, hours = setup
     found = next((a["_record"] for a in _absences(bid, {}) if a["id"] == absence_id), None)

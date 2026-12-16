@@ -442,6 +442,30 @@ POST /app/v1/actions/{id}/undo        409 cant_undo: "Can't undo: Cara Test took
 Show the undo preview's `words` before the owner presses Undo: emails that were sent can't be unsent, so undoing
 sends the correction.
 
+### Staff rework (someone declines a shift)
+
+A staff member who declines one of their shifts in their own calendar is out for it: the same absence as "Hana is
+sick" in chat, for that shift's hours. Their work goes to others with the fewest changes; slots of the hours nobody
+can take are left open (needs-you lists them).
+
+```
+PUT /app/v1/automations/rework {"mode": "auto", "move_customers": false}
+200 {"rule": "rework", "mode": "auto", "move_customers": false,
+     "words": "Staff rework: when a staff member declines a shift in their calendar, I hand their work to others right away (the staff whose shifts change are told); an appointment that would need a new time is left to you."}
+```
+
+`auto` acts at once when only staff change. An appointment that would need a new time becomes a proposal in
+needs-you (`automation_proposed` with `uncovered`, each with up to 3 `options`, as in chat), unless `move_customers`
+is true (then it takes the first new time, and its customer is told). Confirm a proposal with the owner's choices:
+
+```
+POST /app/v1/actions/{id}/confirm {"choices": {"u1": 0}}       (0-2: a new time, or "cancel")
+```
+
+The log has `staff_out` (the decline) and `rework` (what changed, who was emailed); undoing a `rework` removes the
+absence (as `DELETE /app/v1/absences/{id}` does: nobody is moved back). The request also shows in the chat history
+with `"source": "calendar"`.
+
 ## Limits
 
 - Plain-English requests (rules describe/answer, chat/answer): 100 per business per day (its own date). `GET /me`

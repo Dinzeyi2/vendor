@@ -421,3 +421,15 @@ def test_the_model_gets_customer_names_and_an_email_only_when_the_owner_wrote_it
     named = user_message(ctx, "move the wash", [{"question": "Who?", "answer": "mpakaobed90+TEST16@gmail.com"}])
     assert "- c2: (no name) <mpakaobed90+test16@gmail.com>" in named and "Lena Test\n" in named
     assert "test15" not in named and "- a1: mpakaobed90+test16@gmail.com, wash" in named
+
+
+def test_someone_out_with_the_only_appointment_of_a_type_gets_new_times(fake, cal, monkeypatch):  # noqa: F811
+    # Hana is the only hygienist and has the week's only cleaning: while her work is put back one slot at a time,
+    # "every cleaning needs a hygienist" has no cleaning to apply to (it was refused as an unknown slot type)
+    h, staff, rooms = clinic(fake, cal, monkeypatch)
+    anna = book(h, rooms, "2026-03-03T13:00", "2026-03-03T13:45", ANNA, "Anna Test")
+    out = chat(h, monkeypatch, "Hana is sick on Tuesday",
+               says(kind="absence", staff="hana", staff_words="Hana", from_day="2026-03-03", to_day="2026-03-03"))
+    assert out["status"] == "ready", out
+    mine = [u for u in out["uncovered"] if u.get("appointment_id") == anna["id"]]
+    assert len(mine) == 1 and mine[0]["options"], out["uncovered"]

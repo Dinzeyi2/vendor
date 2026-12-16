@@ -46,7 +46,7 @@ CHAIN_CAP = 3
 SHORT_NOTICE, SHORT_REPLY, TOO_LATE = timedelta(hours=3), timedelta(minutes=30), timedelta(minutes=15)
 TICK_SECONDS = 60
 WEEKDAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
-UNDOABLE = ("free_slot", "offer", "book")
+UNDOABLE = ("free_slot", "offer", "book", "rework")
 _locks: Dict[str, threading.Lock] = {}
 _locks_guard = threading.Lock()
 
@@ -216,12 +216,12 @@ def _a(row) -> Dict[str, Any]:
 
 
 def _log(bid: uuid.UUID, kind: str, status: str, words: str, emails=(), data=None, parent=None,
-         undo_of=None) -> str:
+         undo_of=None, rule: str = RULE) -> str:
     aid = uuid.uuid4()
     with db.pool().connection() as conn:
         conn.execute("INSERT INTO app_actions (id, business_id, rule, kind, status, words, emails, data, parent_id, "
                      "undo_of) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                     (aid, bid, RULE, kind, status, words, json.dumps(list(emails)), json.dumps(data or {}),
+                     (aid, bid, rule, kind, status, words, json.dumps(list(emails)), json.dumps(data or {}),
                       uuid.UUID(str(parent)) if parent else None, uuid.UUID(str(undo_of)) if undo_of else None))
     return str(aid)
 
@@ -631,11 +631,148 @@ def _locked(bid: uuid.UUID, fn: Callable[[gcal.Client], Any]) -> Any:
         return fn(gcal.Client(bid))
 
 
+# -- staff rework: someone declines a shift in their calendar -------------------------------------------------------
+def rework_settings(bid: uuid.UUID) -> Dict[str, Any]:
+    with db.pool().connection() as conn:
+        row = conn.execute("SELECT mode, move_customers FROM app_automations WHERE business_id = %s AND rule = "
+                           "'rework'", (bid,)).fetchone()
+    s = {"rule": "rework", "mode": row[0] if row else "off", "move_customers": bool(row[1]) if row else False}
+    return {**s, "words": _rework_words(s)}
+
+
+def _rework_words(s: Dict[str, Any]) -> str:
+    when = "when a staff member declines a shift in their calendar"
+    if s["mode"] == "off":
+        return f"Staff rework: off. Nothing changes {when}; tell me in chat if someone is out."
+    if s["mode"] == "ask":
+        return f"Staff rework: {when}, I work out who covers it and ask you first."
+    return (f"Staff rework: {when}, I hand their work to others right away (the staff whose shifts change are "
+            "told); " + ("an appointment that would need a new time gets the first one (its customer is told)."
+                         if s["move_customers"] else "an appointment that would need a new time is left to you."))
+
+
+def set_rework(bid: uuid.UUID, mode: Optional[str] = None, move_customers: Optional[bool] = None) -> Dict[str, Any]:
+    cur = rework_settings(bid)
+    new = {"mode": mode or cur["mode"],
+           "move_customers": cur["move_customers"] if move_customers is None else move_customers}
+    with db.pool().connection() as conn:
+        conn.execute("INSERT INTO app_automations (business_id, rule, mode, move_customers) VALUES (%s, 'rework', %s, "
+                     "%s) ON CONFLICT (business_id, rule) DO UPDATE SET mode = EXCLUDED.mode, move_customers = "
+                     "EXCLUDED.move_customers, updated_at = now()", (bid, new["mode"], new["move_customers"]))
+    if new["mode"] != "off":
+        kick(bid)
+    return rework_settings(bid)
+
+
+def _absence(bid: uuid.UUID, absence_id: str) -> Optional[Dict[str, Any]]:
+    with db.pool().connection() as conn:
+        row = conn.execute("SELECT id FROM app_absences WHERE business_id = %s AND id = %s",
+                           (bid, absence_id)).fetchone()
+    return {"id": row[0]} if row else None
+
+
+def _local(when: Dict[str, Any], tz: str) -> Optional[datetime]:
+    from zoneinfo import ZoneInfo
+    if not (when or {}).get("dateTime"):
+        return None
+    d = datetime.fromisoformat(when["dateTime"].replace("Z", "+00:00"))
+    if d.tzinfo is None:                             # a wall-clock time in the event's own time zone
+        d = d.replace(tzinfo=ZoneInfo(when.get("timeZone") or tz))
+    return d.astimezone(ZoneInfo(tz)).replace(tzinfo=None)
+
+
+def _on_shift_answer(bid: uuid.UUID, staff_id: str, e: Dict[str, Any], email: str, answer: str) -> None:
+    """A staff member answered one of their shift events: "declined" means they're out for it."""
+    from app.enduser import absences as AB
+    person = next((x for x in store.list_items("staff", bid) if str(x["id"]) == staff_id), None)
+    if person is None or (person.get("email") or "").lower() != email or not person.get("active", True):
+        return                                       # only the person whose shift it is counts
+    business = store.business(bid)
+    tz = business["time_zone"]
+    s0, s1 = _local(e.get("start"), tz), _local(e.get("end"), tz)
+    now = P.now_local(tz).replace(second=0, microsecond=0)
+    if s0 is None or s1 is None or s1 <= now:
+        return
+    s0 = max(s0, now)
+    name, what = person["name"], f"{_when(s0, s1)} shift"
+    away = [a for a in store.absences(bid, s0.date(), s1.date()) if a["kind"] == AB.STAFF
+            and a["resource"] == person["ref"] and AB.overlaps(a, person["ref"], s0, s1)]
+    if answer == "accepted":
+        if away:
+            _log(bid, "staff_back", "done", f"{name} accepted their {what} again. They still count as out then: undo "
+                 "the rework if they're working.", rule="rework")
+        return
+    if away:
+        return                                       # already out then (said in chat, or declined before)
+    head = f"{name} declined their {what} in their calendar."
+    cfg = rework_settings(bid)
+    if cfg["mode"] == "off":
+        _log(bid, "staff_out", "done", head + " Staff rework is off: nothing changed. Tell me in chat if they're out.",
+             rule="rework")
+        return
+    from app.enduser import appointments_api as A
+    from app.enduser import chat_api as CA
+    setup = A._setup_all(bid)
+    ctx = CA.context(bid, setup)
+    req = {"kind": "absence", "staff": person["ref"], "from_day": s0.date().isoformat(), "to_day": s0.date().isoformat(),
+           "part": {"name": "shift", "from": f"{s0:%H:%M}", "to": "24:00" if s1.date() > s0.date() else f"{s1:%H:%M}"}}
+    prop = CA.propose_absence(bid, setup, ctx, req)
+    if prop.get("status") != "ready":
+        _log(bid, "staff_out", "done", f"{head} {prop.get('words', '')} {' '.join(prop.get('why') or [])}".strip(),
+             rule="rework")
+        return
+    interp = {"status": "ready", "request": req, "questions": []}
+    pid = store.new_proposal(bid, "chat", {"text": head, "source": "calendar", "context": ctx, "answers": []},
+                             {"interpret": interp, "proposal": prop})
+    words = f"{head} {prop['words']} {CA.email_words(prop.get('emails') or [])}"
+    data = {"proposal_id": str(pid), "absence_id": prop["_record"]["id"], "name": name}
+    appts = [i for i in prop.get("uncovered", []) if not i.get("shift")]
+    automatic = cfg["mode"] == "auto" and (not appts or (cfg["move_customers"] and all(i["options"] for i in appts)))
+    if not automatic:
+        why = ("" if cfg["mode"] == "ask" else " An appointment would need a new time: you choose it." if
+               not cfg["move_customers"] else " An appointment has no new time that fits: you choose.")
+        _log(bid, "staff_out", "proposed", words + why, data=data, rule="rework")
+        return
+    aid = _log(bid, "staff_out", "done", head, data=data, rule="rework")
+    _rework(bid, action(bid, uuid.UUID(aid)), {}, automatic=True)
+
+
+def _rework(bid: uuid.UUID, a: Dict[str, Any], choices: Dict[str, Any], automatic: bool = False) -> None:
+    """Confirms a staff-out proposal through the same path as the owner's chat confirm: slots of the hours nobody
+    can take are left open; appointments that need a new time take the owner's choice (or, automatically with
+    move_customers, the first new time)."""
+    from app.enduser import chat_api as CA
+    p = store.proposal(bid, uuid.UUID(a["data"]["proposal_id"]), "chat")
+    if p is None:
+        _update(a["id"], status="stale")
+        raise AppError(409, "changed", "this proposal is no longer open (older than a day, or already confirmed)")
+    items = p["result"]["proposal"].get("uncovered", [])
+    picks = {i["ref"]: "leave_open" for i in items if i.get("shift")}
+    picks.update({i["ref"]: 0 for i in items if not i.get("shift") and automatic})
+    picks.update(choices)
+    try:
+        done = _retrying(bid, lambda: CA.confirm_proposal(bid, p["id"], 0, picks))
+    except AppError as exc:
+        if exc.code == "changed":
+            _update(a["id"], status="stale")
+        raise
+    if a["status"] == "proposed":
+        _update(a["id"], status="done")
+    emails = done.get("emails") or []
+    _log(bid, "rework", "done", f"{done.get('words', '')} {_email_words(emails)}".strip(), emails,
+         {"absence_id": a["data"]["absence_id"], "name": a["data"].get("name")}, parent=a["id"], rule="rework")
+
+
 # -- the owner's answers to proposals, and undo -------------------------------------------------------------------
-def confirm(bid: uuid.UUID, aid: uuid.UUID, client: Optional[gcal.Client] = None) -> Dict[str, Any]:
+def confirm(bid: uuid.UUID, aid: uuid.UUID, client: Optional[gcal.Client] = None,
+            choices: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     a = action(bid, aid)
     if a is None or a["status"] != "proposed":
         raise AppError(404, "not_found", "no such proposal waiting for you")
+    if a["kind"] == "staff_out":
+        with _lock(bid):
+            _rework(bid, a, choices or {})
+        return {"action": action(bid, aid), "followed_by": _tree(a["id"])}
     business = store.business(bid)
     now = P.now_local(business["time_zone"])
     with _lock(bid):
@@ -690,6 +827,14 @@ def _plan_undo(bid: uuid.UUID, a: Dict[str, Any]) -> Dict[str, Any]:
     open_ = [o for o in offers if o["status"] == "open"]
     if a["kind"] == "offer" and not open_:
         return no("that offer has already ended")
+    if a["kind"] == "rework":
+        if not _absence(bid, a["data"]["absence_id"]):
+            return no("that absence was removed since")
+        name = a["data"].get("name", "they")
+        return {"can": True, "why": None, "emails": [], "open": [],
+                "words": (f"{name} counts as working again then: the absence is removed, the slots left open come back "
+                          f"and are staffed, and nobody is moved back (the fewest changes). The staff whose shifts "
+                          f"change are told.")}
     invited = [p for o in open_ for p in _people(o["id"], "invited")]
     emails = [{"email": p["email"], "name": p["name"], "what": "cancellation"} for p in invited]
     words = ([f"Withdraws the offer{'s' if len(open_) > 1 else ''} still open"] if open_ else [])
@@ -740,6 +885,11 @@ def undo(bid: uuid.UUID, aid: uuid.UUID, client: Optional[gcal.Client] = None) -
         if a["kind"] == "free_slot":
             appt = store.appointment(bid, uuid.UUID(a["data"]["appointment_id"]))
             _retrying(bid, lambda: A.book_internal(bid, {**appt, "status": "booked"}))
+        elif a["kind"] == "rework":
+            from app.enduser import chat_api as CA
+            done = _retrying(bid, lambda: CA.remove_absence(bid, a["data"]["absence_id"]))
+            plan = {**plan, "emails": done.get("emails", []),
+                    "words": plan["words"].split(" The staff whose")[0] + " " + _email_words(done.get("emails", []))}
         elif a["kind"] == "book":
             appt_id = uuid.UUID(a["data"]["appointment_id"])
             if a["data"].get("moved_from"):
@@ -752,7 +902,7 @@ def undo(bid: uuid.UUID, aid: uuid.UUID, client: Optional[gcal.Client] = None) -
                              (uuid.UUID(a["data"]["offer_id"]),))
         _update(a["id"], status="undone")
         uid = _log(bid, "undo", "done", "Undone: " + plan["words"], plan["emails"], {"action_id": a["id"]},
-                   undo_of=a["id"])
+                   undo_of=a["id"], rule=a["rule"])
     return {"undone": action(bid, aid), "undo": action(bid, uuid.UUID(uid))}
 
 
@@ -774,6 +924,9 @@ def _handle(bid: uuid.UUID, e: Dict[str, Any], links: Dict[str, str], client: gc
         for email, answer in changed:
             if answer == "declined":
                 _on_appt_decline(bid, uuid.UUID(links[eid].split(":", 1)[1]), email, client)
+    elif links.get(eid, "").startswith("staff:"):
+        for email, answer in changed:
+            _on_shift_answer(bid, links[eid].split(":")[1], e, email, answer)
     watch.save_answers(bid, e)                       # handled: only now do these answers count as seen
 
 
