@@ -7,12 +7,12 @@ answer as a separate guest. Everyone else is a +test address (they never answer)
            up their Thursday booking), +test21 (Wednesdays), +test22 (Thursdays); the calendars watched
   (guest)  declines the Tuesday booking in Gmail
   a        the Tuesday booking freed without emailing the guest; offered to +test18 and +test19
-  b        the rule set to ask first; the owner cancels +test20's Wednesday; the proposal confirmed: offered to the
-           guest and +test21
-  (guest)  says Yes to the Wednesday offer in Gmail
-  check-b  the guest's Thursday booking moved to Wednesday (one update); +test21 told it's gone; Thursday offered to
-           +test22 (a chain)
-  undo     undoes the guest's move-up: Thursday's offer withdrawn, the guest moved back to Thursday
+  b        the rule set to ask first; +test20 booked Monday 15:00; the guest (Mondays, giving up their later booking)
+           and +test21 (Mondays) on the list; the owner cancels Monday; the proposal confirmed: offered to both
+  (guest)  says Yes to the Monday offer in Gmail
+  check-b  the guest's later booking moved to Monday (one update); +test21 told it's gone; the slot the guest left
+           offered on (a chain)
+  undo     undoes the guest's move-up: the chain's offer withdrawn, the guest moved back
   end      withdraws what's still offered, cancels the bookings, empties the list, the rule off, the watch stopped
 """
 from __future__ import annotations
@@ -127,39 +127,57 @@ def main() -> int:
            not any(e["email"].lower() == a.guest.lower() for x in acts for e in x["emails"]), free and free["words"])
         ok("... offered to the first 2 who fit (+test18, +test19)", offer and T(19) in offer["words"])
     elif a.phase == "b":
-        api("PUT", "/app/v1/automations/waitlist", {"mode": "ask"})
-        mine = booked(T(20), wed)
+        later = [x for d in (wed, thu) for x in booked(a.guest, d)]
+        if not later:
+            print(f"  the guest has no booking on {wed} or {thu} to give up; book one first")
+            return 1
+        old = later[0]
+        st, s = api("PUT", "/app/v1/automations/waitlist", {"mode": "ask", "batch": 2})
+        print(f"  rule: {s.get('words')}")
+        if not booked(T(20), mon):
+            book(T(20), "Test 20", mon)
+        have = {(w["email"].lower(), tuple(w["days"] or [])) for w in api("GET", "/app/v1/waitlist")[1]["waitlist"]}
+        for email, name, extra in ((a.guest, "Guest Test", {"move_from": old["id"]}), (T(21), "Test 21", {})):
+            if (email.lower(), ("MO",)) not in have:
+                st, out = api("POST", "/app/v1/waitlist", {"email": email, "name": name, "type": "cleaning",
+                                                           "days": ["MO"], **extra})
+                print(f"  waiting: {name} Mondays" + (f" (giving up {old['start']})" if extra else "") + f": HTTP {st}")
+        mine = booked(T(20), mon)
         st, out = api("DELETE", f"/app/v1/appointments/{mine[0]['id']}")
         job = wait(api, out["job_id"]) if out.get("job_id") else {}
-        print(f"  owner cancels Test 20 {wed} 15:00: HTTP {st}; notified {job.get('notified')}")
+        print(f"  owner cancels Test 20 {mon} 15:00: HTTP {st}; notified {job.get('notified')}")
         items = [i for i in api("GET", "/app/v1/needs-you")[1]["items"] if i["kind"] == "automation_proposed"]
         for i in items:
             print(f"  needs you: {i['words']}")
-        ok("ask first: a proposal in needs-you", items and "Guest Test" in items[-1]["words"])
+        ok("ask first: a proposal in needs-you, nothing offered yet", items and "Guest Test" in items[-1]["words"])
         st, out = api("POST", f"/app/v1/actions/{items[-1]['action_id']}/confirm")
         print(f"  confirmed: HTTP {st}")
         for x in out.get("followed_by", []):
             print(f"  {x['kind']} [{x['status']}]: {x['words']}")
-        ok("... offered to the guest and +test21", st == 200 and any("Guest Test" in x["words"] and T(21) in x["words"]
-                                                                    for x in out.get("followed_by", [])))
-        print(f"\nNow, as {a.guest} in Gmail: open the OFFER for {wed:%a %d %b} 15:00 and answer Yes. Then run 'check-b'.")
+        ok("... confirmed: offered to the guest and +test21", st == 200 and any(
+            "Guest Test" in x["words"] and T(21) in x["words"] for x in out.get("followed_by", [])))
+        print()
+        print(f"Now, as {a.guest} in Gmail: open the OFFER for {mon:%a %d %b} 15:00 and answer Yes. Then run "
+              f"'check-b'.")
     elif a.phase == "check-b":
-        ok("the guest moved up to Wednesday", until(lambda: bool(booked(a.guest, wed)), "accept"))
+        ok("the guest moved up to Monday", until(lambda: bool(booked(a.guest, mon)), "accept"))
         acts = show()
-        bk = next((x for x in acts if x["kind"] == "book" and x["status"] == "done"), None)
-        ok("... one update to the guest; +test21 told it's gone", bk and "(update: new time)" in bk["words"] and
-           f"{T(21)}> (cancellation: taken)" in bk["words"], bk and bk["words"])
-        ok("... Thursday no longer theirs", not booked(a.guest, thu))
-        chain = next((x for x in acts if x["kind"] == "offer" and T(22) in x["words"]), None)
-        ok("... their Thursday offered to +test22 (a chain)", chain, chain and chain["words"])
+        bk = next((x for x in acts if x["kind"] == "book" and x["status"] == "done" and "moved from" in x["words"]), None)
+        ok("... the same booking moved (one update); +test21 told it's gone", bk and "(update: new time)" in bk["words"]
+           and f"{T(21)}> (cancellation: taken)" in bk["words"], bk and bk["words"])
+        chain = next((x for x in acts if x["kind"] == "offer" and x.get("parent_id") == (bk or {}).get("id")), None)
+        ok("... the slot they left offered on (a chain)", chain and "Offered" in chain["words"], chain and chain["words"])
     elif a.phase == "undo":
-        bk = next(x for x in actions() if x["kind"] == "book" and x["status"] == "done")
+        bk = next(x for x in actions() if x["kind"] == "book" and x["status"] == "done" and "moved from" in x["words"])
         st, p = api("GET", f"/app/v1/actions/{bk['id']}/undo")
         print(f"  undo preview: {p.get('words')}")
         st, out = api("POST", f"/app/v1/actions/{bk['id']}/undo")
         print(f"  undo: HTTP {st}; {(out.get('undo') or {}).get('words') or out}")
         time.sleep(10)
-        ok("the guest is back on Thursday", bool(booked(a.guest, thu)) and not booked(a.guest, wed))
+        ok("the guest is back where they were, not on Monday", not booked(a.guest, mon) and
+           bool([x for d in (wed, thu) for x in booked(a.guest, d)]))
+        st, again = api("POST", f"/app/v1/actions/{bk['id']}/undo")
+        ok("... and only once", st == 409, again.get("message"))
     else:
         for x in actions():                       # withdraw offers still open (each one's undo)
             if x["kind"] == "offer" and x["status"] == "done" and x["undo"]:
@@ -167,7 +185,7 @@ def main() -> int:
                 if st == 200:
                     print(f"  {out['undo']['words']}")
         for day in (mon, tue, wed, thu):
-            for email in (a.guest, T(20)):
+            for email in (a.guest, T(20), T(21), T(22)):
                 for x in booked(email, day):
                     st, out = api("DELETE", f"/app/v1/appointments/{x['id']}")
                     job = wait(api, out["job_id"]) if out.get("job_id") else {}
