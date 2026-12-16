@@ -18,9 +18,11 @@ frees a slot. The waiting-list rule then offers it:
   log, undo    every step is an action with its words and who was emailed; undoing one goes through the same
                paths (an undo that would clash with what happened since is refused, with why)
 
-Only guests' answers that change count (`watch.answers`, atomic), so our own writes (they never answer for a
-guest) never trigger anything, and two readers of the same change never both act. Offers are claimed with an
-"only if still open" update, so a slot is never given twice."""
+Only guests' answers that changed since the last ones handled count (`watch.new_answers`), so our own writes
+(they never answer for a guest) never trigger anything. An answer counts as handled, and a calendar's sync token
+moves on, only after acting: a crash or restart in between reads the change again, and acting twice is harmless
+because every step checks its state first (a booking is freed only while booked, an invite answered only while
+open, an offer claimed with an "only if still open" update, so a slot is never given twice)."""
 from __future__ import annotations
 
 import json
@@ -235,11 +237,16 @@ def _update(aid: str, **kw) -> None:
 
 
 def actions(bid: uuid.UUID, limit: int = 50, status: Optional[str] = None) -> List[Dict[str, Any]]:
+    """The log, newest first; `undo` is true only when undoing the step would do something now."""
     with db.pool().connection() as conn:
         rows = conn.execute(f"SELECT {A_COLS} FROM app_actions WHERE business_id = %s"
                             + (" AND status = %s" if status else "") + " ORDER BY created_at DESC, id LIMIT %s",
                             (bid, status, limit) if status else (bid, limit)).fetchall()
-    return [_a(r) for r in rows]
+    out = [_a(r) for r in rows]
+    for a in out:
+        if a["undo"]:
+            a["undo"] = _plan_undo(bid, a)["can"]
+    return out
 
 
 def action(bid: uuid.UUID, aid: uuid.UUID) -> Optional[Dict[str, Any]]:
@@ -681,6 +688,8 @@ def _plan_undo(bid: uuid.UUID, a: Dict[str, Any]) -> Dict[str, Any]:
         return no(f"{w.get('name') or w.get('email', 'someone')} took {_when(taken[0]['start'])}; undo that "
                   f"booking first")
     open_ = [o for o in offers if o["status"] == "open"]
+    if a["kind"] == "offer" and not open_:
+        return no("that offer has already ended")
     invited = [p for o in open_ for p in _people(o["id"], "invited")]
     emails = [{"email": p["email"], "name": p["name"], "what": "cancellation"} for p in invited]
     words = ([f"Withdraws the offer{'s' if len(open_) > 1 else ''} still open"] if open_ else [])
@@ -755,18 +764,17 @@ def _handle(bid: uuid.UUID, e: Dict[str, Any], links: Dict[str, str], client: gc
     with db.pool().connection() as conn:
         row = conn.execute("SELECT p.offer_id FROM app_offer_people p JOIN app_offers o ON o.id = p.offer_id WHERE "
                            "o.business_id = %s AND p.event_id = %s", (bid, eid)).fetchone()
-    changed = watch.answers(bid, e)
+    changed = watch.new_answers(bid, e)
     if row:
         for email, answer in changed:
             p = next((x for x in _people(row[0]) if x["email"] == email), None)
             if p:
                 _on_offer_answer(bid, str(row[0]), p, answer, client)
-        return
-    key = links.get(eid, "")
-    if key.startswith("appt:"):
+    elif links.get(eid, "").startswith("appt:"):
         for email, answer in changed:
             if answer == "declined":
-                _on_appt_decline(bid, uuid.UUID(key.split(":", 1)[1]), email, client)
+                _on_appt_decline(bid, uuid.UUID(links[eid].split(":", 1)[1]), email, client)
+    watch.save_answers(bid, e)                       # handled: only now do these answers count as seen
 
 
 def react(bid: uuid.UUID, client: Optional[gcal.Client] = None) -> Dict[str, Any]:
@@ -774,15 +782,21 @@ def react(bid: uuid.UUID, client: Optional[gcal.Client] = None) -> Dict[str, Any
     with _lock(bid):
         client = client or gcal.Client(bid)
         kept = watch.ensure(bid, client)
-        items, _ = watch.pull(bid, client)
+        items, _, tokens = watch.pull(bid, client)
+        tokens = {**kept["tokens"], **tokens}
         with db.pool().connection() as conn:
             links = dict(conn.execute("SELECT event_id, key FROM app_event_links WHERE business_id = %s",
                                       (bid,)).fetchall())
-        for _, _, e in kept["new_events"] + items:
+        failed = set()
+        for cid, _, e in kept["new_events"] + items:
             try:
                 _handle(bid, e, links, client)
             except Exception:  # noqa: BLE001 - one event never stops the others
                 log.exception("automation on event %s failed", e.get("id"))
+                failed.add(cid)
+        # a calendar's sync token moves on only once all its changes are handled: after a failure (or a restart
+        # before this line) they are read again next time
+        watch.save_tokens(bid, {cid: t for cid, t in tokens.items() if cid not in failed})
         expired = expire(bid, client)
     return {"events": len(items) + len(kept["new_events"]), "new_channels": len(kept["channels"]),
             "watch_errors": kept["errors"], "expired": expired}

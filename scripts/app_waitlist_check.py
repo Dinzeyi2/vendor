@@ -121,10 +121,12 @@ def main() -> int:
     elif a.phase == "a":
         ok("the Tuesday booking is freed (declined)", until(lambda: not booked(a.guest, tue), "decline"))
         acts = show()
-        free = next((x for x in acts if x["kind"] == "free_slot"), None)
+        day = f"{tue:%a} {tue.day} {tue:%b}"
+        free = next((x for x in acts if x["kind"] == "free_slot" and day in x["words"]), None)
         offer = next((x for x in acts if x["kind"] == "offer" and T(18) in x["words"]), None)
-        ok("... the guest isn't emailed", free and "not emailed" in free["words"] and
-           not any(e["email"].lower() == a.guest.lower() for x in acts for e in x["emails"]), free and free["words"])
+        ok("... the guest isn't emailed", free and "not emailed" in free["words"] and free["emails"] == [] and
+           not any(e["email"].lower() == a.guest.lower() for x in acts if x["parent_id"] == free["id"]
+                   for e in x["emails"]), free and free["words"])
         ok("... offered to the first 2 who fit (+test18, +test19)", offer and T(19) in offer["words"])
     elif a.phase == "b":
         later = [x for d in (wed, thu) for x in booked(a.guest, d)]

@@ -107,7 +107,8 @@ def ensure(business_id: uuid.UUID, client: Optional[gcal.Client] = None,
     is replaced (the new one first, then the old one stopped). A calendar seen for the first time is listed once
     for its sync token: a business's very first calendars record the guests' answers as they are (nothing is
     acted on); a calendar added later passes its events on (`new_events`), so an answer given before its channel
-    existed still counts. What Google refuses is reported per calendar, not raised."""
+    existed still counts: its sync token is returned (`tokens`), saved by the caller once those events are
+    handled. What Google refuses is reported per calendar, not raised."""
     client = client or gcal.Client(business_id)
     where = address()
     labels = _labels(business_id)
@@ -117,7 +118,7 @@ def ensure(business_id: uuid.UUID, client: Optional[gcal.Client] = None,
     active: Dict[str, List[Dict[str, Any]]] = {}
     for ch in _active(business_id):
         active.setdefault(ch["calendar_id"], []).append(ch)
-    channels, errors, new_events = [], [], []
+    channels, errors, new_events, later = [], [], [], {}
     for cid, label in labels.items():
         mine = active.pop(cid, [])
         if any(c["expires_at"] is None or c["expires_at"] - now > renew_within for c in mine):
@@ -125,11 +126,12 @@ def ensure(business_id: uuid.UUID, client: Optional[gcal.Client] = None,
         try:
             if cid not in tokens:
                 items, token = client.changes(cid, None)
-                _save_token(business_id, cid, token)
                 if first_ever:
                     baseline(business_id, items)
+                    _save_token(business_id, cid, token)
                 else:
                     new_events += [(cid, label, e) for e in items]
+                    later[cid] = token
             made = _channel(business_id, client, cid, where)
         except gcal.CalendarError as exc:
             errors.append({"calendar": label, "status": exc.status, "error": str(exc)})
@@ -138,7 +140,7 @@ def ensure(business_id: uuid.UUID, client: Optional[gcal.Client] = None,
         _stop(client, mine)
     for gone in active.values():                    # channels of calendars we no longer have
         _stop(client, gone)
-    return {"address": where, "channels": channels, "errors": errors, "new_events": new_events}
+    return {"address": where, "channels": channels, "errors": errors, "new_events": new_events, "tokens": later}
 
 
 def _stop(client: gcal.Client, channels: List[Dict[str, Any]]) -> None:
@@ -157,32 +159,42 @@ def start(business_id: uuid.UUID, client: Optional[gcal.Client] = None) -> Dict[
     address()
     stop(business_id, client)
     out = ensure(business_id, client)
-    return {k: v for k, v in out.items() if k != "new_events"}
+    save_tokens(business_id, out["tokens"])
+    return {k: v for k, v in out.items() if k not in ("new_events", "tokens")}
 
 
 def baseline(business_id: uuid.UUID, items: List[Dict[str, Any]]) -> None:
     """Records the guests' answers as they are now, without acting on them."""
     for e in items:
-        answers(business_id, e)
+        save_answers(business_id, e)
 
 
-def answers(business_id: uuid.UUID, e: Dict[str, Any]) -> List[Tuple[str, str]]:
-    """Stores the guests' answers on event `e`; returns those that changed since last seen, as (email, answer),
-    for "accepted" and "declined" only. Atomic: two readers of the same change never both get it."""
-    out = []
-    for g in e.get("attendees") or []:
-        email, resp = (g.get("email") or "").lower(), g.get("responseStatus") or "needsAction"
-        if not email:
-            continue
+def _guests(e: Dict[str, Any]) -> List[Tuple[str, str]]:
+    return [((g.get("email") or "").lower(), g.get("responseStatus") or "needsAction")
+            for g in e.get("attendees") or [] if g.get("email")]
+
+
+def new_answers(business_id: uuid.UUID, e: Dict[str, Any]) -> List[Tuple[str, str]]:
+    """The guests' answers on event `e` that differ from the last ones handled, as (email, answer), for
+    "accepted" and "declined" only. Read only: they count as handled once `save_answers` stores them, after
+    acting, so a crash in between means they are read and acted on again (every action checks its state first)."""
+    with db.pool().connection() as conn:
+        seen = dict(conn.execute("SELECT email, response FROM app_guest_answers WHERE business_id = %s AND "
+                                 "event_id = %s", (business_id, e.get("id", ""))).fetchall())
+    return [(email, resp) for email, resp in _guests(e) if resp in ("accepted", "declined") and seen.get(email) != resp]
+
+
+def save_answers(business_id: uuid.UUID, e: Dict[str, Any]) -> None:
+    for email, resp in _guests(e):
         with db.pool().connection() as conn:
-            row = conn.execute(
-                "INSERT INTO app_guest_answers (business_id, event_id, email, response) VALUES (%s, %s, %s, %s) "
-                "ON CONFLICT (business_id, event_id, email) DO UPDATE SET response = EXCLUDED.response, "
-                "updated_at = now() WHERE app_guest_answers.response <> EXCLUDED.response RETURNING response",
-                (business_id, e.get("id", ""), email, resp)).fetchone()
-        if row and resp in ("accepted", "declined"):
-            out.append((email, resp))
-    return out
+            conn.execute("INSERT INTO app_guest_answers (business_id, event_id, email, response) VALUES "
+                         "(%s, %s, %s, %s) ON CONFLICT (business_id, event_id, email) DO UPDATE SET response = "
+                         "EXCLUDED.response, updated_at = now()", (business_id, e.get("id", ""), email, resp))
+
+
+def save_tokens(business_id: uuid.UUID, tokens: Dict[str, str]) -> None:
+    for cid, token in tokens.items():
+        _save_token(business_id, cid, token)
 
 
 def notified(channel_id: str, token: str, state: str, message: Optional[str]) -> Optional[uuid.UUID]:
@@ -218,12 +230,14 @@ def _event(label: str, e: Dict[str, Any], keys: Dict[str, str]) -> Dict[str, Any
                           for a in e.get("attendees") or []]}
 
 
-def pull(business_id: uuid.UUID, client: gcal.Client) -> Tuple[List[Tuple[str, str, Dict[str, Any]]], List[str]]:
-    """The events changed in each watched calendar since its last sync, as (calendar id, label, event), and the
-    calendars whose sync token Google no longer accepted (listed again in full: only answers that changed count,
-    so nothing is acted on twice). The sync tokens move on."""
+def pull(business_id: uuid.UUID, client: gcal.Client) -> Tuple[List[Tuple[str, str, Dict[str, Any]]], List[str],
+                                                                 Dict[str, str]]:
+    """The events changed in each watched calendar since its last handled sync, as (calendar id, label, event);
+    the calendars whose sync token Google no longer accepted (listed again in full: only answers that changed
+    count); and each calendar's next sync token, which the caller saves (`save_tokens`) only after handling that
+    calendar's events, so a restart in between reads them again instead of losing them."""
     labels = _labels(business_id)
-    out, restarted = [], []
+    out, restarted, nexts = [], [], {}
     for cid, token in _tokens(business_id).items():
         label = labels.get(cid, cid)
         try:
@@ -231,19 +245,20 @@ def pull(business_id: uuid.UUID, client: gcal.Client) -> Tuple[List[Tuple[str, s
         except gcal.Gone:
             restarted.append(label)
             items, nxt = client.changes(cid, None)
-        _save_token(business_id, cid, nxt)
+        nexts[cid] = nxt
         out += [(cid, label, e) for e in items]
-    return out, restarted
+    return out, restarted, nexts
 
 
 def sync(business_id: uuid.UUID, client: Optional[gcal.Client] = None) -> Dict[str, Any]:
-    """What changed in each watched calendar since its last sync (the operator's view; nothing is acted on)."""
+    """What changed in each watched calendar since its last handled sync (the operator's view: read only, so the
+    automations still see and handle every change)."""
     client = client or gcal.Client(business_id)
     labels, tokens = _labels(business_id), _tokens(business_id)
     with db.pool().connection() as conn:
         keys = dict(conn.execute("SELECT event_id, key FROM app_event_links WHERE business_id = %s",
                                  (business_id,)).fetchall())
-    items, restarted = pull(business_id, client)
+    items, restarted, _ = pull(business_id, client)
     return {"changed": [_event(label, e, keys) for _, label, e in items], "restarted": restarted,
             "not_watched": sorted(label for cid, label in labels.items() if cid not in tokens)}
 

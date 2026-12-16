@@ -144,6 +144,7 @@ def test_sync_reads_what_changed_including_a_customers_decline(fake, cal, monkey
     cal.answer(ANNA, "declined")
     got = op("sync", email).json()["changed"]
     assert [(c["ours"], c["attendees"]) for c in got] == [(f"appt:{appt}", [{"email": ANNA, "response": "declined"}])]
+    assert op("sync", email).json()["changed"] == got              # read only: the automations still get it
 
 
 def test_an_expired_sync_token_starts_again_and_a_refused_watch_is_reported(fake, cal, monkeypatch):  # noqa: F811
@@ -153,7 +154,7 @@ def test_an_expired_sync_token_starts_again_and_a_refused_watch_is_reported(fake
         cal.expired |= {r[0] for r in conn.execute("SELECT sync_token FROM app_calendar_sync").fetchall()}
     out = op("sync", email).json()
     assert len(out["restarted"]) == len(cal.cals)                  # listed again in full (answers count once)
-    assert op("sync", email).json() == {"changed": [], "restarted": [], "not_watched": []}
+    assert op("sync", email).json()["restarted"] == out["restarted"]    # read only: nothing marked as handled
     cal.refuse_watch = True
     out = op("start", email).json()
     assert out["channels"] == [] and len(out["errors"]) == len(cal.cals)

@@ -82,7 +82,7 @@ def now_local(tz: str) -> datetime:
 
 
 def _fmt(d: datetime) -> str:
-    return d.strftime("%a %d %b %H:%M").replace(" 0", " ", 1)
+    return f"{d:%a} {d.day} {d:%b %H:%M}"
 
 
 def base(sched: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict[str, List[str]]]:

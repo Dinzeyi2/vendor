@@ -328,3 +328,81 @@ def test_the_rule_and_the_list_are_checked(fake, cal, monkeypatch):  # noqa: F81
     e = wait(h, email=BEN, name="Ben Test")
     assert client.delete(f"/app/v1/waitlist/{e['id']}", headers=h).status_code == 200
     assert client.get("/app/v1/waitlist", headers=h).json()["waitlist"] == []
+
+
+class Crash(BaseException):
+    """The server stopping mid-way (a deploy, a crash): not an ordinary error, nothing catches it."""
+
+
+def tokens(bid):
+    with db.pool().connection() as conn:
+        return dict(conn.execute("SELECT calendar_id, sync_token FROM app_calendar_sync WHERE business_id = %s",
+                                 (bid,)).fetchall())
+
+
+def test_a_restart_between_reading_and_handling_loses_nothing_and_does_nothing_twice(fake, cal, monkeypatch):  # noqa: F811
+    from app.enduser import watch
+    h, bid, rooms = setup(fake, cal, monkeypatch)
+    anna = book(h, rooms, "2026-03-03T13:00", ANNA, "Anna Test")
+    cara = book(h, rooms, "2026-03-04T13:00", CARA, "Cara Test")
+    wait(h, email=BEN, name="Ben Test")
+    react(bid)
+    before = tokens(bid)
+    # 1. it stops after reading Anna's decline, before acting: nothing is lost
+    respond(cal, ANNA, "declined", offer=False)
+    real = AU._on_appt_decline
+
+    def stop(*a, **kw):
+        raise Crash()
+    monkeypatch.setattr(AU, "_on_appt_decline", stop)
+    with pytest.raises(Crash):
+        AU.react(bid)
+    assert appt(bid, anna["id"])["status"] == "booked" and log(h) == []
+    assert tokens(bid) == before                                   # the change wasn't marked as read
+    monkeypatch.setattr(AU, "_on_appt_decline", real)              # the server is back
+    react(bid)
+    assert appt(bid, anna["id"])["status"] == "declined"
+    assert [x[:2] for x in log(h)] == [("declined", "done"), ("free_slot", "done"), ("offer", "done")]
+    assert len(offers_sent(cal, BEN)) == 1
+    # 2. it stops after acting on Cara's decline, before recording it: read again, nothing done twice
+    respond(cal, CARA, "declined", offer=False)
+    real_save = watch.save_answers
+    calls = []
+
+    def stop_once(b, e):
+        if any(g.get("email") == CARA for g in e.get("attendees") or []) and not calls:
+            calls.append(e["id"])
+            raise Crash()
+        return real_save(b, e)
+    monkeypatch.setattr(watch, "save_answers", stop_once)
+    with pytest.raises(Crash):
+        AU.react(bid)
+    idle(bid)
+    assert appt(bid, cara["id"])["status"] == "declined"
+    n = len(log(h))
+    react(bid)                                                     # the same change, read again
+    assert len(log(h)) == n                                        # no second "declined", no second offer
+    assert [x[0] for x in log(h)].count("declined") == 2           # Anna's and Cara's, once each
+    # 3. an ordinary error in one event keeps its calendar's changes for next time
+    monkeypatch.setattr(watch, "save_answers", real_save)
+    react(bid)
+    assert tokens(bid) != before
+
+
+def test_the_log_offers_undo_only_when_it_would_do_something(fake, cal, monkeypatch):  # noqa: F811
+    h, bid, rooms = setup(fake, cal, monkeypatch)
+    book(h, rooms, "2026-03-03T13:00", ANNA, "Anna Test")
+    wait(h, email=BEN, name="Ben Test")
+    react(bid)
+    respond(cal, ANNA, "declined", offer=False)
+    react(bid)
+    offer = next(a for a in client.get("/app/v1/actions", headers=h).json()["actions"] if a["kind"] == "offer")
+    assert offer["undo"] is True                                   # open: undo withdraws it
+    respond(cal, BEN, "declined", offer=True)                      # Ben says no; nobody else: the offer ends
+    react(bid)
+    acts = {a["id"]: a for a in client.get("/app/v1/actions", headers=h).json()["actions"]}
+    assert acts[offer["id"]]["undo"] is False
+    r = client.post(f"/app/v1/actions/{offer['id']}/undo", headers=h)
+    assert r.status_code == 409 and r.json()["message"] == "Can't undo: that offer has already ended."
+    free = next(a for a in acts.values() if a["kind"] == "free_slot")
+    assert free["undo"] is True                                    # the booking can still come back
