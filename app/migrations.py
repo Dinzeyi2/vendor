@@ -717,6 +717,17 @@ ALTER TABLE app_automations ADD CONSTRAINT app_automations_rule_check CHECK (rul
 ALTER TABLE app_automations ADD COLUMN move_customers BOOLEAN NOT NULL DEFAULT false;
 """
 
+V25_ENDUSER_HAND_EDITS = """
+-- End-user app: the owner's own edits in Google Calendar. A customer's event the owner deletes cancels the
+-- booking without another email ('removed'); a move that breaks a rule and that the owner keeps leaves the
+-- booking where they put it, staffed only if it can be (optional: an optional slot, listed in needs-you).
+ALTER TABLE app_appointments DROP CONSTRAINT app_appointments_status_check;
+ALTER TABLE app_appointments ADD CONSTRAINT app_appointments_status_check
+    CHECK (status IN ('booked', 'cancelled', 'declined', 'removed'));
+ALTER TABLE app_appointments ADD COLUMN optional BOOLEAN NOT NULL DEFAULT false;
+"""
+
+
 V16_ENDUSER_BUSINESS_NAME = """
 -- End-user app: the business name the owner sets (at sign-up or later; until then "<name>'s business",
 -- name_set false), the calendar names we last wrote (renamed in Google when the business is renamed), and a
@@ -753,6 +764,7 @@ MIGRATIONS: List[Tuple[int, str, str]] = [
     (22, "enduser_watch", V22_ENDUSER_WATCH),
     (23, "enduser_automations", V23_ENDUSER_AUTOMATIONS),
     (24, "enduser_staff_rework", V24_ENDUSER_STAFF_REWORK),
+    (25, "enduser_hand_edits", V25_ENDUSER_HAND_EDITS),
 ]
 
 

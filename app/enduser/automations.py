@@ -31,7 +31,7 @@ import threading
 import time
 import uuid
 from datetime import date, datetime, time as dtime, timedelta
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app import db
 from app.enduser import gcal, store, watch
@@ -47,13 +47,13 @@ SHORT_NOTICE, SHORT_REPLY, TOO_LATE = timedelta(hours=3), timedelta(minutes=30),
 TICK_SECONDS = 60
 WEEKDAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
 UNDOABLE = ("free_slot", "offer", "book", "rework")
-_locks: Dict[str, threading.Lock] = {}
+_locks: Dict[str, threading.RLock] = {}   # re-entrant: a step that triggers another (a cancel that offers the slot) runs inside it
 _locks_guard = threading.Lock()
 
 
-def _lock(bid: uuid.UUID) -> threading.Lock:
+def _lock(bid: uuid.UUID) -> threading.RLock:
     with _locks_guard:
-        return _locks.setdefault(str(bid), threading.Lock())
+        return _locks.setdefault(str(bid), threading.RLock())
 
 
 def _soon(fn: Callable[[], Any]) -> None:
@@ -704,7 +704,12 @@ def _on_shift_answer(bid: uuid.UUID, staff_id: str, e: Dict[str, Any], email: st
         return
     if away:
         return                                       # already out then (said in chat, or declined before)
-    head = f"{name} declined their {what} in their calendar."
+    _staff_out(bid, person, s0, s1, f"{name} declined their {what} in their calendar.")
+
+
+def _staff_out(bid: uuid.UUID, person: Dict[str, Any], s0: datetime, s1: datetime, head: str) -> None:
+    """`person` is out in [s0, s1): the staff rework rule decides what happens (the chat's absence, for that time)."""
+    name = person["name"]
     cfg = rework_settings(bid)
     if cfg["mode"] == "off":
         _log(bid, "staff_out", "done", head + " Staff rework is off: nothing changed. Tell me in chat if they're out.",
@@ -763,15 +768,211 @@ def _rework(bid: uuid.UUID, a: Dict[str, Any], choices: Dict[str, Any], automati
          {"absence_id": a["data"]["absence_id"], "name": a["data"].get("name")}, parent=a["id"], rule="rework")
 
 
+# -- the owner's own edits in Google Calendar --------------------------------------------------------------------
+EDITS = "edits"
+
+
+class _Later(Exception):
+    """The calendars are being written right now: this change is looked at again next time."""
+
+
+def _links(bid: uuid.UUID) -> Dict[str, Dict[str, Any]]:
+    """{Google event id: our link (key, when we last wrote it, ...)}."""
+    with db.pool().connection() as conn:
+        rows = conn.execute("SELECT event_id, key, updated_at, calendar_id, day, content_hash, guest_hash, guests, "
+                            "schedule_id FROM app_event_links WHERE business_id = %s", (bid,)).fetchall()
+    keys = ("key", "updated_at", "calendar_id", "day", "hash", "guest_hash", "guests", "schedule_id")
+    return {r[0]: {"event_id": r[0], **dict(zip(keys, r[1:]))} for r in rows}
+
+
+def _edited_after_us(e: Dict[str, Any], link: Dict[str, Any]) -> bool:
+    """Google says the event changed after we last wrote it (our own writes never count)."""
+    u = e.get("updated")
+    if not u:
+        return True
+    return datetime.fromisoformat(u.replace("Z", "+00:00")) > link["updated_at"] + timedelta(seconds=2)
+
+
+def _shift_window(bid: uuid.UUID, key: str) -> Optional[Tuple[datetime, datetime]]:
+    """When the shift event `key` (staff:<id>:<day>:<n>) runs in the schedule as we wrote it."""
+    day = date.fromisoformat(key.split(":")[2])
+    sched = store.latest_schedule(bid, day, True)
+    if sched is None:
+        return None
+    business = store.business(bid)
+    staff = [x for x in store.list_items("staff", bid) if x["active"]]
+    events = S.events(business, staff, store.list_items("rooms", bid), sched["result"].get("schedule", []),
+                      store.appointments(bid, sched["from"], sched["to"]))
+    e = next((x for x in events if x["key"] == key), None)
+    if e is None:
+        return None
+    return (datetime.fromisoformat(e["body"]["start"]["dateTime"][:16]),
+            datetime.fromisoformat(e["body"]["end"]["dateTime"][:16]))
+
+
+def _expect(bid: uuid.UUID, a: Dict[str, Any], link: Dict[str, Any]) -> Callable[[], None]:
+    """Records that the customer's event already shows `a` as the owner set it in Google (so the publish that
+    follows doesn't write it again, and nobody gets a second email). Returns how to undo that record."""
+    business = store.business(bid)
+    key = f"appt:{a['id']}"
+    mine = next(x for x in S.events(business, [], store.list_items("rooms", bid), [], [{**a, "status": "booked"}])
+                if x["key"] == key)
+    store.save_link(bid, key, date.fromisoformat(a["start"][:10]), link["calendar_id"], e_id(link), mine["hash"],
+                    link["schedule_id"], mine.get("guest_hash"), link["guests"])
+
+    def back() -> None:
+        store.save_link(bid, key, link["day"], link["calendar_id"], e_id(link), link["hash"], link["schedule_id"],
+                        link["guest_hash"], link["guests"])
+    return back
+
+
+def e_id(link: Dict[str, Any]) -> str:
+    return link["event_id"]
+
+
+def _who(a: Dict[str, Any]) -> str:
+    c = (a.get("customers") or [{}])[0]
+    return c.get("name") or c.get("email") or "the customer"
+
+
+def _hand_edit(bid: uuid.UUID, e: Dict[str, Any], link: Dict[str, Any]) -> None:
+    """The owner changed one of our events in Google Calendar (moved or deleted it)."""
+    kind = link["key"].split(":")[0]
+    if kind not in ("appt", "staff"):
+        return                                       # room events are ours alone; nothing to read from them
+    gone = e.get("status") == "cancelled"
+    if not gone and not _edited_after_us(e, link):
+        return
+    if store.publishing(bid):
+        raise _Later()
+    tz = store.business(bid)["time_zone"]
+    now = P.now_local(tz)
+    if kind == "appt":
+        a = store.appointment(bid, uuid.UUID(link["key"].split(":", 1)[1]))
+        if a is None or a["status"] != "booked" or _dt(a["end"]) <= now:
+            return
+        if gone:
+            _hand_cancel(bid, a)
+            return
+        s0, s1 = _local(e.get("start"), tz), _local(e.get("end"), tz)
+        if s0 is None or s1 is None or (_iso(s0), _iso(s1)) == (a["start"], a["end"]):
+            return                                   # its time is as we have it (only an answer or the text changed)
+        _hand_move(bid, a, s0, s1, link)
+        return
+    win = _shift_window(bid, link["key"])
+    person = next((x for x in store.list_items("staff", bid) if str(x["id"]) == link["key"].split(":")[1]), None)
+    if win is None or person is None or win[1] <= now:
+        return
+    what = f"{person['name']}'s {_when(*win)} shift"
+    if gone:
+        _staff_out(bid, person, max(win[0], now.replace(second=0, microsecond=0)), win[1],
+                   f"You deleted {what} in Google Calendar.")
+        return
+    s0, s1 = _local(e.get("start"), tz), _local(e.get("end"), tz)
+    if s0 is None or (s0, s1) == win:
+        return
+    _log(bid, "hand_shift", "proposed", f"You moved {what} to {_when(s0, s1)} in Google Calendar. Shifts follow the "
+         f"schedule: put it back, or tell me in chat what changed (for example \"{person['name']} is out\").",
+         data={"key": link["key"], "event_id": e_id(link)}, rule=EDITS)
+
+
+def _hand_cancel(bid: uuid.UUID, a: Dict[str, Any]) -> None:
+    from app.enduser import appointments_api as A
+    _retrying(bid, lambda: A.cancel_internal(bid, uuid.UUID(a["id"]), "removed"))
+    _log(bid, "hand_cancel", "done", f"You deleted {_who(a)}'s {_when(a['start'], a['end'])} {a['type']} in Google "
+         "Calendar: cancelled (Google told them if you chose to; no other email).",
+         data={"appointment_id": a["id"]}, rule=EDITS)
+    freed(bid, a, "cancelled")                       # the waiting-list rule may offer the slot
+
+
+def _hand_move(bid: uuid.UUID, a: Dict[str, Any], s0: datetime, s1: datetime, link: Dict[str, Any]) -> None:
+    from app.enduser import appointments_api as A
+    to = {"start": _iso(s0), "end": _iso(s1)}
+    head = (f"You moved {_who(a)}'s {a['type']} from {_when(a['start'], a['end'])} to {_when(s0, s1)} in Google "
+            "Calendar")
+    back = _expect(bid, {**a, **to}, link)
+    try:
+        done = _retrying(bid, lambda: A.move_internal(bid, uuid.UUID(a["id"]), to))
+    except AppError as exc:
+        back()                                       # Google keeps what the owner set; nothing rewrites it
+        _log(bid, "hand_move", "proposed", f"{head}, but {exc.message}. Keep it there (it stays unstaffed until you "
+             "change something), or put it back?", data={"appointment_id": a["id"], **to, "reason": exc.message,
+                                                         "event_id": e_id(link)}, rule=EDITS)
+        return
+    changes = "; ".join(done.get("changes") or [])
+    _log(bid, "hand_move", "done", f"{head}: done (it fits the rules)." + (f" Changes: {changes}." if changes else "")
+         + " Google told them if you chose to; no other email.", data={"appointment_id": a["id"], **to}, rule=EDITS)
+
+
+def _hand_answer(bid: uuid.UUID, a: Dict[str, Any], choice: Optional[str]) -> None:
+    """The owner's answer to a held edit: "keep" (the booking where they put it, staffed only if it can be) or
+    "put_back" (the calendar back to what Cognex has)."""
+    from app.enduser import appointments_api as A
+    d = a["data"]
+    if a["kind"] == "hand_shift":
+        _put_back(bid, d["key"], quiet=True)
+        _update(a["id"], status="done")
+        _log(bid, "put_back", "done", "Put the shift back as the schedule has it (nobody is emailed).",
+             parent=a["id"], rule=EDITS)
+        return
+    if choice not in ("keep", "put_back"):
+        raise AppError(400, "choose", "choose \"keep\" (leave it where you put it) or \"put_back\"")
+    appt = store.appointment(bid, uuid.UUID(d["appointment_id"]))
+    if appt is None or appt["status"] != "booked":
+        _update(a["id"], status="stale")
+        raise AppError(409, "changed", "that booking was changed since; nothing was done")
+    key = f"appt:{appt['id']}"
+    if choice == "put_back":
+        _put_back(bid, key, quiet=False)
+        _update(a["id"], status="done")
+        _log(bid, "put_back", "done", f"Put {_who(appt)}'s {appt['type']} back to {_when(appt['start'], appt['end'])}. "
+             f"Emails: {_who(appt)} (update: new time).", parent=a["id"], rule=EDITS)
+        return
+    link = next((x for x in _links(bid).values() if x["key"] == key), None)
+    to = {"start": d["start"], "end": d["end"], "optional": True}
+    back = _expect(bid, {**appt, **to}, link) if link else (lambda: None)
+    try:
+        _retrying(bid, lambda: A.move_internal(bid, uuid.UUID(appt["id"]), to))
+    except AppError:
+        back()
+        raise
+    _update(a["id"], status="done")
+    _log(bid, "keep", "done", f"Kept {_who(appt)}'s {appt['type']} at {_when(d['start'], d['end'])}, where you put it. "
+         "It has nobody until you change something; then use 'Staff it'.", data={"appointment_id": appt["id"]},
+         parent=a["id"], rule=EDITS)
+
+
+def _put_back(bid: uuid.UUID, key: str, quiet: bool) -> None:
+    """Writes our event `key` again as Cognex has it (its link's hash cleared, so the publish rewrites it)."""
+    from app.enduser import publish
+    link = next((x for x in _links(bid).values() if x["key"] == key), None)
+    if link is None:
+        raise AppError(409, "changed", "that event isn't ours any more; nothing was done")
+    with db.pool().connection() as conn:
+        conn.execute("UPDATE app_event_links SET content_hash = '', guest_hash = '' WHERE business_id = %s AND "
+                     "key = %s", (bid, key))       # rewritten, and its guests told (a time back where it was)
+    sched = store.latest_schedule(bid, link["day"], True)
+    if sched is None:
+        raise AppError(409, "changed", "no published schedule covers that day any more")
+    _wait_idle(bid)
+    started = publish.start_quiet(bid, [sched["id"]]) if quiet else publish.start(bid, sched["id"], "repair")
+    if not started:
+        raise AppError(409, "busy", "the calendars are being updated; try again in a moment")
+
+
 # -- the owner's answers to proposals, and undo -------------------------------------------------------------------
 def confirm(bid: uuid.UUID, aid: uuid.UUID, client: Optional[gcal.Client] = None,
-            choices: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+            choices: Optional[Dict[str, Any]] = None, choice: Optional[str] = None) -> Dict[str, Any]:
     a = action(bid, aid)
     if a is None or a["status"] != "proposed":
         raise AppError(404, "not_found", "no such proposal waiting for you")
     if a["kind"] == "staff_out":
         with _lock(bid):
             _rework(bid, a, choices or {})
+        return {"action": action(bid, aid), "followed_by": _tree(a["id"])}
+    if a["kind"] in ("hand_move", "hand_shift"):
+        with _lock(bid):
+            _hand_answer(bid, a, choice)
         return {"action": action(bid, aid), "followed_by": _tree(a["id"])}
     business = store.business(bid)
     now = P.now_local(business["time_zone"])
@@ -907,10 +1108,12 @@ def undo(bid: uuid.UUID, aid: uuid.UUID, client: Optional[gcal.Client] = None) -
 
 
 # -- reading the calendars and acting -----------------------------------------------------------------------------
-def _handle(bid: uuid.UUID, e: Dict[str, Any], links: Dict[str, str], client: gcal.Client) -> None:
-    if e.get("status") == "cancelled":               # deleted (by us, or by hand: step 4); nothing to answer
-        return
+def _handle(bid: uuid.UUID, e: Dict[str, Any], links: Dict[str, Dict[str, Any]], client: gcal.Client) -> None:
     eid = e.get("id", "")
+    if eid in links:
+        _hand_edit(bid, e, links[eid])               # the owner moved or deleted it in Google Calendar
+    if e.get("status") == "cancelled":               # deleted: nothing to answer
+        return
     with db.pool().connection() as conn:
         row = conn.execute("SELECT p.offer_id FROM app_offer_people p JOIN app_offers o ON o.id = p.offer_id WHERE "
                            "o.business_id = %s AND p.event_id = %s", (bid, eid)).fetchone()
@@ -920,13 +1123,13 @@ def _handle(bid: uuid.UUID, e: Dict[str, Any], links: Dict[str, str], client: gc
             p = next((x for x in _people(row[0]) if x["email"] == email), None)
             if p:
                 _on_offer_answer(bid, str(row[0]), p, answer, client)
-    elif links.get(eid, "").startswith("appt:"):
+    elif (links.get(eid) or {}).get("key", "").startswith("appt:"):
         for email, answer in changed:
             if answer == "declined":
-                _on_appt_decline(bid, uuid.UUID(links[eid].split(":", 1)[1]), email, client)
-    elif links.get(eid, "").startswith("staff:"):
+                _on_appt_decline(bid, uuid.UUID(links[eid]["key"].split(":", 1)[1]), email, client)
+    elif (links.get(eid) or {}).get("key", "").startswith("staff:"):
         for email, answer in changed:
-            _on_shift_answer(bid, links[eid].split(":")[1], e, email, answer)
+            _on_shift_answer(bid, links[eid]["key"].split(":")[1], e, email, answer)
     watch.save_answers(bid, e)                       # handled: only now do these answers count as seen
 
 
@@ -937,13 +1140,14 @@ def react(bid: uuid.UUID, client: Optional[gcal.Client] = None) -> Dict[str, Any
         kept = watch.ensure(bid, client)
         items, _, tokens = watch.pull(bid, client)
         tokens = {**kept["tokens"], **tokens}
-        with db.pool().connection() as conn:
-            links = dict(conn.execute("SELECT event_id, key FROM app_event_links WHERE business_id = %s",
-                                      (bid,)).fetchall())
+        _wait_idle(bid, 30)                          # what we write ourselves is settled before reading edits
+        links = _links(bid)
         failed = set()
         for cid, _, e in kept["new_events"] + items:
             try:
                 _handle(bid, e, links, client)
+            except _Later:
+                failed.add(cid)                      # being written now: read again next time
             except Exception:  # noqa: BLE001 - one event never stops the others
                 log.exception("automation on event %s failed", e.get("id"))
                 failed.add(cid)

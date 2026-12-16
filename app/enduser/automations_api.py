@@ -113,14 +113,17 @@ def get_actions(limit: int = Query(50, ge=1, le=200), who: Dict[str, Any] = Depe
 class ConfirmIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     choices: Dict[str, Union[int, str]] = Field(default_factory=dict)
+    choice: Optional[Literal["keep", "put_back"]] = None
 
 
 @router.post("/actions/{action_id}/confirm")
 def confirm_action(action_id: str, body: Optional[ConfirmIn] = None, who: Dict[str, Any] = Depends(signed_in)):
     """Does what a proposal (ask-first mode) says; 409 changed when what it was about changed since. A staff
     rework: `choices` for each appointment that needs a new time ({"u1": 0-2 or "cancel"}, as in chat confirm);
-    slots of the hours nobody can take are left open."""
-    return AU.confirm(who["business_id"], _id(action_id), choices=(body.choices if body else {}))
+    slots of the hours nobody can take are left open. An edit you made in Google Calendar that breaks a rule:
+    `choice` "keep" (the booking stays where you put it, unstaffed until you change something) or "put_back"."""
+    return AU.confirm(who["business_id"], _id(action_id), choices=(body.choices if body else {}),
+                      choice=(body.choice if body else None))
 
 
 @router.post("/actions/{action_id}/dismiss")

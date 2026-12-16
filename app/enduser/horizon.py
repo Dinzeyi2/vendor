@@ -373,6 +373,8 @@ def needs_you(bid: uuid.UUID) -> List[Dict[str, Any]]:
         item = {"kind": "automation_proposed", "action_id": a["id"], "words": a["words"],
                 "action": {"confirm": {"method": "POST", "path": f"/app/v1/actions/{a['id']}/confirm"},
                            "dismiss": {"method": "POST", "path": f"/app/v1/actions/{a['id']}/dismiss"}}}
+        if a["kind"] == "hand_move":                    # an edit in Google Calendar that breaks a rule
+            item["choices"] = ["keep", "put_back"]
         if a["data"].get("proposal_id"):                # a staff rework: what needs a choice, as in chat
             p = store.proposal(bid, uuid.UUID(a["data"]["proposal_id"]), "chat")
             if p is None:
@@ -381,6 +383,18 @@ def needs_you(bid: uuid.UUID) -> List[Dict[str, Any]]:
                 {"options": [{k: v for k, v in o.items() if k not in ("staff_refs",)} for o in u.get("options", [])]}
                 if u.get("options") is not None else {}) for u in p["result"]["proposal"].get("uncovered", [])]
         items.append(item)
+    for a in store.appointments(bid, today, None):   # kept where the owner put it: staffed only if it can be
+        if not a.get("optional"):
+            continue
+        sched = store.latest_schedule(bid, date.fromisoformat(a["start"][:10]), True)
+        if sched and any(r["slot"] == S.slot_id(a["id"]) for r in sched["result"].get("schedule", [])):
+            continue
+        who = (a["customers"] or [{}])[0]
+        items.append({"kind": "kept_unstaffed", "appointment_id": a["id"],
+                      "words": f"{who.get('name') or who.get('email', 'A')}'s {P._fmt(datetime.fromisoformat(a['start']))} "
+                               f"{a['type']} is where you put it, but nobody is staffed on it. Change a rule, your "
+                               f"hours or your staff, then staff it.",
+                      "action": {"method": "POST", "path": f"/app/v1/appointments/{a['id']}/staff"}})
     names = {x["ref"]: x["name"] for kind in ("staff", "rooms") for x in store.list_items(kind, bid)}
     for a in store.absences(bid, today, None):
         who = names.get(a["resource"], a["resource"])

@@ -214,8 +214,9 @@ def place(*, business: Dict[str, Any], rooms: List[Dict[str, Any]], hours: List[
                 scheds[got["id"]] = (got, *base(got))
             _, slots, assign = scheds[got["id"]]
             d0, d1 = max(w0, datetime.combine(day, datetime.min.time())), min(w1, datetime.combine(day + timedelta(days=1), datetime.min.time()))
-            taken = [{"resource": x["resource"], "start": x["start"], "end": x["end"]} for x in slots
-                     if x.get("resource") in refs and (assign.get(x["id"]) or x.get("required", True))]
+            taken = [{"resource": x["resource"], "start": x["start"], "end": x["end"]} for x in slots   # a booking
+                     if x.get("resource") in refs and (assign.get(x["id"]) or x.get("required", True)  # holds its room,
+                                                       or str(x["id"]).startswith("a-"))]                # staffed or not
             shut = [{"resource": c["resource"], "start": c["from"], "end": c["to"]}
                     for c in (closed_for(got) if closed_for else []) if c["resource"] in refs]
             out = F.free_slots({"resources": refs, "bookings": taken + shut, "slot_length": n, "step": STEP_MINUTES,

@@ -132,6 +132,8 @@ def appointment_slots(appts: List[Dict[str, Any]], rooms) -> List[Dict[str, Any]
             slot["resource"] = room_ref[a["room_id"]]
         if customer_key(a):
             slot["group"] = customer_key(a)
+        if a.get("optional"):                           # kept by the owner where they put it: staffed if it can be
+            slot["required"] = False
         out.append(slot)
     return out
 

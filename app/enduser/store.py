@@ -517,7 +517,8 @@ def job(business_id: uuid.UUID, jid: uuid.UUID) -> Optional[Dict[str, Any]]:
 
 
 # -- section 7: customer appointments and notifications -------------------------------------------------------
-APPT_COLS = "id, type, start_at, end_at, room_id, customers, status, source, invited_at, created_at, updated_at"
+APPT_COLS = ("id, type, start_at, end_at, room_id, customers, status, source, invited_at, created_at, updated_at, "
+             "optional")
 
 
 def _appt(row) -> Dict[str, Any]:
@@ -525,7 +526,7 @@ def _appt(row) -> Dict[str, Any]:
             "end": row[3].isoformat(timespec="minutes"), "room_id": str(row[4]) if row[4] else None,
             "customers": row[5], "status": row[6], "source": row[7],
             "invited_at": row[8].isoformat() if row[8] else None, "created_at": row[9].isoformat(),
-            "updated_at": row[10].isoformat()}
+            "updated_at": row[10].isoformat(), "optional": bool(row[11])}
 
 
 def appointments(business_id: uuid.UUID, first=None, last=None, booked_only: bool = True) -> List[Dict[str, Any]]:
@@ -552,17 +553,19 @@ def appointment(business_id: uuid.UUID, aid: uuid.UUID) -> Optional[Dict[str, An
 
 
 def save_appointment(business_id: uuid.UUID, a: Dict[str, Any]) -> Dict[str, Any]:
-    """Insert or update (by id) an appointment: {id, type, start, end, room_id, customers, status, source}."""
+    """Insert or update (by id) an appointment: {id, type, start, end, room_id, customers, status, source,
+    optional}. optional: kept by the owner where they put it, staffed only if it can be."""
     with db.pool().connection() as conn:
         row = conn.execute(
-            f"INSERT INTO app_appointments (id, business_id, type, start_at, end_at, room_id, customers, status, source) "
-            f"VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (id) DO UPDATE SET type = EXCLUDED.type, "
-            f"start_at = EXCLUDED.start_at, end_at = EXCLUDED.end_at, room_id = EXCLUDED.room_id, "
-            f"customers = EXCLUDED.customers, status = EXCLUDED.status, updated_at = now() "
+            f"INSERT INTO app_appointments (id, business_id, type, start_at, end_at, room_id, customers, status, source, "
+            f"optional) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (id) DO UPDATE SET type = "
+            f"EXCLUDED.type, start_at = EXCLUDED.start_at, end_at = EXCLUDED.end_at, room_id = EXCLUDED.room_id, "
+            f"customers = EXCLUDED.customers, status = EXCLUDED.status, optional = EXCLUDED.optional, updated_at = now() "
             f"WHERE app_appointments.business_id = EXCLUDED.business_id RETURNING {APPT_COLS}",
             (uuid.UUID(a["id"]), business_id, a["type"], datetime.fromisoformat(a["start"]),
              datetime.fromisoformat(a["end"]), uuid.UUID(a["room_id"]) if a.get("room_id") else None,
-             json.dumps(a.get("customers", [])), a.get("status", "booked"), a.get("source", "manual"))).fetchone()
+             json.dumps(a.get("customers", [])), a.get("status", "booked"), a.get("source", "manual"),
+             bool(a.get("optional")))).fetchone()
     return _appt(row)
 
 

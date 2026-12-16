@@ -57,10 +57,19 @@ class WatchedCalendar(FakeCalendar):
             return 200, {"items": items, "nextSyncToken": f"{cid}|{len(log)}|{self.issued}"}
         st, out = super().__call__(method, url, token, body, params)
         if len(parts) == 3 and method == "POST" and st == 200:
+            self.stamp(parts[1], out["id"])
             self.changed(parts[1], out["id"])
         elif len(parts) == 4 and method in ("PUT", "DELETE") and st in (200, 204):
+            self.stamp(parts[1], parts[3])
             self.changed(parts[1], parts[3])
         return st, out
+
+    def stamp(self, cid, eid, later=0):
+        """Google's `updated`: when the event last changed (ours: now; the owner's own edit: `later` s from now)."""
+        from datetime import datetime, timedelta, timezone
+        if eid in self.cals[cid]["events"]:
+            t = datetime.now(timezone.utc) + timedelta(seconds=later)
+            self.cals[cid]["events"][eid]["updated"] = t.isoformat().replace("+00:00", "Z")
 
     def answer(self, email, response):
         """A guest answers an invite (in Gmail): their response shows on our copy of the event."""

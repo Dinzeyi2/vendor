@@ -219,6 +219,17 @@ def cancel_internal(bid: uuid.UUID, appointment_id: uuid.UUID, status: str = "ca
     return _apply(bid, old["start"], [{"remove_slot": sid}], slots, lambda: _db(store.save_appointment, bid, gone))
 
 
+@router.post("/appointments/{appointment_id}/staff")
+def staff_it(appointment_id: str, who: Dict[str, Any] = Depends(signed_in)):
+    """A booking kept where the owner put it (unstaffed): staff it now, through the rules (409 does_not_fit with
+    why while it still can't be)."""
+    bid = who["business_id"]
+    a = _db(store.appointment, bid, _id(appointment_id))
+    if a is None or a["status"] != "booked" or not a.get("optional"):
+        raise AppError(404, "not_found", "no kept, unstaffed booking with that id")
+    return move_internal(bid, _id(appointment_id), {"optional": False})
+
+
 @router.get("/appointments")
 def list_appointments(from_: Optional[str] = Query(None, alias="from"), to: Optional[str] = None,
                       who: Dict[str, Any] = Depends(signed_in)):

@@ -463,6 +463,26 @@ is true (then it takes the first new time, and its customer is told). Confirm a 
 POST /app/v1/actions/{id}/confirm {"choices": {"u1": 0}}       (0-2: a new time, or "cancel")
 ```
 
+### Edits the owner makes in Google Calendar
+
+The owner can move or delete our events in their own Google Calendar; the app reads it (only edits made after its
+own last write count):
+
+- a customer's booking moved to a time that fits the rules: adopted (staff re-assigned, the fewest changes; the
+  customer isn't emailed again: Google asked the owner whether to tell them). Log: `hand_move`.
+- moved to a time that breaks a rule: held in needs-you (`automation_proposed`, `choices: ["keep", "put_back"]`):
+
+```
+POST /app/v1/actions/{id}/confirm {"choice": "keep"}       (the booking stays where it was put, unstaffed)
+POST /app/v1/actions/{id}/confirm {"choice": "put_back"}   (the event goes back to Cognex's time; the customer is told)
+```
+
+  A kept booking is listed in needs-you (`kept_unstaffed`) until it can be staffed: `POST
+  /app/v1/appointments/{id}/staff` (409 `does_not_fit` with why while it still can't be).
+- a customer's booking deleted: cancelled, no other email (`hand_cancel`); the waiting-list rule may offer the slot.
+- a staff shift deleted: that person is out for it (the staff rework rule decides, as for a declined shift).
+- a staff shift moved: held (`hand_shift`); confirm puts it back (nobody is emailed).
+
 The log has `staff_out` (the decline) and `rework` (what changed, who was emailed); undoing a `rework` removes the
 absence (as `DELETE /app/v1/absences/{id}` does: nobody is moved back). The request also shows in the chat history
 with `"source": "calendar"`.
