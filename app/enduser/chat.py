@@ -518,6 +518,10 @@ def check(ctx: Dict[str, Any], raw: Dict[str, Any], text: str, answers: List[Dic
             part = raw.get("day_part") or "any"
             t0, t1 = PARTS.get(part, ("00:00", "24:00"))
             e, l_ = (raw.get("earliest_time") or "").strip(), (raw.get("latest_time") or "").strip()
+            if kind == "absence" and HHMM.match(e) and not HHMM.match(l_):
+                t1 = "24:00"                        # out "from 2pm": until closing, whatever part of the day
+            if kind == "absence" and HHMM.match(l_) and not HHMM.match(e):
+                t0 = "00:00"                        # out "until noon": from opening
             if HHMM.match(e) and e > t0:
                 t0 = e
             if HHMM.match(l_) and l_ < t1:

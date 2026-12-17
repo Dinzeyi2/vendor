@@ -140,3 +140,16 @@ def test_a_staff_member_added_by_the_form_joins_the_published_weeks_too(fake, ca
     h, staff, rooms = clinic(fake, cal, monkeypatch)
     r = client.post("/app/v1/staff", headers=h, json={"name": "Jon", "skills": ["hygienist"]})
     assert r.status_code == 201 and "jon" in people_of_the_week(h)
+
+
+def test_out_from_a_time_runs_to_closing_whatever_part_of_the_day_the_model_picked():
+    from app.enduser import chat as C
+    ctx = {"today": "2026-03-01", "staff": [], "customers": [], "appointments": [], "types": [],
+           "resources": [{"id": "bay-2", "name": "Bay 2", "type": "bay"}]}
+    raw = {"kind": "absence", "unavailable": "resource:bay-2", "unavailable_words": "Bay 2", "from_day": "2026-03-04",
+           "to_day": "2026-03-04", "day_part": "afternoon", "earliest_time": "14:00", "latest_time": ""}
+    out = C.check(ctx, raw, "Bay 2 is closed for cleaning Wednesday from 2pm", [])
+    assert out["request"]["part"] == {"name": "14:00-24:00", "from": "14:00", "to": "24:00"}
+    out = C.check(ctx, {**raw, "day_part": "morning", "earliest_time": "", "latest_time": "11:00"},
+                  "Bay 2 is closed Wednesday until 11", [])
+    assert out["request"]["part"] == {"name": "00:00-11:00", "from": "00:00", "to": "11:00"}
