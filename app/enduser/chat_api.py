@@ -248,6 +248,89 @@ def _options(out: Dict[str, Any], staff, customer_what: List[Tuple[Dict[str, Any
     return opts
 
 
+# -- setup in chat: what a request adds to the business (a new staff member), applied on confirm -----------------
+def _published(bid: uuid.UUID, req: Dict[str, Any]):
+    """The published schedule of a day, as it will be once this request's new staff members have joined it."""
+    extra = req.get("_people") or []
+    cache: Dict[Any, Any] = {}
+
+    def published(day):
+        if day not in cache:
+            s = _db(store.latest_schedule, bid, day, True)
+            if s is not None and extra:
+                have = {p["id"] for p in s["request"].get("people", [])}
+                s = {**s, "request": {**s["request"], "people": list(s["request"].get("people", [])) +
+                                      [p for p in extra if p["id"] not in have]}}
+            cache[day] = s
+        return cache[day]
+    return published
+
+
+def _pending(bid: uuid.UUID, setup, req: Dict[str, Any]):
+    """This request's setup changes with the refs they will get, the setup as it will be, and the request (its new
+    staff member named by ref, the people for the published weeks)."""
+    ops, taken = [], []
+    for op in req.get("setup") or []:
+        if op["op"] == "add_staff":
+            ref = _db(store.next_ref, "staff", bid, op["name"], taken)
+            taken.append(ref)
+            ops.append({**op, "ref": ref})
+    if not ops:
+        return [], setup, req
+    business, staff, rooms, hours = setup
+    new = [{"id": f"new:{o['ref']}", "ref": o["ref"], "name": o["name"], "email": o.get("email"),
+            "skills": o["skills"], "active": True} for o in ops]
+    req = {**req, "_people": S.people(new)}
+    if req.get("new_staff") is not None:
+        req["staff"] = ops[req["new_staff"]]["ref"]
+    return ops, (business, list(staff) + new, rooms, hours), req
+
+
+def setup_words(ops: List[Dict[str, Any]], staff) -> List[str]:
+    known = {s for p in staff for s in p.get("skills") or []}
+    out = []
+    for o in ops:
+        new_roles = [s for s in o["skills"] if s not in known]
+        role = ", ".join(o["skills"]) + (f" (new role{'s' if len(new_roles) > 1 else ''}: no rule mentions "
+                                         f"{'them' if len(new_roles) > 1 else 'it'} yet)" if new_roles else "")
+        mail = (f"email {o['email']}: their shifts go to their calendar" if o.get("email") else
+                "no email: they get no calendar invites")
+        out.append(f"Add {o['name']} to your staff: {role}; {mail}.")
+    return out
+
+
+def propose_setup(bid, setup, ctx, req) -> Dict[str, Any]:
+    return {"status": "ready", "kind": "setup", "words": "", "emails": []}
+
+
+def _apply_setup(bid: uuid.UUID, ops: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Creates what the proposal adds, exactly as previewed (409 changed otherwise, nothing left behind)."""
+    from app.enduser import api
+    created: List[Dict[str, Any]] = []
+    try:
+        for o in ops:
+            if o["op"] != "add_staff":
+                continue
+            if any(C._tokens(s["name"]) == C._tokens(o["name"]) for s in _db(store.list_items, "staff", bid)):
+                raise AppError(409, "changed", f"{o['name']} is on your staff now; nothing was done")
+            s = _db(store.add_item, "staff", bid, {"name": o["name"], "email": o.get("email"), "skills": o["skills"]})
+            created.append(s)
+            if s["ref"] != o["ref"]:
+                raise AppError(409, "changed", "your staff changed since this was proposed; nothing was done, ask again")
+            api.join(bid, s)
+    except BaseException:
+        _undo_setup(bid, created)
+        raise
+    return created
+
+
+def _undo_setup(bid: uuid.UUID, created: List[Dict[str, Any]]) -> None:
+    today = P.now_local(_db(store.business, bid)["time_zone"]).date()
+    for s in created:
+        _db(store.leave_schedules, bid, s["ref"], today)
+        _db(store.delete_item, "staff", bid, _id(str(s["id"])))
+
+
 # -- proposals -------------------------------------------------------------------------------------------------
 def _not_bookable(kind: str, hours) -> Optional[str]:
     if any(h.get("kind") == "bookable" and h["type"] == kind for h in hours):
@@ -273,7 +356,8 @@ def propose_add(bid, setup, ctx, req) -> Dict[str, Any]:
             why = f"{names.get(preferred, preferred)} saw {_cname(cust)} last time"
         else:
             note = f"no earlier appointment for {_cname(cust)}: booked with whoever is free"
-    out = A.run_place(bid, kind, w0, w1, [cust], preferred, why, part=part, setup=setup)
+    out = A.run_place(bid, kind, w0, w1, [cust], preferred, why, part=part, setup=setup,
+                      schedule_for=_published(bid, req))
     if out["status"] != "fits":
         return {"status": "nothing_fits", "kind": "add", "why": out["why"],
                 "words": f"Nothing fits for {_cname(cust)}'s {kind} {_span(req)}."}
@@ -295,7 +379,8 @@ def propose_move(bid, setup, ctx, req) -> Dict[str, Any]:
     w0, w1, part = _window(req)
     length = int((datetime.fromisoformat(old["end"]) - datetime.fromisoformat(old["start"])).total_seconds() // 60)
     names = {s["ref"]: s["name"] for s in staff}
-    home = _db(store.latest_schedule, bid, _d(old["start"]), True)
+    pub = _published(bid, req)
+    home = pub(_d(old["start"]))
     sid = S.slot_id(old["id"])
     in_home = home is not None and any(x["id"] == sid for x in home["request"].get("slots", []))
     now_staff = [r["person"] for r in home["result"].get("schedule", []) if r["slot"] == sid] if in_home else []
@@ -304,7 +389,7 @@ def propose_move(bid, setup, ctx, req) -> Dict[str, Any]:
 
     def schedule_for(day):
         if day not in cache:
-            s = _db(store.latest_schedule, bid, day, True)
+            s = pub(day)
             if s is not None and in_home and s["id"] != home["id"]:
                 other_week.append(day)
                 s = None
@@ -613,7 +698,8 @@ def _why_uncovered(sched_like: Dict[str, Any], slot: Dict[str, Any], rows, rules
     return none or "the rules leave nobody who can take it"
 
 
-PROPOSE = {"add": propose_add, "move": propose_move, "cancel": propose_cancel, "absence": propose_absence}
+PROPOSE = {"add": propose_add, "move": propose_move, "cancel": propose_cancel, "absence": propose_absence,
+           "setup": propose_setup}
 
 
 # -- endpoints -------------------------------------------------------------------------------------------------
@@ -656,7 +742,12 @@ def _run(bid: uuid.UUID, text: str, answers: List[Dict[str, str]], ctx: Optional
     interp = _interpret(ctx, text, answers, bid)
     prop = None
     if interp["status"] == "ready":
-        prop = PROPOSE[interp["request"]["kind"]](bid, setup, ctx, interp["request"])
+        ops, setup2, req = _pending(bid, setup, interp["request"])
+        prop = PROPOSE[req["kind"]](bid, setup2, ctx, req)
+        if ops and prop is not None:                     # what the business gains comes first, then the request
+            said = setup_words(ops, setup[1])
+            prop = {**prop, "setup": said, "_setup": ops, "words": " ".join(said + ([prop["words"]] if prop.get("words")
+                                                                                       else []))}
     return ctx, interp, prop
 
 
@@ -768,7 +859,9 @@ def chat_confirm(body: ChatConfirm, who: Dict[str, Any] = Depends(signed_in)):
 
 def confirm_proposal(bid: uuid.UUID, pid: uuid.UUID, option: int = 0,
                      choices: Optional[Dict[str, Union[int, str]]] = None) -> Dict[str, Any]:
-    """Confirms a chat proposal (the route, and the automations through the very same path)."""
+    """Confirms a chat proposal (the route, and the automations through the very same path). What it adds to the
+    business (a new staff member) is created first, exactly as previewed; if the request itself then fails,
+    that is undone, so nothing is half done."""
     choices = choices or {}
     p = _db(store.proposal, bid, pid, "chat")
     if p is None:
@@ -778,6 +871,27 @@ def confirm_proposal(bid: uuid.UUID, pid: uuid.UUID, option: int = 0,
         raise AppError(409, "needs_answers", "answer the questions first")
     if prop["status"] != "ready":
         raise AppError(409, "nothing_to_confirm", prop.get("words") or "nothing fits")
+    created = _apply_setup(bid, prop.get("_setup") or [])
+    try:
+        if prop["kind"] == "setup":
+            if not _db(store.use_proposal, bid, p["id"]):
+                raise AppError(409, "used", "this request was already confirmed")
+            out: Dict[str, Any] = {"scheduled": False, "words": "", "emails": [], "emails_words": email_words([])}
+        else:
+            out = _confirm(bid, p, prop, option, choices)
+    except BaseException:
+        _undo_setup(bid, created)
+        raise
+    if created:
+        said = prop.get("setup") or []
+        out = {**out, "created": [{"kind": "staff", "id": str(s["id"]), "name": s["name"], "ref": s["ref"]}
+                                  for s in created],
+               "words": " ".join(said + ([out["words"]] if out.get("words") else []))}
+    return out
+
+
+def _confirm(bid: uuid.UUID, p: Dict[str, Any], prop: Dict[str, Any], option: int,
+             choices: Dict[str, Union[int, str]]) -> Dict[str, Any]:
     kind = prop["kind"]
     setup = A._setup_all(bid)
     if kind in ("add", "move"):

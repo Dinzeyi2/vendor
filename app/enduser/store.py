@@ -364,6 +364,53 @@ def save_schedule(business_id: uuid.UUID, from_date, to_date, rule_set_id, statu
     return sid
 
 
+def next_ref(kind: str, business_id: uuid.UUID, name: str, also_taken=()) -> str:
+    """The ref add_item would give a new item with this name now (also_taken: refs about to be used)."""
+    table, _ = TABLES[kind]
+    base = _slug(name, "staff" if kind == "staff" else "room")
+    with db.pool().connection() as conn:
+        taken = {r[0] for r in conn.execute(f"SELECT ref FROM {table} WHERE business_id = %s", (business_id,))}
+    taken |= set(also_taken)
+    ref, n = base, 2
+    while ref in taken:
+        ref, n = f"{base}-{n}", n + 1
+    return ref
+
+
+def join_schedules(business_id: uuid.UUID, person: Dict[str, Any], from_day) -> int:
+    """A staff member who starts now becomes one of the people of every schedule still running (built or published
+    before they joined): nobody's work changes, but the next booking or change can give them work."""
+    n = 0
+    with db.pool().connection() as conn:
+        rows = conn.execute("SELECT id, request FROM app_schedules WHERE business_id = %s AND to_date >= %s FOR UPDATE",
+                            (business_id, from_day)).fetchall()
+        for sid, req in rows:
+            people = list((req or {}).get("people") or [])
+            if any(p.get("id") == person["id"] for p in people):
+                continue
+            conn.execute("UPDATE app_schedules SET request = %s WHERE id = %s",
+                         (json.dumps({**req, "people": people + [person]}), sid))
+            n += 1
+    return n
+
+
+def leave_schedules(business_id: uuid.UUID, ref: str, from_day) -> int:
+    """Undoes join_schedules for someone who has no work in them (a creation rolled back)."""
+    n = 0
+    with db.pool().connection() as conn:
+        rows = conn.execute("SELECT id, request, result FROM app_schedules WHERE business_id = %s AND to_date >= %s "
+                            "FOR UPDATE", (business_id, from_day)).fetchall()
+        for sid, req, result in rows:
+            if any(r.get("person") == ref for r in (result or {}).get("schedule") or []):
+                continue
+            people = [p for p in (req or {}).get("people") or [] if p.get("id") != ref]
+            if len(people) != len((req or {}).get("people") or []):
+                conn.execute("UPDATE app_schedules SET request = %s WHERE id = %s",
+                             (json.dumps({**req, "people": people}), sid))
+                n += 1
+    return n
+
+
 def schedule(business_id: uuid.UUID, sid: uuid.UUID) -> Optional[Dict[str, Any]]:
     with db.pool().connection() as conn:
         row = conn.execute("SELECT id, from_date, to_date, rule_set_id, status, request, result, created_at, "

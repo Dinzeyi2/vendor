@@ -375,6 +375,15 @@ def _republish_now(bid: uuid.UUID) -> bool:
     return True
 
 
+def join(bid: uuid.UUID, person: Dict[str, Any]) -> None:
+    """A new staff member joins the weeks already built: available for the next booking or change from today."""
+    from app.enduser import place as P
+    from app.enduser import schedule as S
+    if person.get("active", True):
+        today = P.now_local(_db(store.business, bid)["time_zone"]).date()
+        _db(store.join_schedules, bid, S.people([{**person, "active": True}])[0], today)
+
+
 def _crud(kind: str, model_in, model_patch) -> None:
     @router.get(f"/{kind}", name=f"list_{kind}")
     def list_(who: Dict[str, Any] = Depends(signed_in)):
@@ -382,7 +391,10 @@ def _crud(kind: str, model_in, model_patch) -> None:
 
     @router.post(f"/{kind}", status_code=201, name=f"add_{kind}")
     def add(body: model_in, who: Dict[str, Any] = Depends(signed_in)):  # type: ignore[valid-type]
-        return _db(store.add_item, kind, who["business_id"], _skills(body.model_dump()))
+        out = _db(store.add_item, kind, who["business_id"], _skills(body.model_dump()))
+        if kind == "staff":
+            join(who["business_id"], out)
+        return out
 
     @router.patch(f"/{kind}/{{item_id}}", name=f"update_{kind}")
     def update(item_id: str, body: model_patch, who: Dict[str, Any] = Depends(signed_in)):  # type: ignore[valid-type]

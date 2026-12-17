@@ -2430,6 +2430,126 @@
      "part": "afternoon"
     }
    }
+  },
+  {
+   "id": "ap-setup-add-staff",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Add Max as a hygienist, his email is mpakaobed90+test30@gmail.com",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "setup",
+     "setup": [
+      {
+       "op": "add_staff",
+       "name": "Max",
+       "skills": [
+        "hygienist"
+       ],
+       "email": "mpakaobed90+test30@gmail.com"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "ap-setup-hired-asks-email",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "We hired Max, he's a dentist",
+   "expect": {
+    "status": "needs_answers",
+    "asks_about": "email"
+   }
+  },
+  {
+   "id": "ap-setup-hired-no-email",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "We hired Max, he's a dentist",
+   "answers": [
+    {
+     "question": "What is Max's email address? Their shifts go to their own calendar; with no email they get no calendar invites.",
+     "answer": "No email"
+    }
+   ],
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "setup",
+     "setup": [
+      {
+       "op": "add_staff",
+       "name": "Max",
+       "skills": [
+        "dentist"
+       ],
+       "email": null
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "ap-setup-already-on-staff",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Add Jon as a hygienist",
+   "expect": {
+    "status": "cant"
+   }
+  },
+  {
+   "id": "ap-unknown-staff-booking",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Book Carla Test with Max for a cleaning next Tuesday afternoon",
+   "expect": {
+    "status": "needs_answers",
+    "asks_about": "who is max"
+   }
+  },
+  {
+   "id": "ap-unknown-staff-added",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Book Carla Test with Max for a cleaning next Tuesday afternoon",
+   "answers": [
+    {
+     "question": "Who is Max? Nobody on your staff has that name.",
+     "answer": "Add Max as a new staff member"
+    },
+    {
+     "question": "What does Max do?",
+     "answer": "hygienist"
+    },
+    {
+     "question": "What is Max's email address? Their shifts go to their own calendar; with no email they get no calendar invites.",
+     "answer": "No email"
+    }
+   ],
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "add",
+     "customer": {
+      "id": "c4"
+     },
+     "type": "cleaning",
+     "new_staff": 0,
+     "setup": [
+      {
+       "op": "add_staff",
+       "name": "Max",
+       "skills": [
+        "hygienist"
+       ],
+       "email": null
+      }
+     ]
+    }
+   }
   }
  ]
 }

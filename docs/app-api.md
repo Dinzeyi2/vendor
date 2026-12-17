@@ -290,6 +290,54 @@ POST /app/v1/chat  {"text": "Hana never works Fridays"}
 
 and `not_understood` (with `message`). Each `chat` and `chat/answer` counts as one plain-English request.
 
+### Adding to the business in chat (no forms)
+
+The chat adds what a request needs. "Add Jon as a hygienist" is a request of its own (`kind: "setup"`); a booking
+that names someone unknown ("with Jon") asks who that is and, for a new staff member, adds them and books in the
+same conversation. The email is always asked when it wasn't given; "No email" is allowed and the owner is told
+what it means. One preview, one Confirm: nothing is added before it, and if the booking then fails, nobody is
+added. A new staff member can be given work at once (they join the weeks already published).
+
+```
+POST /app/v1/chat  {"text": "book Anna Test (mpakaobed90+test10@gmail.com) with Jon for a cleaning on Tuesday afternoon"}
+200 {"proposal_id": "...", "kind": "add", "status": "needs_answers",
+     "questions": [{"id": "q1", "about": "Jon", "question": "Who is Jon? Nobody on your staff has that name.",
+                    "options": ["Add Jon as a new staff member", "Dr. Lee", "Hana"]}]}
+
+POST /app/v1/chat/answer  {"proposal_id": "...", "answers": [{"question_id": "q1", "answer": "Add Jon as a new staff member"}]}
+200 {..., "status": "needs_answers",
+     "questions": [{"id": "q1", "about": "Jon", "question": "What does Jon do?", "options": ["dentist", "hygienist"]},
+                   {"id": "q2", "about": "Jon", "question": "What is Jon's email address? Their shifts go to their own calendar; with no email they get no calendar invites.",
+                    "options": ["No email"]}]}
+
+POST /app/v1/chat/answer  {"proposal_id": "...", "answers": [{"question_id": "q1", "answer": "hygienist"},
+                                                             {"question_id": "q2", "answer": "mpakaobed90+test13@gmail.com"}]}
+200 {..., "kind": "add", "status": "ready",
+     "setup": ["Add Jon to your staff: hygienist; email mpakaobed90+test13@gmail.com: their shifts go to their calendar."],
+     "words": "Add Jon to your staff: hygienist; email mpakaobed90+test13@gmail.com: their shifts go to their calendar. Book Anna Test for a cleaning: Cleaning with Jon, Tue 3 Mar 13:00-13:45, Chair 2 (Downtown) (as asked). Emails: Anna Test <mpakaobed90+test10@gmail.com> (invite); Jon <mpakaobed90+test13@gmail.com> (shift update).",
+     "options": [...], ...}
+
+POST /app/v1/chat/confirm  {"proposal_id": "...", "option": 0}
+201 {..., "created": [{"kind": "staff", "id": "...", "name": "Jon", "ref": "jon"}],
+     "words": "Add Jon to your staff: hygienist; email mpakaobed90+test13@gmail.com: their shifts go to their calendar. Cleaning with Jon, Tue 3 Mar 13:00-13:45, Chair 2 (Downtown)", ...}
+```
+
+Show `setup` above the options when present (what the business gains). Questions whose `options` are empty, or
+the email question, take typed text too. Other replies: "That isn't an email address. What is Jon's email
+address? (Or "No email": then they get no calendar invites.)" (asked again), and `status: "cant"` with `message`
+"Jon is already on your staff. If this is someone else, use their full name." On its own:
+
+```
+POST /app/v1/chat  {"text": "add Jon as a hygienist"}          (then the email question, answered "No email")
+200 {"kind": "setup", "status": "ready", "setup": ["Add Jon to your staff: hygienist; no email: they get no calendar invites."],
+     "words": "Add Jon to your staff: hygienist; no email: they get no calendar invites. Nobody is emailed.", "emails": [], ...}
+POST /app/v1/chat/confirm  {"proposal_id": "..."}
+201 {"scheduled": false, "created": [{"kind": "staff", "name": "Jon", ...}], "words": "Add Jon to your staff: ...", "emails": [], ...}
+```
+
+A role no rule mentions yet is said so ("trainer (new role: no rule mentions it yet)"). 409 `changed` on confirm:
+the staff changed since the preview (nothing was done).
+
 ### Chat history
 
 Every request is kept (text, questions and answers, the latest reply) until the owner deletes it or their account.
