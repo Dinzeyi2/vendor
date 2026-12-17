@@ -1,5 +1,6 @@
-"""POST /v1/schedule/repair: a schedule that was fine, one change (someone is away, a slot added or removed,
-a rule added, removed or replaced), and the fixed schedule with as few changed assignments as possible.
+"""POST /v1/schedule/repair: a schedule that was fine, one change (someone is away, someone's skills changed, a
+slot added or removed, a rule added, removed or replaced), and the fixed schedule with as few changed assignments
+as possible.
 
 Two CP-SAT solves on one model (every hard rule on):
 1. minimize the changed assignments: a person taken off a slot they had, or put on one they didn't
@@ -24,7 +25,8 @@ from app.scheduling import explain
 from app.scheduling.problem import Problem, Slot, parse
 from app.scheduling.solve import Model, _solver, options, schedule_rows
 
-CHANGES = ("person_unavailable", "add_slot", "remove_slot", "add_rule", "remove_rule", "replace_rule")
+CHANGES = ("person_unavailable", "person_changed", "add_slot", "remove_slot", "add_rule", "remove_rule",
+           "replace_rule")
 MAX_CHANGES = 20
 MINIMIZE_SHARE = 0.6   # of the time limit: finding the fewest changes; the rest improves the preferences
 
@@ -59,6 +61,27 @@ def apply_changes(inputs: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str], Se
                 raise OperationError(f"{where} must be {{person, from, to}} (from/to are local ISO date-times)")
             req["rules"].append({"id": f"change-{n}", "rule": "unavailable", "person": value["person"],
                                  "from": value["from"], "to": value["to"]})
+        elif kind == "person_changed":
+            # someone's skills (or name) changed: the work that no longer fits moves, nothing else
+            if not isinstance(value, dict) or not isinstance(value.get("person"), str) or                     not set(value) - {"person"} or set(value) - {"person", "skills", "name"}:
+                raise OperationError(f"{where} must be {{person, skills?, name?}} (the person's new skills or name)")
+            if "skills" in value and (not isinstance(value["skills"], list) or
+                                      not all(isinstance(s, str) and s.strip() for s in value["skills"])):
+                raise OperationError(f"{where}: skills must be a list of skill names")
+            if "name" in value and (not isinstance(value["name"], str) or not value["name"].strip()):
+                raise OperationError(f"{where}: name must be a name")
+            people = [p for p in req["people"] or [] if isinstance(p, dict)]
+            if value["person"] not in {p.get("id") for p in people}:
+                raise OperationError(f"{where}: unknown person {value['person']!r}")
+            req["people"] = [{**p, **{k: v for k, v in value.items() if k != "person"}}
+                             if isinstance(p, dict) and p.get("id") == value["person"] else p
+                             for p in req["people"]]
+            was = next(p for p in people if p.get("id") == value["person"])
+            who = was.get("name") or value["person"]
+            if "skills" in value:
+                applied.append(f"{who}'s skills are now {', '.join(value['skills']) or 'none'}")
+            if "name" in value:
+                applied.append(f"{who} is now called {value['name']}")
         elif kind == "add_slot":
             if not isinstance(value, dict):
                 raise OperationError(f"{where} must be a slot object")

@@ -407,6 +407,32 @@ def test_a_change_that_breaks_the_rules_is_explained_like_build():
     assert out["status"] == "optimal" and [r["person"] for r in out["schedule"]] == ["b"], out
 
 
+def test_a_persons_new_skills_move_only_the_work_that_no_longer_fits():
+    people = [{"id": "hana", "name": "Hana", "skills": ["hygienist"]}, {"id": "mia", "name": "Mia", "skills": ["hygienist"]},
+              {"id": "lee", "name": "Dr. Lee", "skills": ["dentist"]}]
+    slots = [{"id": "c1", "start": "2026-03-02T09:00", "end": "2026-03-02T09:45", "type": "cleaning", "resource": "chair-1"},
+             {"id": "c2", "start": "2026-03-02T10:00", "end": "2026-03-02T10:45", "type": "cleaning", "resource": "chair-1"},
+             {"id": "e1", "start": "2026-03-02T09:00", "end": "2026-03-02T09:45", "type": "exam", "resource": "chair-2"}]
+    rules = [{"id": "hyg", "rule": "requires", "slot_type": "cleaning", "skill": "hygienist", "count": 1},
+             {"id": "den", "rule": "requires", "slot_type": "exam", "skill": "dentist", "count": 1}]
+    current = [{"slot": "c1", "person": "hana"}, {"slot": "c2", "person": "mia"}, {"slot": "e1", "person": "lee"}]
+    req = {"people": people, "resources": [{"id": "chair-1"}, {"id": "chair-2"}], "slots": slots, "rules": rules,
+           "current_schedule": current, "deterministic": True}
+    out = repair({**req, "change": {"person_changed": {"person": "hana", "skills": ["dentist"]}}})
+    assert out["status"] == "optimal" and out["fewest_changes_proven"], out
+    assert out["applied"] == ["Hana's skills are now dentist"]
+    assert [c["words"] for c in out["changes"]] == ["Mon 2 Mar 09:00 cleaning (chair-1): Mia instead of Hana"]
+    assert out["changed_assignments"] == 2                       # Hana off c1, Mia on: nothing else moves
+    # a new skill on top of the old ones moves nothing; a name change neither
+    out = repair({**req, "change": {"person_changed": {"person": "hana", "skills": ["hygienist", "dentist"], "name": "Hanna"}}})
+    assert out["changes"] == [] and out["applied"] == ["Hana's skills are now hygienist, dentist", "Hana is now called Hanna"]
+    # when nobody else can take the work: explained like any change that breaks the rules
+    busy = current + [{"slot": "c3", "person": "hana"}]
+    out = repair({**req, "slots": slots + [{**slots[1], "id": "c3", "resource": "chair-2"}], "current_schedule": busy,
+                  "change": {"person_changed": {"person": "hana", "skills": ["dentist"]}}})
+    assert out["status"] == "conflict" and "Every cleaning needs 1 hygienist" in out["conflicts"]["words"], out
+
+
 def test_bad_changes_say_what_to_fix():
     from app.scheduling.repair import precheck
     req = {"people": [person("a")], "slots": [slot("s", 0, "09:00", "10:00"), slot("t", 1, "09:00", "10:00")], "rules": [],
@@ -420,6 +446,9 @@ def test_bad_changes_say_what_to_fix():
               "'to' must be after 'from'"),
              ({"change": {"remove_slot": "s"}, "current_schedule": [{"slot": "q", "person": "a"}]}, "unknown slot 'q'"),
              ({"change": {"add_rule": {"rule": "teleport"}}}, "rule must be one of"),
+             ({"change": {"person_changed": {"person": "zed", "skills": ["x"]}}}, "unknown person 'zed'"),
+             ({"change": {"person_changed": {"person": "a"}}}, "must be {person, skills\?, name\?}"),
+             ({"change": {"person_changed": {"person": "a", "skills": "x"}}}, "skills must be a list"),
              ({}, "input 'change' must be one change object")]
     for extra, msg in cases:
         with pytest.raises(OperationError, match=msg):

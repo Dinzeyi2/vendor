@@ -203,6 +203,7 @@
             "maxProperties": 1,
             "properties": {
               "person_unavailable": {},
+              "person_changed": {},
               "add_slot": {},
               "remove_slot": {},
               "add_rule": {},
@@ -221,6 +222,7 @@
               "maxProperties": 1,
               "properties": {
                 "person_unavailable": {},
+                "person_changed": {},
                 "add_slot": {},
                 "remove_slot": {},
                 "add_rule": {},
@@ -231,7 +233,7 @@
             }
           }
         ],
-        "description": "person_unavailable {person, from, to}, add_slot, remove_slot, add_rule, remove_rule or replace_rule (a suggestion's change works as is)"
+        "description": "person_unavailable {person, from, to}, person_changed {person, skills?, name?}, add_slot, remove_slot, add_rule, remove_rule or replace_rule (a suggestion's change works as is)"
       },
       "slot_templates": {
         "type": "array",

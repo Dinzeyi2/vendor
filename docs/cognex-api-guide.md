@@ -1184,7 +1184,7 @@ Send the same `people`, `slots` (or `slot_templates`), `resources` and `rules` a
 | Input | Type | Description |
 |---|---|---|
 | `current_schedule` | list, required | The `schedule` from the build (rows with `slot` and `person`) |
-| `change` | object or list, required | One change, or up to 20: `{"person_unavailable": {"person", "from", "to"}}`, `{"add_slot": {...}}`, `{"remove_slot": "id"}`, `{"add_rule": {...}}`, `{"remove_rule": "id"}`, `{"replace_rule": {...}}`. A conflict suggestion's `change` works as is |
+| `change` | object or list, required | One change, or up to 20: `{"person_unavailable": {"person", "from", "to"}}`, `{"person_changed": {"person", "skills"?, "name"?}}` (their new skills: only the work that no longer fits moves), `{"add_slot": {...}}`, `{"remove_slot": "id"}`, `{"add_rule": {...}}`, `{"remove_rule": "id"}`, `{"replace_rule": {...}}`. A conflict suggestion's `change` works as is |
 
 Output: `schedule`, `changes` (each changed slot: `removed`, `added`, and `words`), `changed_assignments`, `fewest_changes_proven`, `applied`, `rules_met`, `soft_score`; or a conflict, as for the build.
 
