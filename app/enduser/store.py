@@ -394,6 +394,22 @@ def join_schedules(business_id: uuid.UUID, person: Dict[str, Any], from_day) -> 
     return n
 
 
+def update_person_in_schedules(business_id: uuid.UUID, person: Dict[str, Any], from_day) -> int:
+    """A staff member's new name or skills in every schedule still running (their work there is unchanged)."""
+    n = 0
+    with db.pool().connection() as conn:
+        rows = conn.execute("SELECT id, request FROM app_schedules WHERE business_id = %s AND to_date >= %s FOR UPDATE",
+                            (business_id, from_day)).fetchall()
+        for sid, req in rows:
+            people = list((req or {}).get("people") or [])
+            if not any(p.get("id") == person["id"] for p in people):
+                continue
+            conn.execute("UPDATE app_schedules SET request = %s WHERE id = %s", (json.dumps(
+                {**req, "people": [{**p, **person} if p.get("id") == person["id"] else p for p in people]}), sid))
+            n += 1
+    return n
+
+
 def leave_schedules(business_id: uuid.UUID, ref: str, from_day) -> int:
     """Undoes join_schedules for someone who has no work in them (a creation rolled back)."""
     n = 0

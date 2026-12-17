@@ -2553,6 +2553,125 @@
      ]
     }
    }
+  },
+  {
+   "id": "ap-edit-email",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Jon's new email is mpakaobed90+test31@gmail.com",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "setup",
+     "setup": [
+      {
+       "op": "edit_staff",
+       "staff": "jon",
+       "was": {
+        "name": "Jon",
+        "email": null,
+        "skills": [
+         "hygienist"
+        ]
+       },
+       "email": "mpakaobed90+test31@gmail.com"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "ap-edit-role-replace",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Tia is no longer a trainee, she's a hygienist now",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "setup",
+     "setup": [
+      {
+       "op": "edit_staff",
+       "staff": "tia",
+       "was": {
+        "name": "Tia",
+        "email": null,
+        "skills": [
+         "trainee"
+        ]
+       },
+       "skills": [
+        "hygienist"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "ap-edit-role-add",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Ivy is also a dentist",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "setup",
+     "setup": [
+      {
+       "op": "edit_staff",
+       "staff": "ivy",
+       "was": {
+        "name": "Ivy",
+        "email": null,
+        "skills": [
+         "hygienist"
+        ]
+       },
+       "skills": [
+        "hygienist",
+        "dentist"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "ap-edit-rename",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Rename Jon to Jonathan",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "setup",
+     "setup": [
+      {
+       "op": "edit_staff",
+       "staff": "jon",
+       "was": {
+        "name": "Jon",
+        "email": null,
+        "skills": [
+         "hygienist"
+        ]
+       },
+       "name": "Jonathan"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "ap-edit-unknown",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Zed's new email is mpakaobed90+test31@gmail.com",
+   "expect": {
+    "status": "needs_answers",
+    "asks_about": "who is zed"
+   }
   }
  ]
 }

@@ -338,6 +338,27 @@ POST /app/v1/chat/confirm  {"proposal_id": "..."}
 A role no rule mentions yet is said so ("trainer (new role: no rule mentions it yet)"). 409 `changed` on confirm:
 the staff changed since the preview (nothing was done).
 
+**Changing a staff member** (`kind: "setup"`): a new email, no email, a new name, or a role ("is now a
+dentist", "also does exams", "no longer a trainee"). Real previews:
+
+```
+"Hana's new email is mpakaobed90+test14@gmail.com"   -> "Change Hana's email to mpakaobed90+test14@gmail.com: their shifts go to that calendar from now; mpakaobed90+test2@gmail.com stops getting them. Nobody is emailed."
+"Hana has no email any more" -> "Remove Hana's email: they get no calendar invites from now. Nobody is emailed."
+"rename Hana to Hanna"       -> "Rename Hana to Hanna: their calendar and shift titles follow. Nobody is emailed."
+"Mia is now a dentist"       -> "Mia's role: hygienist -> dentist. Changes: Tue 3 Mar 13:00 cleaning (Chair 1): Hana instead of Mia. Emails: Hana <mpakaobed90+test2@gmail.com> (shift update); Mia <mpakaobed90+test3@gmail.com> (shift update)."
+"Hana also does exams"       -> "Hana's role: hygienist -> hygienist, exams (exams: a new role, no rule mentions it yet). Nobody's work changes. Nobody is emailed."
+
+POST /app/v1/chat/confirm {"proposal_id": "..."}
+201 {"scheduled": true, "job_ids": ["..."], "changes": ["Tue 3 Mar 13:00 cleaning (Chair 1): Hana instead of Mia"],
+     "emails": [...], "emails_words": "Emails: Hana <mpakaobed90+test2@gmail.com> (shift update); Mia <mpakaobed90+test3@gmail.com> (shift update)."}
+```
+
+A new role moves only the work that no longer fits, from now on (work already started stays), with the fewest
+changes. When nobody else can take that work, nothing changes and the reply says why: `status: "cant"`, "Mia's
+role can't change yet: Every cleaning needs 1 hygienist. Change who does that work first (or a rule), then ask
+again." Nothing to change: `cant`, "Nothing to change: Hanna already has that." The ref stays the same on a rename,
+so rules keep naming them.
+
 ### Chat history
 
 Every request is kept (text, questions and answers, the latest reply) until the owner deletes it or their account.
