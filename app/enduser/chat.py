@@ -220,6 +220,11 @@ def _mentions(a: Dict[str, Any], said: set) -> bool:
         (day in said and start.strftime("%B").lower() in said)
 
 
+def bare(words: str) -> str:
+    """Name words without a possessive: "Ben's" -> "Ben", "the vans'" -> "the vans"."""
+    return re.sub(r"(?<=\w)['’]s?(?=\s|$)", "", (words or "").strip())
+
+
 def _q(about: str, question: str, options: List[str]) -> Dict[str, Any]:
     return {"about": about, "question": question, "options": options}
 
@@ -319,7 +324,7 @@ def _who_is_away(ctx: Dict[str, Any], raw: Dict[str, Any], answers: List[Dict[st
     """Sets req["staff"] or req["resource"], or asks: the words must name exactly one staff member or resource
     (by its name, or its type: "the van" when there is one van); several -> "Which van?", none -> asked."""
     pool = _away_pool(ctx)
-    words = (raw.get("unavailable_words") or raw.get("staff_words") or "").strip()
+    words = bare(raw.get("unavailable_words") or raw.get("staff_words") or "")
     w = [_one(t) for t in _tokens(words) if t not in ARTICLES]
     hit = [x for x in pool if w and all(t in x["words"] for t in w)]
     loose = False
@@ -377,7 +382,7 @@ def check(ctx: Dict[str, Any], raw: Dict[str, Any], text: str, answers: List[Dic
     # who it is for
     if kind in ("add", "move", "cancel"):
         cust: Optional[Dict[str, Any]] = None
-        words = (raw.get("customer_words") or "").strip()
+        words = bare(raw.get("customer_words") or "")
         emails = [e for e in EMAIL.findall(all_text)]
         known_by_email = [c for c in customers if c["email"].lower() in {e.lower() for e in emails}]
         found = _match(words, customers) if words else []
@@ -448,7 +453,7 @@ def check(ctx: Dict[str, Any], raw: Dict[str, Any], text: str, answers: List[Dic
         _who_is_away(ctx, raw, answers, req, questions)
 
     # the staff member asked for
-    sw = (raw.get("staff_words") or "").strip()
+    sw = bare(raw.get("staff_words") or "")
     if kind in ("add", "move"):
         hit = _match(sw, staff) if sw else []
         if len(hit) == 1:

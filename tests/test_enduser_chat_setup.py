@@ -167,3 +167,15 @@ def test_a_move_to_a_time_with_no_day_keeps_the_appointments_day():
     assert out["status"] == "ready" and (out["request"]["from_day"], out["request"]["to_day"]) == ("2026-03-04",) * 2
     out = C.check(ctx, {**raw, "earliest_time": ""}, "Move Anna Berg's cleaning", [])
     assert [q["question"] for q in out["questions"]] == ["Which day or days?"]      # no time either: asked
+
+
+def test_a_possessive_name_is_the_name():
+    from app.enduser import chat as C
+    ctx = {"today": "2026-03-01", "staff": [], "resources": [], "types": [{"type": "whitening", "bookable": True}],
+           "customers": [{"id": "c3", "name": "Ben Test", "email": "x@example.com"}],
+           "appointments": [{"id": "a4", "customer": "c3", "type": "whitening", "start": "2026-03-04T10:00",
+                             "end": "2026-03-04T10:45"}]}
+    raw = {"kind": "move", "customer": "", "customer_words": "Ben's", "from_day": "2026-03-10", "to_day": "2026-03-10",
+           "day_part": "any"}
+    out = C.check(ctx, raw, "Move Ben's whitening to Tuesday 10 March", [])
+    assert out["status"] == "ready" and out["request"]["customer"] == {"id": "c3"} and out["request"]["appointment"] == "a4"
