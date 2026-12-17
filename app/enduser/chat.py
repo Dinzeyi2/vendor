@@ -501,6 +501,11 @@ def check(ctx: Dict[str, Any], raw: Dict[str, Any], text: str, answers: List[Dic
                     questions.append(_q(f"next {one:%A}", q, [_short(one), _short(other)]))
                     d0 = d1 = ""
                     day_q = True
+        timed = HHMM.match((raw.get("earliest_time") or "").strip()) or HHMM.match((raw.get("latest_time") or "").strip())
+        if kind == "move" and not d0 and not d1 and not day_q and timed and req.get("appointment"):
+            mine = next((a for a in ctx.get("appointments", []) if a["id"] == req["appointment"]), None)
+            if mine:                                # "move it to 4pm": a time and no day is the same day
+                d0 = d1 = mine["start"][:10]
         if not d0 and d1:
             d0 = d1
         if d0 and not d1:

@@ -153,3 +153,17 @@ def test_out_from_a_time_runs_to_closing_whatever_part_of_the_day_the_model_pick
     out = C.check(ctx, {**raw, "day_part": "morning", "earliest_time": "", "latest_time": "11:00"},
                   "Bay 2 is closed Wednesday until 11", [])
     assert out["request"]["part"] == {"name": "00:00-11:00", "from": "00:00", "to": "11:00"}
+
+
+def test_a_move_to_a_time_with_no_day_keeps_the_appointments_day():
+    from app.enduser import chat as C
+    ctx = {"today": "2026-03-01", "staff": [], "resources": [], "types": [{"type": "cleaning", "bookable": True}],
+           "customers": [{"id": "c1", "name": "Anna Berg", "email": "x@example.com"}],
+           "appointments": [{"id": "a1", "customer": "c1", "type": "cleaning", "start": "2026-03-04T10:00",
+                             "end": "2026-03-04T10:45"}]}
+    raw = {"kind": "move", "customer": "c1", "customer_words": "Anna Berg", "appointment": "a1", "day_part": "any",
+           "earliest_time": "16:00", "from_day": "", "to_day": ""}
+    out = C.check(ctx, raw, "Push Anna Berg's cleaning on the 4th to 4pm or later", [])
+    assert out["status"] == "ready" and (out["request"]["from_day"], out["request"]["to_day"]) == ("2026-03-04",) * 2
+    out = C.check(ctx, {**raw, "earliest_time": ""}, "Move Anna Berg's cleaning", [])
+    assert [q["question"] for q in out["questions"]] == ["Which day or days?"]      # no time either: asked
