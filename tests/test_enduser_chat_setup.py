@@ -165,6 +165,9 @@ def test_a_move_to_a_time_with_no_day_keeps_the_appointments_day():
            "earliest_time": "16:00", "from_day": "", "to_day": ""}
     out = C.check(ctx, raw, "Push Anna Berg's cleaning on the 4th to 4pm or later", [])
     assert out["status"] == "ready" and (out["request"]["from_day"], out["request"]["to_day"]) == ("2026-03-04",) * 2
+    asked = {"questions": [{"about": "when", "question": "Which day should the cleaning move to?", "options": []}]}
+    out = C.check(ctx, {**raw, **asked}, "Push Anna Berg's cleaning on the 4th to 4pm or later", [])
+    assert out["status"] == "ready", out                       # the model's own day question: settled, not asked
     out = C.check(ctx, {**raw, "earliest_time": ""}, "Move Anna Berg's cleaning", [])
     assert [q["question"] for q in out["questions"]] == ["Which day or days?"]      # no time either: asked
 

@@ -520,6 +520,8 @@ def check(ctx: Dict[str, Any], raw: Dict[str, Any], text: str, answers: List[Dic
             mine = next((a for a in ctx.get("appointments", []) if a["id"] == req["appointment"]), None)
             if mine:                                # "move it to 4pm": a time and no day is the same day
                 d0 = d1 = mine["start"][:10]
+                model_qs = [q for q in model_qs if not re.search(r"\b(day|days|date|when)\b", (
+                    q.get("about", "") + " " + q.get("question", "")).lower())]   # settled here: not asked
         if not d0 and d1:
             d0 = d1
         if d0 and not d1:
