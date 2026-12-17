@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import uuid
@@ -215,11 +216,25 @@ def _fixed_in(sched: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [x for x in _slots(sched["request"]) if not str(x.get("id", "")).startswith("a-")]
 
 
+def _active(bid: uuid.UUID, rules: List[Dict[str, Any]], sched: Dict[str, Any], setup) -> List[str]:
+    """The rules that constrain this week (a rule about a type or place with nothing there that week doesn't)."""
+    business, staff, rooms, hours = setup
+    known = S.known_names(hours, rooms, store.appointments(bid, None, None, False))
+    send, _ = S.split_rules([r for r in rules if not str(r.get("id", "")).startswith(S.ABSENCE)],
+                            sched["request"], known)
+    return sorted(json.dumps(r, sort_keys=True) for r in send)
+
+
 def outdated(bid: uuid.UUID, sched: Dict[str, Any], setup, rs: Optional[Dict[str, Any]]) -> List[str]:
-    """Why a published schedule no longer follows the business's rules or hours ([] = it does)."""
+    """Why a published schedule no longer follows the business's rules or hours ([] = it does). A new rules version
+    counts only when it changes a rule that applies that week (e.g. "every whitening needs a hygienist" changes
+    nothing in a week with no whitening)."""
     why = []
     if (rs["id"] if rs else None) != sched.get("rule_set_id"):
-        why.append("rules")
+        old = store.rule_set_by_id(bid, sched.get("rule_set_id"))
+        if _active(bid, rs["rules"] if rs else [], sched, setup) != _active(bid, old["rules"] if old else [], sched,
+                                                                             setup):
+            why.append("rules")
     if {_key(x) for x in _fixed_now(bid, sched, setup)} != {_key(x) for x in _fixed_in(sched)}:
         why.append("hours")
     return why
@@ -250,6 +265,18 @@ def _rule_changes(old: List[Dict[str, Any]], new: List[Dict[str, Any]]) -> List[
 
 def repair_to_current(bid: uuid.UUID, sched: Dict[str, Any], setup) -> Tuple[str, Optional[uuid.UUID], List[str]]:
     """A booked week: the current rules and hours applied by repair (fewest changed assignments)."""
+    rs = store.rule_set(bid)
+    status, req, result, words = repair_plan(bid, sched, setup)
+    if status != "built" or req is None:
+        return status, None, words
+    sid = store.save_schedule(bid, sched["from"], sched["to"], rs["id"] if rs else None, "draft", req, result)
+    return "built", sid, []
+
+
+def repair_plan(bid: uuid.UUID, sched: Dict[str, Any], setup):
+    """The repair that brings a booked week to the current rules and `setup`'s hours, not saved: (status, request,
+    result, words); ("built", None, None, []) when nothing changes. Used by "apply to future weeks" and, with the
+    hours as they would be, by a chat preview."""
     from app.enduser.appointments_api import _repair
     business, staff, rooms, hours = setup
     rs = store.rule_set(bid)
@@ -276,19 +303,21 @@ def repair_to_current(bid: uuid.UUID, sched: Dict[str, Any], setup) -> Tuple[str
     old_rules = [r for r in expanded.get("rules", []) if not str(r.get("id", "")).startswith(S.ABSENCE)]
     changes = _rule_changes(old_rules, new_rules) + changes
     if not changes:
-        return "built", None, []
+        return "built", None, None, []
     req, rows = {**expanded, "rules": old_rules + absent}, sched["result"].get("schedule", [])
     result: Dict[str, Any] = {}
+    changed: List[Dict[str, Any]] = []
     for n in range(0, len(changes), MAX_CHANGES):
         chunk = changes[n:n + MAX_CHANGES]
         try:
             result = _repair({"request": req, "result": {"schedule": rows}}, chunk, req["rules"])
         except Exception as exc:  # noqa: BLE001
-            return "error", None, [getattr(exc, "message", None) or str(exc)[:300]]
+            return "error", None, None, [getattr(exc, "message", None) or str(exc)[:300]]
         if result.get("status") == "conflict":
             c = result.get("conflicts") or {}
-            return "conflict", None, S.say(bid, c.get("words", [])) or ["the rules can't all hold"]
+            return "conflict", None, None, S.say(bid, c.get("words", [])) or ["the rules can't all hold"]
         rows = result.get("schedule", [])
+        changed += result.get("changes", [])
         for c in chunk:                                   # the request as the repair left it, for the next chunk
             (kind, v), = c.items()
             if kind == "remove_slot":
@@ -301,9 +330,8 @@ def repair_to_current(bid: uuid.UUID, sched: Dict[str, Any], setup) -> Tuple[str
                 req = {**req, "rules": req["rules"] + [v]}
             elif kind == "replace_rule":
                 req = {**req, "rules": [v if r.get("id") == v["id"] else r for r in req["rules"]]}
-    sid = store.save_schedule(bid, sched["from"], sched["to"], rs["id"] if rs else None, "draft", req,
-                              {**sched["result"], **{k: v for k, v in result.items() if k != "applied"}})
-    return "built", sid, []
+    return "built", req, {**sched["result"], **{k: v for k, v in result.items() if k != "applied"},
+                          "changes": changed}, []
 
 
 def apply_future(bid: uuid.UUID) -> List[Dict[str, Any]]:

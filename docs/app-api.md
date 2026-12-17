@@ -359,6 +359,52 @@ role can't change yet: Every cleaning needs 1 hygienist. Change who does that wo
 again." Nothing to change: `cant`, "Nothing to change: Hanna already has that." The ref stays the same on a rename,
 so rules keep naming them.
 
+**Services and their hours** (`kind: "setup"`): a new service ("we now offer whitening, 60 minutes, weekdays 9 to
+12, in Chair 1 and 2, done by a hygienist"), or a change to one: its length, days, hours or rooms ("cleanings are
+now 30 minutes", "we also take cleanings on Saturdays", "no more cleanings on Tuesdays", "exams now run
+10:00-10:45", "whitening in either chair now"). A name the business has is a change; a new name is a new service.
+What a new service is missing is asked, each question with options (typed text works too):
+
+```
+POST /app/v1/chat  {"text": "add a new service: whitening"}
+200 {"kind": "setup", "status": "needs_answers", "questions": [
+      {"id": "q1", "about": "whitening", "question": "How long is one whitening?", "options": ["30 minutes", "45 minutes", "60 minutes"]},
+      {"id": "q2", "about": "whitening", "question": "When can a whitening be booked? (days and hours, e.g. Mon-Fri 09:00-17:00)", "options": ["Mon-Fri 13:00-17:00"]},
+      {"id": "q3", "about": "whitening", "question": "Where is a whitening done?", "options": ["Chair 1", "Chair 2", "Any of them"]},
+      {"id": "q4", "about": "whitening", "question": "Who does a whitening?", "options": ["dentist", "hygienist", "Anyone"]}]}
+
+POST /app/v1/chat/answer  {"proposal_id": "...", "answers": [{"question_id": "q1", "answer": "an hour"},
+    {"question_id": "q2", "answer": "Tue-Thu 2pm-6pm"}, {"question_id": "q3", "answer": "Chair 2"}, {"question_id": "q4", "answer": "Anyone"}]}
+200 {"kind": "setup", "status": "ready",
+     "setup": ["Add a new service: whitening, bookable Tue-Thu 14:00-18:00, 60 min, in Chair 2, done by anyone on your staff."],
+     "words": "Add a new service: whitening, bookable Tue-Thu 14:00-18:00, 60 min, in Chair 2, done by anyone on your staff. Nobody is emailed.", "emails": []}
+```
+
+"Done by a hygienist" adds the rule "Every whitening needs 1 hygienist" on Confirm (a role nobody has yet is said:
+"Nobody on your staff is a nurse yet: a whitening can't be booked until someone is."). The new service can be
+booked at once. Real previews of changes:
+
+```
+"cleanings are now 30 minutes"   -> "Cleaning hours: Mon-Fri 13:00-17:00, 45 min, in Chair 1, Chair 2 -> Mon-Fri 13:00-17:00, 30 min, in Chair 1, Chair 2. Booked cleanings keep their length; new ones take 30 min. Nobody is emailed."
+"no more cleanings on Tuesdays"  -> "Cleaning hours: Mon-Fri 13:00-17:00, 30 min, in Chair 1, Chair 2 -> Mon, Wed, Thu, Fri 13:00-17:00, 30 min, in Chair 1, Chair 2. Already booked outside the new hours (they stay as booked): Anna Test's Tue 3 Mar 13:00 cleaning. Nobody is emailed."
+"exams now run 10:00-10:45" (fixed hours, a week with bookings)
+                                 -> "Exam hours: Mon-Fri 09:00-09:45 in Chair 1 (fixed: every week) -> Mon-Fri 10:00-10:45 in Chair 1 (fixed: every week). From the week of Mon 2 Mar (the week already running keeps its hours): changes: Mon 2 Mar 10:00 exam (Chair 1): now Dr. Lee; ... Nobody is emailed."
+"exams now run 10:00-10:45" (a week with no bookings)
+                                 -> "... From the week of Mon 2 Mar (the week already running keeps its hours): 1 week without bookings rebuilt quietly; nobody's booked work changes. Nobody is emailed."
+```
+
+Bookable hours (where customers are placed) change only future placing: bookings already made stay where they
+are, and those now outside the hours are listed. Fixed hours (slots that run every week) are applied on Confirm to
+the published weeks starting after today, as "Apply to future weeks" does: weeks with bookings are repaired
+exactly as previewed (the staff whose shifts change are emailed, listed in `emails`), weeks without bookings are
+rebuilt quietly in the background (`GET /app/v1/future` shows `applying` until done). A week that can't take the
+new hours: `cant`, "Exam's hours can't change yet: the week of Mon 9 Mar: <why>. Change a rule or who works then,
+then ask again." Other `cant` replies: "Nothing to change: cleaning already has that.", "That would leave cleaning
+with no days: removing a service or its hours altogether isn't possible in chat yet." Rooms the words don't name
+clearly are asked ("Where is a cleaning done?"); with several hours for one service and a change of when or where,
+"Which cleaning hours?" lists them plus "All of them". 409 `changed` on confirm: the hours (or the rules) changed
+since the preview; nothing was done.
+
 ### Chat history
 
 Every request is kept (text, questions and answers, the latest reply) until the owner deletes it or their account.

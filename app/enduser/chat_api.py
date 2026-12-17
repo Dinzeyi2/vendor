@@ -20,6 +20,7 @@ schedule the confirm saves. Cancel and absence proposals hold the repaired sched
 that, or refuses (409 changed) if the published schedule changed meanwhile. Add and move are checked again
 against the schedule as it is at confirm time.
 """
+import logging
 import uuid
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
@@ -36,6 +37,7 @@ from app.enduser.api import AppError, _db, _id, ai_call, router, signed_in
 from app.errors import OperationError
 from app.scheduling import rules as R
 
+log = logging.getLogger(__name__)
 UPCOMING_DAYS = 120
 MAX_MOVED = 30           # an absence's slots checked one by one at most
 
@@ -51,9 +53,13 @@ def context(bid: uuid.UUID, setup) -> Dict[str, Any]:
     types = []
     for t in sorted({h["type"] for h in hours}):
         b = [h for h in hours if h["type"] == t and h.get("kind") == "bookable"]
+        f = [h for h in hours if h["type"] == t and h.get("kind", "fixed") == "fixed"]
         types.append({"type": t, "bookable": bool(b),
                       **({"length_minutes": b[0]["length_minutes"],
-                          "hours": "; ".join(f"{R._days(h['days'])} {h['from']}-{h['to']}" for h in b)} if b else {})})
+                          "hours": "; ".join(f"{R._days(h['days'])} {h['from']}-{h['to']}" for h in b)} if b else {}),
+                      **({"fixed": "; ".join(f"{R._days(h['days'])} " + ", ".join(f"{x['start']}-{x['end']}"
+                                                                                   for x in h["times"]) for h in f)}
+                         if f else {})})
     people = {}
     for a in sorted(_db(store.appointments, bid, None, None, False), key=lambda a: a["start"]):
         for c in a.get("customers", []):
@@ -80,6 +86,7 @@ def context(bid: uuid.UUID, setup) -> Dict[str, Any]:
                       "staff": [names.get(r["person"], r["person"]) for r in rows if r["slot"] == S.slot_id(a["id"])],
                       "room": (rooms_by.get(a.get("room_id")) or {}).get("name")})
     return {"today": today.isoformat(), "time_zone": business["time_zone"], "types": types,
+            "hours": hours_refs(hours, rooms),
             "staff": [{"id": s["ref"], "name": s["name"], "skills": s["skills"],
                        **({"email": s["email"]} if s.get("email") else {})} for s in staff if s["active"]],
             "resources": [{"id": r["ref"], "name": r["name"], **({"type": r["type"]} if r.get("type") else {}),
@@ -88,6 +95,20 @@ def context(bid: uuid.UUID, setup) -> Dict[str, Any]:
 
 
 # -- shared helpers ------------------------------------------------------------------------------------------
+def hours_refs(hours: List[Dict[str, Any]], rooms) -> List[Dict[str, Any]]:
+    """The hours with rooms named by ref (as the chat and its proposals see them)."""
+    ref = {r["id"]: r["ref"] for r in rooms}
+    return [{**h, "room_ids": [ref.get(i, i) for i in h["room_ids"]]} if h.get("kind") == "bookable" else
+            {**h, "room_id": ref.get(h.get("room_id"), h.get("room_id"))} for h in hours]
+
+
+def hours_ids(hours: List[Dict[str, Any]], rooms) -> List[Dict[str, Any]]:
+    """hours_refs reversed: what PUT /hours stores."""
+    rid = {r["ref"]: r["id"] for r in rooms}
+    return [{**h, "room_ids": [rid.get(i, i) for i in h["room_ids"]]} if h.get("kind") == "bookable" else
+            {**h, "room_id": rid.get(h.get("room_id"), h.get("room_id"))} for h in hours]
+
+
 def _customer(ctx: Dict[str, Any], ref: Dict[str, Any]) -> Dict[str, Any]:
     if ref.get("new"):
         return {"email": ref["email"], **({"name": ref["name"]} if ref.get("name") else {})}
@@ -284,11 +305,14 @@ def _pending(bid: uuid.UUID, setup, req: Dict[str, Any]):
     edits = {o["staff"]: o for o in ops if o["op"] == "edit_staff"}
     staff = [{**s, **{k: v for k, v in edits[s["ref"]].items() if k in ("name", "email", "skills")}}
              if s["ref"] in edits else s for s in staff]
-    ops = [o for o in ops if o["op"] == "add_staff"] + list(edits.values())
+    for o in ops:
+        if o["op"] == "hours":
+            hours = hours_ids(o["hours"], rooms)
+    ops = [o for o in ops if o["op"] == "add_staff"] + list(edits.values()) + [o for o in ops if o["op"] == "hours"]
     if not any(o["op"] == "add_staff" for o in ops):
         return ops, (business, staff, rooms, hours), req
     new = [{"id": f"new:{o['ref']}", "ref": o["ref"], "name": o["name"], "email": o.get("email"),
-            "skills": o["skills"], "active": True} for o in ops]
+            "skills": o["skills"], "active": True} for o in ops if o["op"] == "add_staff"]
     req = {**req, "_people": S.people(new)}
     if req.get("new_staff") is not None:
         req["staff"] = ops[req["new_staff"]]["ref"]
@@ -301,6 +325,9 @@ def setup_words(ops: List[Dict[str, Any]], staff) -> List[str]:
     for o in ops:
         if o["op"] == "edit_staff":
             out += _edit_words(o, known)
+            continue
+        if o["op"] == "hours":
+            out += o["words"]
             continue
         new_roles = [s for s in o["skills"] if s not in known]
         role = ", ".join(o["skills"]) + (f" (new role{'s' if len(new_roles) > 1 else ''}: no rule mentions "
@@ -376,6 +403,8 @@ def propose_setup(bid, setup, ctx, req) -> Dict[str, Any]:
     business, staff, rooms, hours = setup
     out: Dict[str, Any] = {"status": "ready", "kind": "setup", "words": "", "emails": []}
     for o in req.get("setup") or []:
+        if o["op"] == "hours":
+            return _propose_hours(bid, setup, o)
         if o["op"] != "edit_staff" or "skills" not in o:
             continue
         weeks, why = _role_change(bid, setup, o["staff"], o["skills"])
@@ -388,6 +417,88 @@ def propose_setup(bid, setup, ctx, req) -> Dict[str, Any]:
         out.update({"_weeks": weeks, "changes": changes,
                     "emails": _emails(staff, touched, []),
                     "words": f"Changes: {'; '.join(changes)}." if changes else "Nobody's work changes."})
+    return out
+
+
+def _outside(a: Dict[str, Any], hours: List[Dict[str, Any]]) -> bool:
+    """Is a booked appointment outside its type's bookable hours (day, time or room)?"""
+    s, e = datetime.fromisoformat(a["start"]), datetime.fromisoformat(a["end"])
+    day = R.DAYS[s.weekday()]
+    for h in hours:
+        if h.get("kind") != "bookable" or h["type"] != a["type"] or day not in h["days"]:
+            continue
+        if a.get("room_id") and a["room_id"] not in h["room_ids"]:
+            continue
+        if h["from"] <= s.strftime("%H:%M") and (e.strftime("%H:%M") <= h["to"] or h["to"] == "24:00" or
+                                                  e.date() > s.date() and e.strftime("%H:%M") == "00:00"):
+            return False
+    return True
+
+
+def _propose_hours(bid: uuid.UUID, setup, o: Dict[str, Any]) -> Dict[str, Any]:
+    """A new service or new hours for one, as they will be: refused with why if the hours don't hold; booked
+    appointments outside the new bookable hours are listed (they stay as booked); fixed hours that change are
+    applied to the published weeks starting after today, each booked week previewed with the repair's changes and
+    who is told (a week that can't take them: refused with why), the others rebuilt quietly after Confirm."""
+    from app.enduser import horizon as H
+    business, staff, rooms, hours = setup
+    t = o["type"]
+    try:
+        S.check_hours(hours, {r["id"] for r in rooms})
+    except OperationError as exc:
+        return {"status": "cant", "kind": "setup", "words": f"Those hours don't work: {exc}."}
+    rs = _db(store.rule_set, bid)
+    out: Dict[str, Any] = {"status": "ready", "kind": "setup", "words": "", "emails": [],
+                           "_rules_was": str(rs["id"]) if rs else None}
+    words: List[str] = []
+    now = P.now_local(business["time_zone"]).replace(tzinfo=None)
+    booked = [a for a in _db(store.appointments, bid, now.date(), None)
+              if a["type"] == t and datetime.fromisoformat(a["start"]) >= now]
+    if any(h.get("kind") == "bookable" for h in o["hours"] if h["type"] == t):
+        off = [a for a in booked if _outside(a, hours)]
+        if off:
+            words.append(f"Already booked outside the new hours (they stay as booked): " + "; ".join(
+                f"{_cname(a['customers'][0]) if a.get('customers') else 'A'}'s {P._fmt(datetime.fromisoformat(a['start']))}"
+                f" {t}" for a in off) + ".")
+    fixed_was = [h for h in o["hours_was"] if h["type"] == t and h.get("kind", "fixed") == "fixed"]
+    fixed_now = [h for h in o["hours"] if h["type"] == t and h.get("kind", "fixed") == "fixed"]
+    if fixed_was != fixed_now:
+        today = now.date()
+        weeks, quiet, first = [], 0, None
+        for sid in _db(store.published_schedules, bid, today + timedelta(days=1)):
+            sched = _db(store.schedule, bid, sid)
+            if _d(sched["from"]) <= today or "hours" not in _db(H.outdated, bid, sched, setup, rs):
+                continue
+            first = first or _d(sched["from"])
+            f0, f1 = _d(sched["from"]), _d(sched["to"])
+            if not (any(str(x.get("id", "")).startswith("a-") for x in sched["request"].get("slots", [])) or
+                    _db(store.absences, bid, f0, f1)):
+                quiet += 1
+                continue
+            status, req2, res, why = _db(H.repair_plan, bid, sched, setup)
+            if status != "built":
+                return {"status": "cant", "kind": "setup",
+                        "words": f"{t.capitalize()}'s hours can't change yet: the week of {f0:%a} {f0.day} {f0:%b}: "
+                                 f"{'; '.join(why)}. Change a rule or who works then, then ask again."}
+            if req2 is None:
+                continue
+            rows = sched["result"].get("schedule", [])
+            new_rows = res.get("schedule", [])
+            weeks.append({"schedule_id": str(sched["id"]), "from": str(sched["from"]), "request": req2,
+                          "rule_set_id": str(rs["id"]) if rs else None,
+                          "result": {**res, "changes": [{"words": w} for w in
+                                                        S.say(bid, [c["words"] for c in res.get("changes", [])])]},
+                          "touched": sorted(_touched(rows, new_rows))})
+        changes = [c["words"] for w in weeks for c in w["result"]["changes"]]
+        if first is None:
+            words.append("No published week changes (the week already running keeps its hours).")
+        else:
+            words.append(f"From the week of {first:%a} {first.day} {first:%b} (the week already running keeps its hours): " +
+                         (f"{quiet} week{'s' if quiet != 1 else ''} without bookings rebuilt quietly; " if quiet else "")
+                         + (f"changes: {'; '.join(changes)}." if changes else "nobody's booked work changes."))
+        out.update({"_weeks": weeks, "_rebuild": bool(quiet), "changes": changes,
+                    "emails": _emails(staff, {p for w in weeks for p in w["touched"]}, [])})
+    out["words"] = " ".join(words)
     return out
 
 
@@ -982,7 +1093,15 @@ def _confirm_setup(bid: uuid.UUID, p: Dict[str, Any], prop: Dict[str, Any]) -> D
     given the new role, and a new name or email on their shift events at once."""
     from app.enduser import api
     edits = [o for o in prop.get("_setup") or [] if o["op"] == "edit_staff"]
+    hours_ops = [o for o in prop.get("_setup") or [] if o["op"] == "hours"]
     staff = _db(store.list_items, "staff", bid)
+    rooms = _db(store.list_items, "rooms", bid)
+    rs = _db(store.rule_set, bid)
+    for o in hours_ops:
+        if hours_refs(_db(store.hours, bid), rooms) != o["hours_was"]:
+            raise AppError(409, "changed", "your hours changed since this was proposed; nothing was done, ask again")
+        if o["roles"] and (str(rs["id"]) if rs else None) != prop.get("_rules_was"):
+            raise AppError(409, "changed", "your rules changed since this was proposed; nothing was done, ask again")
     for o in edits:
         s = next((x for x in staff if x["ref"] == o["staff"]), None)
         if s is None or any((s.get(k) or None) != (o["was"].get(k) or None) for k in ("name", "email")) or \
@@ -999,6 +1118,15 @@ def _confirm_setup(bid: uuid.UUID, p: Dict[str, Any], prop: Dict[str, Any]) -> D
     if not _db(store.use_proposal, bid, p["id"]):
         raise AppError(409, "used", "this request was already confirmed")
     today = P.now_local(_db(store.business, bid)["time_zone"]).date()
+    for o in hours_ops:
+        _db(store.set_hours, bid, S.check_hours(hours_ids(o["hours"], rooms), {r["id"] for r in rooms}))
+        if o["roles"]:
+            from app.scheduling import translate as T
+            have = rs["rules"] if rs else []
+            ids = T._ids(have, len(o["roles"]))
+            _db(store.save_rule_set, bid, have + [{"id": i, "rule": "requires", "slot_type": o["type"], "count": 1,
+                                                  "skill": r} for i, r in zip(ids, o["roles"])],
+                f"{o['type']}: done by " + " and ".join(o["roles"]))
     republish = False
     for o in edits:
         s = next(x for x in staff if x["ref"] == o["staff"])
@@ -1012,14 +1140,38 @@ def _confirm_setup(bid: uuid.UUID, p: Dict[str, Any], prop: Dict[str, Any]) -> D
     for i, w in enumerate(weeks):
         if i:
             _wait_free(bid)
-        sid = _db(store.save_schedule, bid, w["from"], (_db(store.schedule, bid, _id(w["schedule_id"])) or {})["to"],
-                  (_db(store.schedule, bid, _id(w["schedule_id"])) or {}).get("rule_set_id"), "draft", w["request"],
+        old = _db(store.schedule, bid, _id(w["schedule_id"])) or {}
+        sid = _db(store.save_schedule, bid, w["from"], old["to"],
+                  w["rule_set_id"] if "rule_set_id" in w else old.get("rule_set_id"), "draft", w["request"],
                   w["result"])
         jobs.append(_db(publish.start, bid, sid, "repair"))
     if republish:
         api._republish_now(bid)                      # their shift events: the new name or address at once
+    if prop.get("_rebuild"):
+        _apply_later(bid)                            # the weeks without bookings: rebuilt quietly
     return {"scheduled": bool(weeks), "job_ids": [str(j) for j in jobs if j], "changes": prop.get("changes", []),
             "words": "", "emails": prop["emails"], "emails_words": email_words(prop["emails"])}
+
+
+def _apply_later(bid: uuid.UUID) -> None:
+    """"Apply to future weeks" in the background once the calendars are free (the weeks just repaired are then up
+    to date, so only the weeks without bookings are rebuilt); GET /future shows it running."""
+    import threading
+    from app.enduser import horizon as H
+    from app.enduser import horizon_api as HA
+    with HA._lock:
+        HA._applying.add(bid)
+
+    def go() -> None:
+        try:
+            _wait_free(bid)
+            H.apply_future(bid)
+        except Exception:  # noqa: BLE001 - the weeks stay listed in needs-you as following the old hours
+            log.exception("applying new hours to future weeks failed")
+        finally:
+            with HA._lock:
+                HA._applying.discard(bid)
+    threading.Thread(target=go, daemon=True, name=f"apply-hours-{bid}").start()
 
 
 def _wait_free(bid: uuid.UUID, seconds: int = 300) -> None:

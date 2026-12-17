@@ -251,7 +251,8 @@
     },
     {
      "type": "exam",
-     "bookable": false
+     "bookable": false,
+     "fixed": "Mon-Fri 09:00-09:45"
     },
     {
      "type": "whitening",
@@ -413,6 +414,58 @@
      "name": "X-ray machine",
      "type": "machine",
      "location": "Downtown"
+    }
+   ],
+   "hours": [
+    {
+     "kind": "fixed",
+     "type": "exam",
+     "room_id": "downtown-1",
+     "days": [
+      "MO",
+      "TU",
+      "WE",
+      "TH",
+      "FR"
+     ],
+     "times": [
+      {
+       "start": "09:00",
+       "end": "09:45"
+      }
+     ]
+    },
+    {
+     "kind": "bookable",
+     "type": "cleaning",
+     "room_ids": [
+      "downtown-1",
+      "downtown-2"
+     ],
+     "days": [
+      "MO",
+      "TU",
+      "WE",
+      "TH",
+      "FR"
+     ],
+     "from": "15:00",
+     "to": "17:00",
+     "length_minutes": 45
+    },
+    {
+     "kind": "bookable",
+     "type": "whitening",
+     "room_ids": [
+      "downtown-1"
+     ],
+     "days": [
+      "TU",
+      "TH"
+     ],
+     "from": "09:00",
+     "to": "12:00",
+     "length_minutes": 60
     }
    ]
   },
@@ -2671,6 +2724,923 @@
    "expect": {
     "status": "needs_answers",
     "asks_about": "who is zed"
+   }
+  },
+  {
+   "id": "ap-svc-add-full",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "We now offer fluoride treatment: 20 minutes, Mondays and Wednesdays 10 to 12, in Downtown 1, done by a hygienist",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "setup",
+     "setup": [
+      {
+       "op": "hours",
+       "type": "fluoride treatment",
+       "new": true,
+       "hours_was": [
+        {
+         "kind": "fixed",
+         "type": "exam",
+         "room_id": "downtown-1",
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "times": [
+          {
+           "start": "09:00",
+           "end": "09:45"
+          }
+         ]
+        },
+        {
+         "kind": "bookable",
+         "type": "cleaning",
+         "room_ids": [
+          "downtown-1",
+          "downtown-2"
+         ],
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "from": "15:00",
+         "to": "17:00",
+         "length_minutes": 45
+        },
+        {
+         "kind": "bookable",
+         "type": "whitening",
+         "room_ids": [
+          "downtown-1"
+         ],
+         "days": [
+          "TU",
+          "TH"
+         ],
+         "from": "09:00",
+         "to": "12:00",
+         "length_minutes": 60
+        }
+       ],
+       "hours": [
+        {
+         "kind": "fixed",
+         "type": "exam",
+         "room_id": "downtown-1",
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "times": [
+          {
+           "start": "09:00",
+           "end": "09:45"
+          }
+         ]
+        },
+        {
+         "kind": "bookable",
+         "type": "cleaning",
+         "room_ids": [
+          "downtown-1",
+          "downtown-2"
+         ],
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "from": "15:00",
+         "to": "17:00",
+         "length_minutes": 45
+        },
+        {
+         "kind": "bookable",
+         "type": "whitening",
+         "room_ids": [
+          "downtown-1"
+         ],
+         "days": [
+          "TU",
+          "TH"
+         ],
+         "from": "09:00",
+         "to": "12:00",
+         "length_minutes": 60
+        },
+        {
+         "kind": "bookable",
+         "type": "fluoride treatment",
+         "room_ids": [
+          "downtown-1"
+         ],
+         "days": [
+          "MO",
+          "WE"
+         ],
+         "from": "10:00",
+         "to": "12:00",
+         "length_minutes": 20
+        }
+       ],
+       "roles": [
+        "hygienist"
+       ],
+       "words": [
+        "Add a new service: fluoride treatment, bookable Mon, Wed 10:00-12:00, 20 min, in Downtown 1, done by a hygienist."
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "ap-svc-add-asks",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Add a new service: fluoride treatment",
+   "expect": {
+    "status": "needs_answers",
+    "asks_about": "how long"
+   }
+  },
+  {
+   "id": "ap-svc-edit-length",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Cleanings are now 30 minutes",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "setup",
+     "setup": [
+      {
+       "op": "hours",
+       "type": "cleaning",
+       "new": false,
+       "hours_was": [
+        {
+         "kind": "fixed",
+         "type": "exam",
+         "room_id": "downtown-1",
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "times": [
+          {
+           "start": "09:00",
+           "end": "09:45"
+          }
+         ]
+        },
+        {
+         "kind": "bookable",
+         "type": "cleaning",
+         "room_ids": [
+          "downtown-1",
+          "downtown-2"
+         ],
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "from": "15:00",
+         "to": "17:00",
+         "length_minutes": 45
+        },
+        {
+         "kind": "bookable",
+         "type": "whitening",
+         "room_ids": [
+          "downtown-1"
+         ],
+         "days": [
+          "TU",
+          "TH"
+         ],
+         "from": "09:00",
+         "to": "12:00",
+         "length_minutes": 60
+        }
+       ],
+       "hours": [
+        {
+         "kind": "fixed",
+         "type": "exam",
+         "room_id": "downtown-1",
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "times": [
+          {
+           "start": "09:00",
+           "end": "09:45"
+          }
+         ]
+        },
+        {
+         "kind": "bookable",
+         "type": "cleaning",
+         "room_ids": [
+          "downtown-1",
+          "downtown-2"
+         ],
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "from": "15:00",
+         "to": "17:00",
+         "length_minutes": 30
+        },
+        {
+         "kind": "bookable",
+         "type": "whitening",
+         "room_ids": [
+          "downtown-1"
+         ],
+         "days": [
+          "TU",
+          "TH"
+         ],
+         "from": "09:00",
+         "to": "12:00",
+         "length_minutes": 60
+        }
+       ],
+       "roles": [],
+       "words": [
+        "Cleaning hours: Mon-Fri 15:00-17:00, 45 min, in Downtown 1, Downtown 2 -> Mon-Fri 15:00-17:00, 30 min, in Downtown 1, Downtown 2.",
+        "Booked cleanings keep their length; new ones take 30 min."
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "ap-svc-edit-add-day",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "We also do cleanings on Saturdays",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "setup",
+     "setup": [
+      {
+       "op": "hours",
+       "type": "cleaning",
+       "new": false,
+       "hours_was": [
+        {
+         "kind": "fixed",
+         "type": "exam",
+         "room_id": "downtown-1",
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "times": [
+          {
+           "start": "09:00",
+           "end": "09:45"
+          }
+         ]
+        },
+        {
+         "kind": "bookable",
+         "type": "cleaning",
+         "room_ids": [
+          "downtown-1",
+          "downtown-2"
+         ],
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "from": "15:00",
+         "to": "17:00",
+         "length_minutes": 45
+        },
+        {
+         "kind": "bookable",
+         "type": "whitening",
+         "room_ids": [
+          "downtown-1"
+         ],
+         "days": [
+          "TU",
+          "TH"
+         ],
+         "from": "09:00",
+         "to": "12:00",
+         "length_minutes": 60
+        }
+       ],
+       "hours": [
+        {
+         "kind": "fixed",
+         "type": "exam",
+         "room_id": "downtown-1",
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "times": [
+          {
+           "start": "09:00",
+           "end": "09:45"
+          }
+         ]
+        },
+        {
+         "kind": "bookable",
+         "type": "cleaning",
+         "room_ids": [
+          "downtown-1",
+          "downtown-2"
+         ],
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR",
+          "SA"
+         ],
+         "from": "15:00",
+         "to": "17:00",
+         "length_minutes": 45
+        },
+        {
+         "kind": "bookable",
+         "type": "whitening",
+         "room_ids": [
+          "downtown-1"
+         ],
+         "days": [
+          "TU",
+          "TH"
+         ],
+         "from": "09:00",
+         "to": "12:00",
+         "length_minutes": 60
+        }
+       ],
+       "roles": [],
+       "words": [
+        "Cleaning hours: Mon-Fri 15:00-17:00, 45 min, in Downtown 1, Downtown 2 -> Mon-Sat 15:00-17:00, 45 min, in Downtown 1, Downtown 2."
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "ap-svc-edit-remove-day",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "No more whitening on Thursdays",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "setup",
+     "setup": [
+      {
+       "op": "hours",
+       "type": "whitening",
+       "new": false,
+       "hours_was": [
+        {
+         "kind": "fixed",
+         "type": "exam",
+         "room_id": "downtown-1",
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "times": [
+          {
+           "start": "09:00",
+           "end": "09:45"
+          }
+         ]
+        },
+        {
+         "kind": "bookable",
+         "type": "cleaning",
+         "room_ids": [
+          "downtown-1",
+          "downtown-2"
+         ],
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "from": "15:00",
+         "to": "17:00",
+         "length_minutes": 45
+        },
+        {
+         "kind": "bookable",
+         "type": "whitening",
+         "room_ids": [
+          "downtown-1"
+         ],
+         "days": [
+          "TU",
+          "TH"
+         ],
+         "from": "09:00",
+         "to": "12:00",
+         "length_minutes": 60
+        }
+       ],
+       "hours": [
+        {
+         "kind": "fixed",
+         "type": "exam",
+         "room_id": "downtown-1",
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "times": [
+          {
+           "start": "09:00",
+           "end": "09:45"
+          }
+         ]
+        },
+        {
+         "kind": "bookable",
+         "type": "cleaning",
+         "room_ids": [
+          "downtown-1",
+          "downtown-2"
+         ],
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "from": "15:00",
+         "to": "17:00",
+         "length_minutes": 45
+        },
+        {
+         "kind": "bookable",
+         "type": "whitening",
+         "room_ids": [
+          "downtown-1"
+         ],
+         "days": [
+          "TU"
+         ],
+         "from": "09:00",
+         "to": "12:00",
+         "length_minutes": 60
+        }
+       ],
+       "roles": [],
+       "words": [
+        "Whitening hours: Tue, Thu 09:00-12:00, 60 min, in Downtown 1 -> Tue 09:00-12:00, 60 min, in Downtown 1."
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "ap-svc-edit-times",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "From now on cleanings can be booked from 2pm to 6pm",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "setup",
+     "setup": [
+      {
+       "op": "hours",
+       "type": "cleaning",
+       "new": false,
+       "hours_was": [
+        {
+         "kind": "fixed",
+         "type": "exam",
+         "room_id": "downtown-1",
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "times": [
+          {
+           "start": "09:00",
+           "end": "09:45"
+          }
+         ]
+        },
+        {
+         "kind": "bookable",
+         "type": "cleaning",
+         "room_ids": [
+          "downtown-1",
+          "downtown-2"
+         ],
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "from": "15:00",
+         "to": "17:00",
+         "length_minutes": 45
+        },
+        {
+         "kind": "bookable",
+         "type": "whitening",
+         "room_ids": [
+          "downtown-1"
+         ],
+         "days": [
+          "TU",
+          "TH"
+         ],
+         "from": "09:00",
+         "to": "12:00",
+         "length_minutes": 60
+        }
+       ],
+       "hours": [
+        {
+         "kind": "fixed",
+         "type": "exam",
+         "room_id": "downtown-1",
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "times": [
+          {
+           "start": "09:00",
+           "end": "09:45"
+          }
+         ]
+        },
+        {
+         "kind": "bookable",
+         "type": "cleaning",
+         "room_ids": [
+          "downtown-1",
+          "downtown-2"
+         ],
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "from": "14:00",
+         "to": "18:00",
+         "length_minutes": 45
+        },
+        {
+         "kind": "bookable",
+         "type": "whitening",
+         "room_ids": [
+          "downtown-1"
+         ],
+         "days": [
+          "TU",
+          "TH"
+         ],
+         "from": "09:00",
+         "to": "12:00",
+         "length_minutes": 60
+        }
+       ],
+       "roles": [],
+       "words": [
+        "Cleaning hours: Mon-Fri 15:00-17:00, 45 min, in Downtown 1, Downtown 2 -> Mon-Fri 14:00-18:00, 45 min, in Downtown 1, Downtown 2."
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "ap-svc-edit-fixed",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Exams now run 10:00-10:45",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "setup",
+     "setup": [
+      {
+       "op": "hours",
+       "type": "exam",
+       "new": false,
+       "hours_was": [
+        {
+         "kind": "fixed",
+         "type": "exam",
+         "room_id": "downtown-1",
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "times": [
+          {
+           "start": "09:00",
+           "end": "09:45"
+          }
+         ]
+        },
+        {
+         "kind": "bookable",
+         "type": "cleaning",
+         "room_ids": [
+          "downtown-1",
+          "downtown-2"
+         ],
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "from": "15:00",
+         "to": "17:00",
+         "length_minutes": 45
+        },
+        {
+         "kind": "bookable",
+         "type": "whitening",
+         "room_ids": [
+          "downtown-1"
+         ],
+         "days": [
+          "TU",
+          "TH"
+         ],
+         "from": "09:00",
+         "to": "12:00",
+         "length_minutes": 60
+        }
+       ],
+       "hours": [
+        {
+         "kind": "fixed",
+         "type": "exam",
+         "room_id": "downtown-1",
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "times": [
+          {
+           "start": "10:00",
+           "end": "10:45"
+          }
+         ]
+        },
+        {
+         "kind": "bookable",
+         "type": "cleaning",
+         "room_ids": [
+          "downtown-1",
+          "downtown-2"
+         ],
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "from": "15:00",
+         "to": "17:00",
+         "length_minutes": 45
+        },
+        {
+         "kind": "bookable",
+         "type": "whitening",
+         "room_ids": [
+          "downtown-1"
+         ],
+         "days": [
+          "TU",
+          "TH"
+         ],
+         "from": "09:00",
+         "to": "12:00",
+         "length_minutes": 60
+        }
+       ],
+       "roles": [],
+       "words": [
+        "Exam hours: Mon-Fri 09:00-09:45 in Downtown 1 (fixed: every week) -> Mon-Fri 10:00-10:45 in Downtown 1 (fixed: every week)."
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "ap-svc-edit-rooms",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Whitening can be done in either chair now",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "setup",
+     "setup": [
+      {
+       "op": "hours",
+       "type": "whitening",
+       "new": false,
+       "hours_was": [
+        {
+         "kind": "fixed",
+         "type": "exam",
+         "room_id": "downtown-1",
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "times": [
+          {
+           "start": "09:00",
+           "end": "09:45"
+          }
+         ]
+        },
+        {
+         "kind": "bookable",
+         "type": "cleaning",
+         "room_ids": [
+          "downtown-1",
+          "downtown-2"
+         ],
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "from": "15:00",
+         "to": "17:00",
+         "length_minutes": 45
+        },
+        {
+         "kind": "bookable",
+         "type": "whitening",
+         "room_ids": [
+          "downtown-1"
+         ],
+         "days": [
+          "TU",
+          "TH"
+         ],
+         "from": "09:00",
+         "to": "12:00",
+         "length_minutes": 60
+        }
+       ],
+       "hours": [
+        {
+         "kind": "fixed",
+         "type": "exam",
+         "room_id": "downtown-1",
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "times": [
+          {
+           "start": "09:00",
+           "end": "09:45"
+          }
+         ]
+        },
+        {
+         "kind": "bookable",
+         "type": "cleaning",
+         "room_ids": [
+          "downtown-1",
+          "downtown-2"
+         ],
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "from": "15:00",
+         "to": "17:00",
+         "length_minutes": 45
+        },
+        {
+         "kind": "bookable",
+         "type": "whitening",
+         "room_ids": [
+          "downtown-1",
+          "downtown-2"
+         ],
+         "days": [
+          "TU",
+          "TH"
+         ],
+         "from": "09:00",
+         "to": "12:00",
+         "length_minutes": 60
+        }
+       ],
+       "roles": [],
+       "words": [
+        "Whitening hours: Tue, Thu 09:00-12:00, 60 min, in Downtown 1 -> Tue, Thu 09:00-12:00, 60 min, in Downtown 1, Downtown 2."
+       ]
+      }
+     ]
+    }
    }
   }
  ]
