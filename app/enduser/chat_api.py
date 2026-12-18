@@ -869,7 +869,7 @@ def _absence_window(bid, req) -> Tuple[datetime, datetime, Optional[Dict[str, An
         w0 = datetime.combine(w0.date(), datetime.strptime(part["from"], "%H:%M").time())
         w1 = (datetime.combine(w1.date(), datetime.min.time()) if part["to"] == "24:00" else
               datetime.combine(w1.date() - timedelta(days=1), datetime.strptime(part["to"], "%H:%M").time()))
-    sched = _db(store.latest_schedule, bid, w0.date(), True)
+    sched = _published(bid, req)(w0.date())     # with the staff this request adds, so they can be away too
     if sched is None:
         return w0, w1, None, [], f"no published schedule covers {P._day(w0.date())} yet: build and publish it first"
     end_of = datetime.combine(_d(sched["to"]) + timedelta(days=1), datetime.min.time())

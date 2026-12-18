@@ -576,7 +576,8 @@ def check(ctx: Dict[str, Any], raw: Dict[str, Any], text: str, answers: List[Dic
             else:
                 cust = {"new": True, "name": name, "email": email}
         elif words:
-            questions.append(_q(words, f"Who is {words}? No customer of yours has that name.",
+            questions.append(_q(words, f"Who is {words}? No customer of yours has that name" + (
+                f", so nothing of theirs is booked to {kind}." if kind in ("move", "cancel") else "."),
                                 [f"{c.get('name') or c['email']} <{c['email']}>" for c in customers[:10]]))
         else:
             questions.append(_q("customer", "Who is the appointment for?", []))
