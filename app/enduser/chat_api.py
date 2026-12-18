@@ -299,6 +299,8 @@ def _pending(bid: uuid.UUID, setup, req: Dict[str, Any]):
             ops.append({**op, "ref": ref})
         elif op["op"] == "service_roles":
             ops.append(_service_roles(bid, setup, op))
+        elif op["op"] in REMOVALS:                 # what goes with it: its hours and the rules about it
+            ops += [op] + _removal_ops(bid, setup, op)
         else:
             ops.append(op)
     if not ops:
@@ -310,7 +312,7 @@ def _pending(bid: uuid.UUID, setup, req: Dict[str, Any]):
     for o in ops:
         if o["op"] == "hours":
             hours = hours_ids(o["hours"], rooms)
-    ops = [o for o in ops if o["op"] == "add_staff"] + list(edits.values()) + \
+    ops = [o for o in ops if o["op"] in MORE] + [o for o in ops if o["op"] == "add_staff"] + list(edits.values()) + \
         [o for o in ops if o["op"] in ("hours", "rules")]
     if not any(o["op"] == "add_staff" for o in ops):
         return ops, (business, staff, rooms, hours), req
@@ -418,6 +420,9 @@ def setup_words(ops: List[Dict[str, Any]], staff) -> List[str]:
         if o["op"] == "edit_staff":
             out += _edit_words(o, known)
             continue
+        if o["op"] in MORE:
+            out.append(more_words(o))
+            continue
         if o["op"] in ("hours", "rules"):
             out += o["words"]
             continue
@@ -498,6 +503,9 @@ def propose_setup(bid, setup, ctx, req) -> Dict[str, Any]:
     same = next((o["same"] for o in ops if o.get("same")), None)
     if same:
         return {"status": "cant", "kind": "setup", "words": same}
+    more = propose_more(bid, setup, ops)
+    if more is not None:
+        return more
     if any(o["op"] in ("hours", "rules") for o in ops):
         return _propose_hours(bid, setup, next((o for o in ops if o["op"] == "hours"), None),
                               next((o for o in ops if o["op"] == "rules"), None))
@@ -548,23 +556,23 @@ def _propose_hours(bid: uuid.UUID, setup, o: Optional[Dict[str, Any]], ro: Optio
     now = P.now_local(business["time_zone"]).replace(tzinfo=None)
     reasons: Set[str] = set()
     if o is not None:
-        t = o["type"]
         try:
             S.check_hours(hours, {r["id"] for r in rooms})
         except OperationError as exc:
             return {"status": "cant", "kind": "setup", "words": f"Those hours don't work: {exc}."}
-        booked = [a for a in _db(store.appointments, bid, now.date(), None)
-                  if a["type"] == t and datetime.fromisoformat(a["start"]) >= now]
-        if any(h.get("kind") == "bookable" for h in o["hours"] if h["type"] == t):
-            off = [a for a in booked if _outside(a, hours)]
-            if off:
-                words.append(f"Already booked outside the new hours (they stay as booked): " + "; ".join(
-                    f"{_cname(a['customers'][0]) if a.get('customers') else 'A'}'s "
-                    f"{P._fmt(datetime.fromisoformat(a['start']))} {t}" for a in off) + ".")
-        fixed_was = [h for h in o["hours_was"] if h["type"] == t and h.get("kind", "fixed") == "fixed"]
-        fixed_now = [h for h in o["hours"] if h["type"] == t and h.get("kind", "fixed") == "fixed"]
-        if fixed_was != fixed_now:
-            reasons.add("hours")
+        for t in ([o["type"]] if o.get("type") else sorted({h["type"] for h in o["hours_was"] + o["hours"]})):
+            booked = [a for a in _db(store.appointments, bid, now.date(), None)
+                      if a["type"] == t and datetime.fromisoformat(a["start"]) >= now]
+            if any(h.get("kind") == "bookable" for h in o["hours"] if h["type"] == t):
+                off = [a for a in booked if _outside(a, hours)]
+                if off:
+                    words.append(f"Already booked outside the new hours (they stay as booked): " + "; ".join(
+                        f"{_cname(a['customers'][0]) if a.get('customers') else 'A'}'s "
+                        f"{P._fmt(datetime.fromisoformat(a['start']))} {t}" for a in off) + ".")
+            fixed_was = [h for h in o["hours_was"] if h["type"] == t and h.get("kind", "fixed") == "fixed"]
+            fixed_now = [h for h in o["hours"] if h["type"] == t and h.get("kind", "fixed") == "fixed"]
+            if fixed_was != fixed_now:
+                reasons.add("hours")
     target = rs
     if ro is not None:
         reasons.add("rules")
@@ -623,12 +631,14 @@ def _cant_week(bid: uuid.UUID, f0: date, status: str, res: Optional[Dict[str, An
     if status != "conflict" or not res:
         return f"That can't apply yet: {week}: {'; '.join(why)}. Change a rule or who works then, then ask again."
     c = res.get("conflicts") or {}
-    order = sorted(range(len(c.get("words") or [])),             # the rule being added named first
-                   key=lambda i: (c.get("rules") or [None] * 99)[i] not in new_ids)
+    ids = c.get("rules") or [None] * len(c.get("words") or [])
+    internal = lambda rid: str(rid or "").startswith((S.ABSENCE, "change-"))   # noqa: E731  (someone away)
+    order = sorted((i for i in range(len(c.get("words") or [])) if not internal(ids[i])),
+                   key=lambda i: ids[i] not in new_ids)             # the rule being added named first
     rules = S.say(bid, [c["words"][i] for i in order])
     facts = S.say(bid, c.get("reasons") or [] if c.get("rules") else c.get("words") or [])
     if o is not None:
-        head = f"{o['type'].capitalize()}'s new hours"
+        head = o.get("head") or f"{o['type'].capitalize()}'s new hours"
     elif c.get("rules") and rules:
         q = [f'"{r}"' for r in rules]
         head = rules[0] if len(rules) == 1 else " and ".join(q) if len(q) == 2 else ", ".join(q[:-1]) + " and " + q[-1]
@@ -641,8 +651,8 @@ def _cant_week(bid: uuid.UUID, f0: date, status: str, res: Optional[Dict[str, An
     one = len(rules) == 1 and o is None
     fixes = [x["words"][:1].lower() + x["words"][1:] for x in res.get("staffing") or []]
     for x in res.get("suggestions") or []:
-        if (x.get("change") or {}).get("remove_rule") in new_ids:
-            continue                                  # "drop" the rule being added = not asking for it
+        if (x.get("change") or {}).get("remove_rule") in new_ids or internal(x.get("rule")):
+            continue                                  # "drop" the rule being added (or someone's absence): not a fix
         w = S.say(bid, [x["words"]])[0]
         back = (x.get("change") or {}).get("replace_rule")
         if back and x.get("rule") in new_ids and _bare(back) in [_bare(r) for r in was or []]:
@@ -1130,7 +1140,8 @@ def _propose(bid: uuid.UUID, setup, ctx: Dict[str, Any], interp: Dict[str, Any],
                if o["op"] == "rules" and not o.get("same") else o for o in ops]
         req = {**req, "setup": ops} if ops else req
         prop = PROPOSE[req["kind"]](bid, setup2, ctx, req)
-        if ops and prop is not None and prop.get("status") == "cant" and all(o["op"] == "rules" for o in ops):
+        if ops and prop is not None and prop.get("status") == "cant" and (
+                all(o["op"] == "rules" for o in ops) or any(o["op"] in MORE for o in ops)):
             prop = {**prop, "setup": [], "_setup": ops}  # the refusal names the rules itself
         elif ops and prop is not None:                   # what the business gains comes first, then the request
             said = setup_words(ops, setup[1])
@@ -1303,6 +1314,7 @@ def _confirm_setup(bid: uuid.UUID, p: Dict[str, Any], prop: Dict[str, Any]) -> D
                 sorted(s.get("skills") or []) != sorted(o["was"]["skills"]):
             raise AppError(409, "changed", f"{o['was']['name']} changed since this was proposed; nothing was done, "
                                            "ask again")
+    confirm_more(bid, prop, None, check=True)
     weeks = prop.get("_weeks") or []
     for w in weeks:
         cur = _db(store.latest_schedule, bid, _d(w["from"]), True)
@@ -1325,7 +1337,7 @@ def _confirm_setup(bid: uuid.UUID, p: Dict[str, Any], prop: Dict[str, Any]) -> D
     new_rs = None
     for o in rules_ops:
         new_rs = _db(store.save_rule_set, bid, o["rules"], o.get("text") or None)
-    republish = False
+    republish = confirm_more(bid, prop, today)
     for o in edits:
         s = next(x for x in staff if x["ref"] == o["staff"])
         fields = {k: o[k] for k in ("name", "email", "skills") if k in o}
@@ -1597,3 +1609,282 @@ def remove_absence(bid: uuid.UUID, absence_id: str) -> Dict[str, Any]:
     emails = _emails(staff, set(done["touched"]), [])
     return {**_public(done), "removed": absence_id, "emails": emails,
             "emails_words": email_words(emails), "reopened": len(back)}
+
+
+# -- resources, customers and removals (phase T3) ----------------------------------------------------------------
+REMOVALS = ("remove_staff", "remove_resource", "remove_service")
+MORE = ("add_resource", "edit_resource", "edit_customer") + REMOVALS
+
+
+def _without(rules: List[Dict[str, Any]], ref: Optional[str] = None, t: Optional[str] = None) -> List[Dict[str, Any]]:
+    """The rules once a staff member or resource (`ref`) or a service (`t`) is gone: a rule about it is dropped; a
+    list it is one of keeps the others ("the trainee is always with Dr. Patel or Dr. Kim" without Dr. Kim: "... with
+    Dr. Patel"), unless too few are left ("never together" needs two)."""
+    out = []
+    for r in rules:
+        if t is not None and r.get("slot_type") == t:
+            continue
+        if ref is None:
+            out.append(r)
+            continue
+        new, drop = {}, False
+        for k, v in r.items():
+            if k != "id" and v == ref:
+                drop = True
+            elif isinstance(v, list) and ref in v:
+                left = [x for x in v if x != ref]
+                drop = drop or len(left) < (2 if k == "people" else 1)
+                new[k] = left
+            else:
+                new[k] = v
+        if not drop:
+            out.append(new)
+    return out
+
+
+def _removal_ops(bid: uuid.UUID, setup, op: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """What a removal changes besides the record: the hours without it (a resource out of every service's rooms,
+    its fixed hours gone; a service's hours gone) and the rules without it, as the hours and rules ops the chat
+    previews and confirms everywhere else."""
+    business, staff, rooms, hours = setup
+    out: List[Dict[str, Any]] = []
+    name = op["was"]["name"] if "was" in op else op["type"]
+    if op["op"] in ("remove_resource", "remove_service"):
+        was = hours_refs(hours, rooms)
+        if op["op"] == "remove_service":
+            now = [h for h in was if h["type"] != op["type"]]
+        else:
+            now = []
+            for h in was:
+                if h.get("kind") == "bookable":
+                    left = [x for x in h["room_ids"] if x != op["resource"]]
+                    if left:
+                        now.append({**h, "room_ids": left})
+                elif h.get("room_id") != op["resource"]:
+                    now.append(h)
+        if now != was:
+            said: List[str] = []
+            if op["op"] == "remove_resource":
+                named = [{"id": r["ref"], "name": r["name"]} for r in rooms]
+                used = sorted({h["type"] for h in was if h.get("kind") == "bookable" and op["resource"] in h["room_ids"]})
+                if used:
+                    said.append(f"It is no longer used for {' and '.join(used)}.")
+                ended = [h for h in was if h.get("kind") != "bookable" and h.get("room_id") == op["resource"]]
+                if ended:
+                    said.append("Its fixed hours end: " + "; ".join(f"{h['type']} {C.hours_words(h, named)}"
+                                                                    for h in ended) + ".")
+            out.append({"op": "hours", "type": op.get("type") or "", "hours_was": was, "hours": now, "roles": [],
+                        "words": said, "head": f"Removing {name}" if op["op"] == "remove_resource" else f"No more {name}"})
+    have = _rules_now(bid)
+    new = _without(have, op.get("staff") or op.get("resource"), op.get("type"))
+    if new != have:
+        out.append({"op": "rules", "rules_was": have, "rules": new, "words": [], "text": f"{name} removed"})
+    return out
+
+
+def _leaves(bid: uuid.UUID, setup, ref: str, rules: Optional[List[Dict[str, Any]]]):
+    """Someone leaving, in every week still running: their work from now on goes to others (repair, the person
+    unavailable from now; the fewest changes), with the rules as they will be. -> (weeks, None) or (None, why)."""
+    from app.scheduling.problem import with_templates
+    business, staff, rooms, hours = setup
+    now = P.now_local(business["time_zone"]).replace(tzinfo=None).isoformat(timespec="minutes")
+    out = []
+    for sched in _weeks(bid, now[:10]):
+        rows = sched["result"].get("schedule", [])
+        if not any(r["person"] == ref and r["start"] >= now for r in rows):
+            continue
+        started = {r["slot"] for r in rows if r["start"] < now}
+        slots = [s for s in with_templates(sched["request"]) if s["start"] >= now and s["id"] not in started]
+        req = {k: v for k, v in sched["request"].items() if k != "slot_templates"}
+        req["slots"] = slots
+        own = sched if rules is None else {**sched, "rule_set_id": None, "request": {**sched["request"], "rules": rules}}
+        week_rules = _rules(bid, own, req, hours, rooms)
+        ahead = [r for r in rows if r["slot"] not in started and r["start"] >= now]
+        end = (_d(sched["to"]) + timedelta(days=1)).isoformat() + "T00:00"
+        res = _repair({**req, "rules": week_rules}, ahead,
+                      [{"person_unavailable": {"person": ref, "from": now, "to": end}}], week_rules)
+        if res.get("status") == "conflict":
+            return None, (_d(sched["from"]), res)
+        new_rows = sorted([r for r in rows if not (r["slot"] not in started and r["start"] >= now)] +
+                          res.get("schedule", []), key=lambda x: (x["start"], x["slot"], x["person"]))
+        out.append({"schedule_id": str(sched["id"]), "from": str(sched["from"]),
+                    "request": {**sched["request"], "rules": week_rules} if rules is not None else sched["request"],
+                    **({"rule_set_id": "new"} if rules is not None else {}),
+                    "result": {**sched["result"], "schedule": new_rows,
+                               "changes": [{"words": w} for w in S.say(bid, [c["words"] for c in res.get("changes", [])])]},
+                    "touched": sorted(_touched(rows, new_rows))})
+    return out, None
+
+
+def _upcoming(bid: uuid.UUID, setup, keep) -> List[Dict[str, Any]]:
+    business = setup[0]
+    now = P.now_local(business["time_zone"]).replace(tzinfo=None)
+    return [a for a in _db(store.appointments, bid, now.date(), None)
+            if datetime.fromisoformat(a["start"]) >= now and keep(a)]
+
+
+def _booking_list(appts: List[Dict[str, Any]], n: int = 4) -> str:
+    out = "; ".join(f"{_cname(a['customers'][0]) if a.get('customers') else 'A'}'s {P._fmt(datetime.fromisoformat(a['start']))} "
+                    f"{a['type']}" for a in appts[:n])
+    return out + (f" and {len(appts) - n} more" if len(appts) > n else "")
+
+
+def propose_more(bid: uuid.UUID, setup, ops: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The preview of a resource, customer or removal op (None: not one of those)."""
+    business, staff, rooms, hours = setup
+    o = next((x for x in ops if x["op"] in ("add_resource", "edit_resource", "edit_customer") + REMOVALS), None)
+    if o is None:
+        return None
+    out: Dict[str, Any] = {"status": "ready", "kind": "setup", "words": "", "emails": []}
+    hours_op = next((x for x in ops if x["op"] == "hours"), None)
+    rules_op = next((x for x in ops if x["op"] == "rules"), None)
+    if o["op"] == "add_resource":
+        out["words"] = f"No service uses {o['name']} yet (say e.g. \"cleanings also in {o['name']}\")."
+        return out
+    if o["op"] == "edit_resource":
+        if "location" in o and any(r.get("location") for r in _rules_now(bid)):
+            named = [w for r in _rules_now(bid) if r.get("location") for w in [R.words(r)]]
+            return {"status": "cant", "kind": "setup",
+                    "words": f"{o['was']['name']} can't move to {o['location']} while rules name places ("
+                             + "; ".join(f'"{w}"' for w in named[:3]) + "): change or drop those rules first, then "
+                                                                       "ask again."}
+        return out
+    if o["op"] == "edit_customer":
+        mine = _upcoming(bid, setup, lambda a: any(c["email"].lower() == o["email"].lower() for c in a["customers"]))
+        who = o["was"].get("name") or o["email"]
+        if "new_email" not in o:
+            out["words"] = "" if mine else "They have no upcoming bookings."
+            return out
+        if not mine:
+            out["words"] = "They have no upcoming bookings."
+            return out
+        out["words"] = (f"Their upcoming booking{'s' if len(mine) > 1 else ''} ({_booking_list(mine)}) "
+                        f"{'go' if len(mine) > 1 else 'goes'} to {o['new_email']} as "
+                        f"{'invitations' if len(mine) > 1 else 'an invitation'}; {o['email']} gets "
+                        f"{'a cancellation for each' if len(mine) > 1 else 'a cancellation'}.")
+        name = o.get("name") or o["was"].get("name") or o["new_email"]
+        out["emails"] = [{"email": o["new_email"], "name": name, "what": "invite"},
+                         {"email": o["email"], "name": who, "what": "cancellation"}]
+        return out
+    words: List[str] = []
+    if o["op"] == "remove_staff":
+        weeks, why = _leaves(bid, setup, o["staff"], rules_op["rules"] if rules_op else None)
+        if why is not None:
+            f0, res = why
+            return {"status": "cant", "kind": "setup",
+                    "words": _cant_week(bid, f0, "conflict", res, [], None).replace(
+                        "can't work the week of", f"can't hold without {o['was']['name']} the week of", 1)
+                    .replace("That can't hold", f"{o['was']['name']} can't leave yet:", 1)}
+        changes = [c["words"] for w in weeks for c in w["result"]["changes"]]
+        out.update({"_weeks": weeks, "changes": changes, "emails": _emails(staff, {p for w in weeks for p in w["touched"]}, []),
+                    "_rebuild": bool(rules_op)})
+        words.append(f"Their work from now on: {'; '.join(changes)}." if changes else "They have no work ahead.")
+        out["words"] = " ".join(words)
+        return out
+    gone = (lambda a: a.get("room_id") and str(a["room_id"]) == next(
+        (str(r["id"]) for r in rooms if r["ref"] == o["resource"]), None)) if o["op"] == "remove_resource" else \
+        (lambda a: a["type"] == o["type"])
+    booked = _upcoming(bid, setup, gone)
+    if o["op"] == "remove_resource" and booked:
+        return {"status": "cant", "kind": "setup",
+                "words": f"{o['was']['name']} can't be removed yet: it has upcoming bookings ({_booking_list(booked)}). "
+                         f"Move them first (e.g. \"move {_cname(booked[0]['customers'][0]) if booked[0].get('customers') else 'it'}'s "
+                         f"{booked[0]['type']} to another day\"), then ask again."}
+    if booked:
+        words.append(f"Already booked (they stay as booked): {_booking_list(booked)}.")
+    if hours_op is not None or rules_op is not None:
+        prop = _propose_hours(bid, setup, hours_op, rules_op)
+        if prop["status"] != "ready":
+            return prop
+        prop["words"] = " ".join(words + ([prop["words"]] if prop.get("words") else []))
+        return prop
+    out["words"] = " ".join(words) or "Nothing else changes."
+    return out
+
+
+def more_words(o: Dict[str, Any]) -> Optional[str]:
+    """The headline of a resource, customer or removal op."""
+    w = o.get("was") or {}
+    if o["op"] == "add_resource":
+        what = ", ".join(x for x in (o.get("type"), o.get("location")) if x)
+        return f"Add {o['name']}" + (f" ({what})" if what else "") + "."
+    if o["op"] == "edit_resource":
+        out = []
+        if "name" in o:
+            out.append(f"Rename {w['name']} to {o['name']}: its calendar follows.")
+        if "type" in o:
+            out.append(f"{o.get('name') or w['name']} is now a {o['type']}.")
+        if "location" in o:
+            out.append(f"{o.get('name') or w['name']} moves to {o['location']}.")
+        return " ".join(out)
+    if o["op"] == "edit_customer":
+        who = w.get("name") or w["email"]
+        out = []
+        if "name" in o:
+            out.append(f"Rename the customer {who} to {o['name']} (in all their bookings).")
+        if "new_email" in o:
+            out.append(f"Change {o.get('name') or who}'s email from {w['email']} to {o['new_email']}.")
+        return " ".join(out)
+    if o["op"] == "remove_staff":
+        return f"{w['name']} leaves your staff: no more shifts for them (their past work stays on record)."
+    if o["op"] == "remove_resource":
+        return f"Remove {w['name']}."
+    if o["op"] == "remove_service":
+        return f"Stop offering {o['type']}: it can't be booked any more."
+    return None
+
+
+def confirm_more(bid: uuid.UUID, prop: Dict[str, Any], today, check: bool = False) -> bool:
+    """Saves a resource, customer or removal op exactly as previewed (409 changed otherwise; `check`: only that).
+    True when the calendars need a quiet re-publish (a rename, a customer's new email)."""
+    from app.enduser import api
+    ops = prop.get("_setup") or []
+    o = next((x for x in ops if x["op"] in ("add_resource", "edit_resource", "edit_customer") + REMOVALS), None)
+    if o is None:
+        return False
+    rooms = _db(store.list_items, "rooms", bid)
+    staff = _db(store.list_items, "staff", bid)
+    if o["op"] == "add_resource":
+        if not check:
+            _db(store.add_item, "rooms", bid, {"name": o["name"], "type": o.get("type"), "location": o.get("location")})
+        return False
+    if o["op"] in ("edit_resource", "remove_resource"):
+        r = next((x for x in rooms if x["ref"] == o["resource"]), None)
+        if r is None or any((r.get(k) or None) != (o["was"].get(k) or None) for k in ("name", "type", "location")):
+            raise AppError(409, "changed", f"{o['was']['name']} changed since this was proposed; nothing was done, "
+                                           "ask again")
+        if check:
+            return False
+        if o["op"] == "remove_resource":
+            _db(store.delete_item, "rooms", bid, _id(str(r["id"])))
+            return False
+        fields = {k: o[k] for k in ("name", "type", "location") if k in o}
+        _db(store.update_item, "rooms", bid, _id(str(r["id"])), fields)
+        if "location" in o:
+            _db(store.update_resource_in_schedules, bid, {"id": o["resource"], "location": o["location"]}, today)
+        return "name" in o
+    if o["op"] == "remove_staff":
+        s = next((x for x in staff if x["ref"] == o["staff"]), None)
+        if s is None or not s["active"] or s["name"] != o["was"]["name"]:
+            raise AppError(409, "changed", f"{o['was']['name']} changed since this was proposed; nothing was done, "
+                                           "ask again")
+        if not check:
+            _db(store.update_item, "staff", bid, _id(str(s["id"])), {"active": False})
+            # the weeks already published still list them: out from now to their end, as an absence (every repair,
+            # placing and confirm then leaves them out); the weeks built from now on don't have them at all
+            business = _db(store.business, bid)
+            now = P.now_local(business["time_zone"]).replace(tzinfo=None, second=0, microsecond=0)
+            ends = [_d(_db(store.schedule, bid, sid)["to"]) for sid in _db(store.published_schedules, bid, now.date())]
+            if ends:
+                end = datetime.combine(max(ends) + timedelta(days=1), datetime.min.time())
+                _db(store.save_absence, bid, _record(AB.STAFF, o["staff"], now, end), [])
+        return False
+    if o["op"] == "edit_customer":
+        if check:
+            if not _db(store.customer_bookings, bid, o["email"]):
+                raise AppError(409, "changed", "that customer's bookings changed since this was proposed; nothing "
+                                               "was done, ask again")
+            return False
+        _db(store.update_customer, bid, o["email"], o.get("name"), o.get("new_email"))
+        return "new_email" in o
+    return False

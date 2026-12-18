@@ -423,7 +423,7 @@ def needs_you(bid: uuid.UUID) -> List[Dict[str, Any]]:
     ai = ai_today(bid)
     if ai["used"] >= ai["limit"]:
         items.append({"kind": "ai_limit", "words": f"Today's {ai['limit']} plain-English requests are used; they "
-                      "come back tomorrow. Everything can still be changed by hand."})
+                      "come back tomorrow. Replies like YES, NO or 1-3 still work."})
     from app.enduser import automations
     for a in automations.actions(bid, 20, "proposed"):
         item = {"kind": "automation_proposed", "action_id": a["id"], "words": a["words"],
@@ -450,8 +450,8 @@ def needs_you(bid: uuid.UUID) -> List[Dict[str, Any]]:
         who = (a["customers"] or [{}])[0]
         items.append({"kind": "kept_unstaffed", "appointment_id": a["id"],
                       "words": f"{who.get('name') or who.get('email', 'A')}'s {P._fmt(datetime.fromisoformat(a['start']))} "
-                               f"{a['type']} is where you put it, but nobody is staffed on it. Change a rule, your "
-                               f"hours or your staff, then staff it.",
+                               f"{a['type']} is where you put it, but nobody is staffed on it: it can be once a rule, "
+                               f"your hours or your staff change (tell me what to change).",
                       "action": {"method": "POST", "path": f"/app/v1/appointments/{a['id']}/staff"}})
     names = {x["ref"]: x["name"] for kind in ("staff", "rooms") for x in store.list_items(kind, bid)}
     for a in store.absences(bid, today, None):

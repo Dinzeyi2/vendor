@@ -232,8 +232,8 @@ def ai_call(business_id: uuid.UUID) -> None:
     business's daily limit: 429 ai_limit, and nothing is asked."""
     t = ai_today(business_id)
     if _db(store.ai_take, business_id, t["day"], t["limit"]) is None:
-        raise AppError(429, "ai_limit", f"You've used today's {t['limit']} plain-English requests. You can still "
-                                        "change everything by hand, and the requests come back tomorrow.")
+        raise AppError(429, "ai_limit", f"You've used today's {t['limit']} plain-English requests; they come back "
+                                        "tomorrow. Replies like YES, NO or 1-3 still work.")
 
 
 @router.get("/me")

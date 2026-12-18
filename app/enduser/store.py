@@ -834,3 +834,64 @@ def ai_used(business_id: uuid.UUID, day) -> int:
         row = conn.execute("SELECT calls FROM app_ai_usage WHERE business_id = %s AND day = %s",
                            (business_id, day)).fetchone()
     return row[0] if row else 0
+
+
+def update_resource_in_schedules(business_id: uuid.UUID, resource: Dict[str, Any], from_day) -> int:
+    """A resource's new place in every schedule still running (the work on it is unchanged)."""
+    n = 0
+    with db.pool().connection() as conn:
+        rows = conn.execute("SELECT id, request FROM app_schedules WHERE business_id = %s AND to_date >= %s FOR UPDATE",
+                            (business_id, from_day)).fetchall()
+        for sid, req in rows:
+            res = list((req or {}).get("resources") or [])
+            if not any(r.get("id") == resource["id"] for r in res):
+                continue
+            conn.execute("UPDATE app_schedules SET request = %s WHERE id = %s", (json.dumps(
+                {**req, "resources": [{**r, **resource} if r.get("id") == resource["id"] else r for r in res]}), sid))
+            n += 1
+    return n
+
+
+def customer_bookings(business_id: uuid.UUID, email: str) -> int:
+    """How many appointments (any status) name this customer."""
+    with db.pool().connection() as conn:
+        rows = conn.execute("SELECT customers FROM app_appointments WHERE business_id = %s", (business_id,)).fetchall()
+    return sum(1 for (cs,) in rows if any(c.get("email", "").lower() == email.lower() for c in cs or []))
+
+
+def update_customer(business_id: uuid.UUID, email: str, name: Optional[str] = None,
+                    new_email: Optional[str] = None) -> int:
+    """A customer's new name and/or email in every appointment of theirs and their waiting-list entries; with a new
+    email, the slot group in the schedules still running follows (so "keep the same hygienist" still finds them).
+    Returns how many appointments changed."""
+    old = email.lower()
+    n = 0
+    with db.pool().connection() as conn:
+        rows = conn.execute("SELECT id, customers FROM app_appointments WHERE business_id = %s FOR UPDATE",
+                            (business_id,)).fetchall()
+        for aid, cs in rows:
+            if not any(c.get("email", "").lower() == old for c in cs or []):
+                continue
+            new = [{**c, **({"name": name} if name else {}), **({"email": new_email} if new_email else {})}
+                   if c.get("email", "").lower() == old else c for c in cs]
+            conn.execute("UPDATE app_appointments SET customers = %s, updated_at = now() WHERE id = %s",
+                         (json.dumps(new), aid))
+            n += 1
+        sets, args = [], []
+        if name:
+            sets.append("name = %s")
+            args.append(name)
+        if new_email:
+            sets.append("email = %s")
+            args.append(new_email)
+        conn.execute(f"UPDATE app_waitlist SET {', '.join(sets)} WHERE business_id = %s AND lower(email) = %s",
+                     (*args, business_id, old))
+        if new_email:
+            was, now = ("c:" + old)[:100], ("c:" + new_email.lower())[:100]
+            for sid, req in conn.execute("SELECT id, request FROM app_schedules WHERE business_id = %s AND to_date >= "
+                                         "current_date - 1 FOR UPDATE", (business_id,)).fetchall():
+                slots = (req or {}).get("slots") or []
+                if any(s.get("group") == was for s in slots):
+                    conn.execute("UPDATE app_schedules SET request = %s WHERE id = %s", (json.dumps(
+                        {**req, "slots": [{**s, "group": now} if s.get("group") == was else s for s in slots]}), sid))
+    return n

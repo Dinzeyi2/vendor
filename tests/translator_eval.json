@@ -4256,6 +4256,228 @@
     "text": "Book Dan Test for a cleaning on Monday morning",
     "answers": []
    }
+  },
+  {
+   "id": "ap-res-add",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Add a new chair at Downtown called Downtown 3",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "setup",
+     "setup": [
+      {
+       "op": "add_resource",
+       "name": "Downtown 3",
+       "type": "chair",
+       "location": "Downtown"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "ap-res-add-machine",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "We bought a second X-ray machine, call it X-ray 2",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "setup",
+     "setup": [
+      {
+       "op": "add_resource",
+       "name": "X-ray 2",
+       "type": "machine",
+       "location": "Downtown"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "ap-res-rename",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Rename Downtown 1 to Front Chair",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "setup",
+     "setup": [
+      {
+       "op": "edit_resource",
+       "resource": "downtown-1",
+       "was": {
+        "name": "Downtown 1",
+        "type": "chair",
+        "location": "Downtown"
+       },
+       "name": "Front Chair"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "ap-staff-left",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Jon has left the practice",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "setup",
+     "setup": [
+      {
+       "op": "remove_staff",
+       "staff": "jon",
+       "was": {
+        "name": "Jon",
+        "email": null,
+        "skills": [
+         "hygienist"
+        ]
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "ap-res-sold",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "We sold the X-ray machine",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "setup",
+     "setup": [
+      {
+       "op": "remove_resource",
+       "resource": "x-ray",
+       "was": {
+        "name": "X-ray machine",
+        "type": "machine",
+        "location": "Downtown"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "ap-svc-stop",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "We no longer offer whitening",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "setup",
+     "setup": [
+      {
+       "op": "remove_service",
+       "type": "whitening"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "ap-cust-email",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Ben Test's new email is mpakaobed90+test40@gmail.com",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "setup",
+     "setup": [
+      {
+       "op": "edit_customer",
+       "email": "mpakaobed90+test11@gmail.com",
+       "was": {
+        "name": "Ben Test",
+        "email": "mpakaobed90+test11@gmail.com"
+       },
+       "new_email": "mpakaobed90+test40@gmail.com"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "ap-cust-rename",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Anna Test is now called Anna Smith",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "setup",
+     "setup": [
+      {
+       "op": "edit_customer",
+       "email": "mpakaobed90+test10@gmail.com",
+       "was": {
+        "name": "Anna Test",
+        "email": "mpakaobed90+test10@gmail.com"
+       },
+       "name": "Anna Smith"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "ap-res-which-chair",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Rename the chair to Big Chair",
+   "expect": {
+    "status": "needs_answers",
+    "asks_about": "which chair"
+   }
+  },
+  {
+   "id": "th-her-email",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Change her email to mpakaobed90+test41@gmail.com",
+   "expect": {
+    "status": "ready",
+    "continues": false,
+    "request": {
+     "kind": "setup",
+     "setup": [
+      {
+       "op": "edit_customer",
+       "email": "mpakaobed90+test10@gmail.com",
+       "was": {
+        "name": "Anna Test",
+        "email": "mpakaobed90+test10@gmail.com"
+       },
+       "new_email": "mpakaobed90+test41@gmail.com"
+      }
+     ]
+    }
+   },
+   "history": [
+    "Owner: book Anna Test for a cleaning next Tuesday afternoon",
+    "Cognex: Done. Cleaning with Hana, Tue 15 Dec 15:00-15:45, Downtown 1 (Downtown). Emails: Anna Test <email> (invite); Hana <email> (shift update). [about: customer c2 (Anna Test); appointment a2 (cleaning 2026-12-15 15:00)]"
+   ],
+   "recent": {
+    "customers": [
+     "c2"
+    ],
+    "appointments": [
+     "a2"
+    ]
+   }
   }
  ]
 }

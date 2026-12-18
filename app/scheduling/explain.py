@@ -182,11 +182,27 @@ def _many(n: int, word: str) -> str:
     return _a(word) if n == 1 else f"{n} {word}s"
 
 
+def _out(p: Problem, r: Dict[str, Any]) -> List[str]:
+    """Who has the skill a "needs N <skill>" rule asks for but is away (an `unavailable` rule) for every one of its
+    slots."""
+    from app.scheduling.problem import away
+    slots = rule_slots(p, r)
+    gone = []
+    for q in p.people:
+        if r["skill"] not in q.skills or not slots:
+            continue
+        mine = [u for u in p.rules if u["rule"] == "unavailable" and u.get("person") == q.id]
+        if mine and all(any(away(u, s) for u in mine) for s in slots):
+            gone.append(q.name)
+    return gone
+
+
 def _short(p: Problem, r: Dict[str, Any]) -> Tuple[List[str], int, int]:
-    """A "needs N <skill>" rule: (who has the skill, how many its slots need at the busiest moment, how many of
-    those slots run then)."""
+    """A "needs N <skill>" rule: (who has the skill and isn't away then, how many its slots need at the busiest
+    moment, how many of those slots run then)."""
     from app.scheduling.solve import cliques
-    skilled = [q.name for q in p.people if r["skill"] in q.skills]
+    gone = set(_out(p, r))
+    skilled = [q.name for q in p.people if r["skill"] in q.skills and q.name not in gone]
     busiest = max((len(k) for k in cliques(rule_slots(p, r))), default=1)
     return skilled, max(busiest, 1) * r["count"], busiest
 
@@ -202,7 +218,11 @@ def reasons(p: Problem, ids: List[str]) -> List[str]:
             continue
         skilled, need, busiest = _short(p, r)
         skill = r["skill"]
-        if not skilled:
+        gone = _out(p, r)
+        if not skilled and gone:
+            out.append(f"no {skill} is free then ({' and '.join(gone) if len(gone) < 3 else ', '.join(gone)} "
+                       f"{'is' if len(gone) == 1 else 'are'} out)")
+        elif not skilled:
             out.append(f"nobody is {_a(skill)}")
         elif len(skilled) < r["count"] or (len(skilled) <= need and busiest <= 1):   # no one to spare
             out.append(f"only {' and '.join(skilled) if len(skilled) < 3 else ', '.join(skilled)} "

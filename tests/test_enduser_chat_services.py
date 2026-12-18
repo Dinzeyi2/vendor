@@ -132,8 +132,8 @@ def test_a_new_length_and_days_for_a_service(fake, cal, monkeypatch):  # noqa: F
     # what can't be done
     none = chat(h, monkeypatch, "no cleanings any day",
                 svc("edit_service", type="cleaning", service_days=list(C.DAY_IDS), days_change="remove"))
-    assert none["status"] == "cant" and "removing a service or its hours altogether isn't possible in chat yet" in \
-        none["message"]
+    assert none["status"] == "cant" and none["message"] == ('That would leave cleaning with no days. To stop offering it, '
+                                                           'say "we no longer offer cleaning".'), none
     same = chat(h, monkeypatch, "cleanings are 30 minutes", svc("edit_service", type="cleaning", service_minutes=30))
     assert same["status"] == "cant" and same["message"] == "Nothing to change: cleaning already has that."
     where = chat(h, monkeypatch, "cleanings only in Room 9",

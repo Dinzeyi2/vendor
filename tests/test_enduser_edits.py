@@ -143,7 +143,7 @@ def test_a_move_that_breaks_a_rule_is_held_then_kept_or_put_back(fake, cal, monk
     kept = needs(h, "kept_unstaffed")
     assert [k["appointment_id"] for k in kept] == [anna["id"]]
     assert kept[0]["words"] == ("Anna Test's Tue 3 Mar 15:00 cleaning is where you put it, but nobody is staffed on "
-                                "it. Change a rule, your hours or your staff, then staff it.")
+                                "it: it can be once a rule, your hours or your staff change (tell me what to change).")
     r = client.post(f"/app/v1/appointments/{anna['id']}/staff", headers=h)
     assert r.status_code == 409 and r.json()["error"] == "does_not_fit"            # Chair 1 is still Ben's
     assert "Chair 1 would have two bookings at once" in r.json()["message"] and " a-" not in r.json()["message"]

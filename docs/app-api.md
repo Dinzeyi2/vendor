@@ -441,6 +441,23 @@ done by a dentist.", and what the rule blocks can't express ("Nothing to change:
 (...)"). 409 `changed` on confirm: the rules changed
 since the preview; nothing was done.
 
+### Resources, customers and removals in chat
+
+Everything on the setup screens works in chat too, previewed the same way (one preview, YES or Confirm; 409
+`changed` when the item changed since the preview):
+
+| said | preview (real replies from the tests) |
+|---|---|
+| "add chair 2 at Downtown" | "Add Chair 2 (chair, Downtown). No service uses Chair 2 yet (say e.g. "cleanings also in Chair 2"). Nobody is emailed." The kind comes from the words or the name; the place is asked when the business has several. |
+| "rename Chair 1 to Front Chair" | "Rename Chair 1 to Front Chair: its calendar follows. Nobody is emailed." (a new kind or place too; a place change is refused while a rule names places, with those rules) |
+| "Anna Test's new email is ...+test20@..." | "Change Anna Test's email from ...+test10@... to ...+test20@.... Their upcoming booking (Anna Test's Tue 3 Mar 13:00 cleaning) goes to ...+test20@... as an invitation; ...+test10@... gets a cancellation." Every booking of theirs, their waiting-list entries and "same hygienist" follow. A new name emails nobody. |
+| "Mia has left" | "Mia leaves your staff: no more shifts for them (their past work stays on record). Their work from now on: Tue 3 Mar 13:00 cleaning (Chair 1): Hana instead of Mia. Emails: Hana ... (shift update); Mia ... (shift update)." Rules naming them are dropped (a list they are in keeps the others); they stay out of the weeks already published. |
+| the last hygienist leaving | "Every cleaning needs 1 hygienist can't hold without Hana the week of Mon 2 Mar: no hygienist is free then (Hana and Mia are out). Fixes: add a hygienist, or drop it." |
+| "we sold Chair 2" | "Remove Chair 2. It is no longer used for cleaning. Nobody is emailed." Its fixed hours end and rules naming it are dropped, previewed like changed hours. With upcoming bookings: "Chair 1 can't be removed yet: it has upcoming bookings (Anna Test's Tue 3 Mar 13:00 cleaning). Move them first (e.g. "move Anna Test's cleaning to another day"), then ask again." |
+| "we no longer offer cleanings" | "Stop offering cleaning: it can't be booked any more. Remove the rule "Every cleaning needs 1 hygienist". Already booked (they stay as booked): Anna Test's Tue 3 Mar 13:00 cleaning. ..." |
+
+A customer isn't removed in chat (their bookings and history stay theirs).
+
 ### The thread (one conversation)
 
 The chat as one conversation, read the way a text thread is read. Everything above works through it, with the
@@ -564,7 +581,7 @@ GET /app/v1/needs-you
   {"kind": "left_open", "absence_id": "absence-jon-20261218T0000",
    "words": "Fri 18 Dec 10:00 cleaning is left open (Jon is out)."},
   {"kind": "publish_failed", "words": "The last calendar update failed: ...", "job_id": "..."},
-  {"kind": "ai_limit", "words": "Today's 100 plain-English requests are used; they come back tomorrow. Everything can still be changed by hand."},
+  {"kind": "ai_limit", "words": "Today's 100 plain-English requests are used; they come back tomorrow. Replies like YES, NO or 1-3 still work."},
   ... and the automation items below]}
 ```
 
@@ -607,7 +624,7 @@ A booking kept where the owner put it, with nobody on it yet, has its own item w
 
 ```
 {"kind": "kept_unstaffed", "appointment_id": "60da380b-...",
- "words": "Anna Test's Tue 3 Mar 15:00 cleaning is where you put it, but nobody is staffed on it. Change a rule, your hours or your staff, then staff it.",
+ "words": "Anna Test's Tue 3 Mar 15:00 cleaning is where you put it, but nobody is staffed on it: it can be once a rule, your hours or your staff change (tell me what to change).",
  "action": {"method": "POST", "path": "/app/v1/appointments/60da380b-.../staff"}}
 ```
 
