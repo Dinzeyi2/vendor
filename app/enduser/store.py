@@ -347,6 +347,59 @@ def delete_proposals(business_id: uuid.UUID, kind: str, pid: Optional[uuid.UUID]
                             (business_id, kind, pid) if pid else (business_id, kind)).rowcount
 
 
+# -- the thread (the owner's conversation with Cognex) ----------------------------------------------------------
+_MSG = "id, role, text, buttons, proposal_id, about, state, item_key, data, created_at, seq"
+
+
+def _msg(row) -> Dict[str, Any]:
+    return dict(zip(("id", "role", "text", "buttons", "proposal_id", "about", "state", "item_key", "data",
+                     "created_at", "seq"), row))
+
+
+def add_message(business_id: uuid.UUID, role: str, text: str, *, buttons=(), proposal_id=None, about=None,
+                state: str = "done", item_key: Optional[str] = None, data=None) -> Optional[Dict[str, Any]]:
+    """Adds a message; a Cognex message left open closes the ones before it (one waits for a reply at a time).
+    With item_key, nothing is added if that item was posted already (None)."""
+    with db.pool().connection() as conn:
+        if state == "open":
+            conn.execute("UPDATE app_thread SET state = 'done' WHERE business_id = %s AND state = 'open'",
+                         (business_id,))
+        row = conn.execute(
+            f"INSERT INTO app_thread (id, business_id, role, text, buttons, proposal_id, about, state, item_key, data) "
+            f"VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING {_MSG}",
+            (uuid.uuid4(), business_id, role, text, json.dumps(list(buttons)), proposal_id, json.dumps(about or {}),
+             state, item_key, json.dumps(data or {}))).fetchone()
+    return _msg(row) if row else None
+
+
+def thread(business_id: uuid.UUID, limit: int, before: Optional[int] = None) -> List[Dict[str, Any]]:
+    """The newest messages first (before: older than that seq)."""
+    with db.pool().connection() as conn:
+        rows = conn.execute(f"SELECT {_MSG} FROM app_thread WHERE business_id = %s" +
+                            (" AND seq < %s" if before else "") + " ORDER BY seq DESC LIMIT %s",
+                            (business_id, before, limit) if before else (business_id, limit)).fetchall()
+    return [_msg(r) for r in rows]
+
+
+def open_message(business_id: uuid.UUID) -> Optional[Dict[str, Any]]:
+    with db.pool().connection() as conn:
+        row = conn.execute(f"SELECT {_MSG} FROM app_thread WHERE business_id = %s AND state = 'open' "
+                           "ORDER BY seq DESC LIMIT 1", (business_id,)).fetchone()
+    return _msg(row) if row else None
+
+
+def update_message(business_id: uuid.UUID, mid: uuid.UUID, **fields) -> None:
+    cols = {k: (json.dumps(v) if k in ("buttons", "about", "data") else v) for k, v in fields.items()}
+    with db.pool().connection() as conn:
+        conn.execute("UPDATE app_thread SET " + ", ".join(f"{k} = %s" for k in cols) +
+                     " WHERE business_id = %s AND id = %s", (*cols.values(), business_id, mid))
+
+
+def delete_thread(business_id: uuid.UUID) -> int:
+    with db.pool().connection() as conn:
+        return conn.execute("DELETE FROM app_thread WHERE business_id = %s", (business_id,)).rowcount
+
+
 def use_proposal(business_id: uuid.UUID, pid: uuid.UUID) -> bool:
     with db.pool().connection() as conn:
         n = conn.execute("UPDATE app_proposals SET used_at = now() WHERE id = %s AND business_id = %s AND used_at IS NULL",

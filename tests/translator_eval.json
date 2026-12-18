@@ -3837,6 +3837,425 @@
      ]
     }
    }
+  },
+  {
+   "id": "th-her-to-thursday",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Move her to Thursday",
+   "expect": {
+    "status": "ready",
+    "continues": false,
+    "request": {
+     "kind": "move",
+     "customer": {
+      "id": "c2"
+     },
+     "appointment": "a2",
+     "from_day": "2026-12-17",
+     "to_day": "2026-12-17"
+    }
+   },
+   "history": [
+    "Owner: book Anna Test for a cleaning next Tuesday afternoon",
+    "Cognex: Done. Cleaning with Hana, Tue 15 Dec 15:00-15:45, Downtown 1 (Downtown). Emails: Anna Test <email> (invite); Hana <email> (shift update). [about: customer c2 (Anna Test); appointment a2 (cleaning 2026-12-15 15:00)]"
+   ],
+   "recent": {
+    "customers": [
+     "c2"
+    ],
+    "appointments": [
+     "a2"
+    ]
+   }
+  },
+  {
+   "id": "th-actually-4pm-open",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "actually make it 4pm",
+   "expect": {
+    "status": "ready",
+    "continues": true,
+    "request": {
+     "kind": "add",
+     "customer": {
+      "id": "c3"
+     },
+     "from_day": "2026-12-16",
+     "to_day": "2026-12-16",
+     "part": [
+      "16:00-17:00",
+      "16:00-24:00"
+     ]
+    }
+   },
+   "history": [
+    "Owner: Book Ben Test for a cleaning on Wednesday afternoon",
+    "Cognex: Book Ben Test for a cleaning: Cleaning with Ivy, Wed 16 Dec 15:00-15:45, Downtown 1 (Downtown). Emails: Ben Test <email> (invite); Ivy <email> (shift update). Other times: 2) Cleaning with Ivy, Wed 16 Dec 15:45-16:30 [about: customer c3 (Ben Test)]"
+   ],
+   "recent": {
+    "customers": [
+     "c3"
+    ],
+    "appointments": []
+   },
+   "open": {
+    "text": "Book Ben Test for a cleaning on Wednesday afternoon",
+    "answers": []
+   }
+  },
+  {
+   "id": "th-actually-4pm-booked",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Actually make it 4pm",
+   "expect": {
+    "status": "ready",
+    "continues": false,
+    "request": {
+     "kind": "move",
+     "customer": {
+      "id": "c2"
+     },
+     "appointment": "a2",
+     "from_day": "2026-12-15",
+     "to_day": "2026-12-15",
+     "part": [
+      "16:00-24:00",
+      "16:00-17:00"
+     ]
+    }
+   },
+   "history": [
+    "Owner: book Anna Test for a cleaning next Tuesday afternoon",
+    "Cognex: Done. Cleaning with Hana, Tue 15 Dec 15:00-15:45, Downtown 1 (Downtown). Emails: Anna Test <email> (invite); Hana <email> (shift update). [about: customer c2 (Anna Test); appointment a2 (cleaning 2026-12-15 15:00)]"
+   ],
+   "recent": {
+    "customers": [
+     "c2"
+    ],
+    "appointments": [
+     "a2"
+    ]
+   }
+  },
+  {
+   "id": "th-no-friday-open",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "no, Friday",
+   "expect": {
+    "status": "ready",
+    "continues": true,
+    "request": {
+     "kind": "add",
+     "customer": {
+      "id": "c3"
+     },
+     "from_day": "2026-12-11",
+     "to_day": "2026-12-11"
+    }
+   },
+   "history": [
+    "Owner: Book Ben Test for a cleaning on Wednesday afternoon",
+    "Cognex: Book Ben Test for a cleaning: Cleaning with Ivy, Wed 16 Dec 15:00-15:45, Downtown 1 (Downtown). Emails: Ben Test <email> (invite); Ivy <email> (shift update). Other times: 2) Cleaning with Ivy, Wed 16 Dec 15:45-16:30 [about: customer c3 (Ben Test)]"
+   ],
+   "recent": {
+    "customers": [
+     "c3"
+    ],
+    "appointments": []
+   },
+   "open": {
+    "text": "Book Ben Test for a cleaning on Wednesday afternoon",
+    "answers": []
+   }
+  },
+  {
+   "id": "th-with-jon-instead",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "with Jon instead",
+   "expect": {
+    "status": "ready",
+    "continues": true,
+    "request": {
+     "kind": "add",
+     "customer": {
+      "id": "c3"
+     },
+     "staff": "jon",
+     "from_day": "2026-12-16",
+     "to_day": "2026-12-16"
+    }
+   },
+   "history": [
+    "Owner: Book Ben Test for a cleaning on Wednesday afternoon",
+    "Cognex: Book Ben Test for a cleaning: Cleaning with Ivy, Wed 16 Dec 15:00-15:45, Downtown 1 (Downtown). Emails: Ben Test <email> (invite); Ivy <email> (shift update). Other times: 2) Cleaning with Ivy, Wed 16 Dec 15:45-16:30 [about: customer c3 (Ben Test)]"
+   ],
+   "recent": {
+    "customers": [
+     "c3"
+    ],
+    "appointments": []
+   },
+   "open": {
+    "text": "Book Ben Test for a cleaning on Wednesday afternoon",
+    "answers": []
+   }
+  },
+  {
+   "id": "th-cancel-it",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "cancel it",
+   "expect": {
+    "status": "ready",
+    "continues": false,
+    "request": {
+     "kind": "cancel",
+     "customer": {
+      "id": "c2"
+     },
+     "appointment": "a2"
+    }
+   },
+   "history": [
+    "Owner: book Anna Test for a cleaning next Tuesday afternoon",
+    "Cognex: Done. Cleaning with Hana, Tue 15 Dec 15:00-15:45, Downtown 1 (Downtown). Emails: Anna Test <email> (invite); Hana <email> (shift update). [about: customer c2 (Anna Test); appointment a2 (cleaning 2026-12-15 15:00)]"
+   ],
+   "recent": {
+    "customers": [
+     "c2"
+    ],
+    "appointments": [
+     "a2"
+    ]
+   }
+  },
+  {
+   "id": "th-same-time-next-week",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Book her again, same time next week",
+   "expect": {
+    "status": "ready",
+    "continues": false,
+    "request": {
+     "kind": "add",
+     "customer": {
+      "id": "c2"
+     },
+     "type": "cleaning",
+     "from_day": "2026-12-22",
+     "to_day": "2026-12-22"
+    }
+   },
+   "history": [
+    "Owner: book Anna Test for a cleaning next Tuesday afternoon",
+    "Cognex: Done. Cleaning with Hana, Tue 15 Dec 15:00-15:45, Downtown 1 (Downtown). Emails: Anna Test <email> (invite); Hana <email> (shift update). [about: customer c2 (Anna Test); appointment a2 (cleaning 2026-12-15 15:00)]"
+   ],
+   "recent": {
+    "customers": [
+     "c2"
+    ],
+    "appointments": [
+     "a2"
+    ]
+   }
+  },
+  {
+   "id": "th-her-nobody",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Move her to Friday",
+   "expect": {
+    "status": "needs_answers",
+    "asks_about": "who do you mean"
+   }
+  },
+  {
+   "id": "th-answer-email",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "mpakaobed90+test32@gmail.com",
+   "expect": {
+    "status": "ready",
+    "continues": true,
+    "request": {
+     "kind": "add",
+     "customer": {
+      "new": true,
+      "email": "mpakaobed90+test32@gmail.com"
+     },
+     "from_day": "2026-12-11",
+     "to_day": "2026-12-11"
+    }
+   },
+   "history": [
+    "Owner: Book Max Test for a cleaning Friday afternoon",
+    "Cognex: What is Max Test's email address? (The invite goes there.)"
+   ],
+   "open": {
+    "text": "Book Max Test for a cleaning Friday afternoon",
+    "answers": [],
+    "question": "What is Max Test's email address? (The invite goes there.)"
+   }
+  },
+  {
+   "id": "th-new-topic-while-open",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Jon is sick tomorrow",
+   "expect": {
+    "status": "ready",
+    "continues": false,
+    "request": {
+     "kind": "absence",
+     "staff": "jon",
+     "from_day": "2026-12-11",
+     "to_day": "2026-12-11"
+    }
+   },
+   "history": [
+    "Owner: Book Ben Test for a cleaning on Wednesday afternoon",
+    "Cognex: Book Ben Test for a cleaning: Cleaning with Ivy, Wed 16 Dec 15:00-15:45, Downtown 1 (Downtown). Emails: Ben Test <email> (invite); Ivy <email> (shift update). Other times: 2) Cleaning with Ivy, Wed 16 Dec 15:45-16:30 [about: customer c3 (Ben Test)]"
+   ],
+   "recent": {
+    "customers": [
+     "c3"
+    ],
+    "appointments": []
+   },
+   "open": {
+    "text": "Book Ben Test for a cleaning on Wednesday afternoon",
+    "answers": []
+   }
+  },
+  {
+   "id": "th-someone-else-after",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Book Dan Test for a whitening on Monday morning",
+   "expect": {
+    "status": "ready",
+    "continues": false,
+    "request": {
+     "kind": "add",
+     "customer": {
+      "id": "c5"
+     },
+     "type": "whitening",
+     "from_day": "2026-12-14",
+     "to_day": "2026-12-14"
+    }
+   },
+   "history": [
+    "Owner: book Anna Test for a cleaning next Tuesday afternoon",
+    "Cognex: Done. Cleaning with Hana, Tue 15 Dec 15:00-15:45, Downtown 1 (Downtown). Emails: Anna Test <email> (invite); Hana <email> (shift update). [about: customer c2 (Anna Test); appointment a2 (cleaning 2026-12-15 15:00)]"
+   ],
+   "recent": {
+    "customers": [
+     "c2"
+    ],
+    "appointments": [
+     "a2"
+    ]
+   }
+  },
+  {
+   "id": "th-move-it-whitening",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Move it to next Thursday morning",
+   "expect": {
+    "status": "ready",
+    "continues": false,
+    "request": {
+     "kind": "move",
+     "customer": {
+      "id": "c3"
+     },
+     "appointment": "a4"
+    }
+   },
+   "history": [
+    "Owner: When is Ben Test's whitening?",
+    "Cognex: Ben Test's whitening is on Thu 17 Dec 09:00 with Dr. Kim. [about: customer c3 (Ben Test); appointment a4 (whitening 2026-12-17 09:00)]"
+   ],
+   "recent": {
+    "customers": [
+     "c3"
+    ],
+    "appointments": [
+     "a4"
+    ]
+   }
+  },
+  {
+   "id": "th-and-ben-right-after",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "and book Ben Test right after her",
+   "expect": {
+    "status": "ready",
+    "continues": false,
+    "request": {
+     "kind": "add",
+     "customer": {
+      "id": "c3"
+     },
+     "type": "cleaning",
+     "from_day": "2026-12-15",
+     "to_day": "2026-12-15"
+    }
+   },
+   "history": [
+    "Owner: book Anna Test for a cleaning next Tuesday afternoon",
+    "Cognex: Done. Cleaning with Hana, Tue 15 Dec 15:00-15:45, Downtown 1 (Downtown). Emails: Anna Test <email> (invite); Hana <email> (shift update). [about: customer c2 (Anna Test); appointment a2 (cleaning 2026-12-15 15:00)]"
+   ],
+   "recent": {
+    "customers": [
+     "c2"
+    ],
+    "appointments": [
+     "a2"
+    ]
+   }
+  },
+  {
+   "id": "th-the-afternoon-instead",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "the afternoon instead",
+   "expect": {
+    "status": "ready",
+    "continues": true,
+    "request": {
+     "kind": "add",
+     "customer": {
+      "id": "c5"
+     },
+     "from_day": "2026-12-14",
+     "to_day": "2026-12-14",
+     "part": "afternoon"
+    }
+   },
+   "history": [
+    "Owner: Book Dan Test for a cleaning on Monday morning",
+    "Cognex: Monday 14 Dec has no cleaning time in the morning (cleanings are Mon-Fri 15:00-17:00). [about: customer c5 (Dan Test)]"
+   ],
+   "recent": {
+    "customers": [
+     "c5"
+    ],
+    "appointments": []
+   },
+   "open": {
+    "text": "Book Dan Test for a cleaning on Monday morning",
+    "answers": []
+   }
   }
  ]
 }

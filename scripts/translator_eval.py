@@ -111,6 +111,8 @@ def judge_appt(case: dict, res: dict, context: dict) -> dict:
             ok = got == want
         if not ok:
             wrong.append(f"{k}: got {got!r}, want {want!r}")
+    if "continues" in exp and bool((res.get("model") or {}).get("continues")) != exp["continues"]:
+        wrong.append(f"continues: got {bool((res.get('model') or {}).get('continues'))}, want {exp['continues']}")
     asked_ok = True
     if "asks_about" in exp:
         words = exp["asks_about"].lower()
@@ -168,7 +170,8 @@ def main() -> int:
     rows = []
     for c in cases:
         ctx = data["contexts"][c["context"]]
-        body = {"text": c["text"], "context": ctx, **{k: c[k] for k in ("rules", "answers") if k in c}}
+        body = {"text": c["text"], "context": ctx,
+                **{k: c[k] for k in ("rules", "answers", "history", "recent", "open") if k in c}}
         appt = c["category"] == "appointments"        # clinic_appts, mobile_appts: the chat's own contexts
         st, res, secs = post(base, key, body, "/v1/admin/app/chat-interpret" if appt else "/v1/schedule/translate")
         if st != 200:

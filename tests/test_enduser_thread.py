@@ -1,0 +1,127 @@
+"""The chat as one conversation (thread.py): every message is read with the conversation so far ("move her to
+Thursday", "actually make it 4pm"), YES / NO / 1-3 are read without the model, and everything goes through the
+chat's own checks, previews and confirms. The model is faked; the rest is the real code. Fake Google Calendar;
+customers use only the owner's +test addresses."""
+from datetime import datetime
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.enduser import place as P
+from app.main import app
+from test_enduser import FakeGoogle, auth, database_url, fake, sign_in  # noqa: F401  (fixtures)
+from test_enduser_m2 import WEEK, FakeCalendar, cal, model_says  # noqa: F401
+from test_enduser_appts import wait_job
+from test_enduser_chat import book, says, staff_of, two_hygienists
+from test_enduser_place import ANNA, BEN, clinic
+
+client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def before_the_week(monkeypatch):
+    monkeypatch.setattr(P, "now_local", lambda tz: datetime(2026, 3, 1, 8, 0))   # Sunday; the test week is next week
+
+
+def send(h, monkeypatch, text, *model):
+    model_says(monkeypatch, *model)                      # an empty queue: the model must not be asked
+    r = client.post("/app/v1/thread", headers=h, json={"text": text})
+    assert r.status_code == 200, r.text
+    out = r.json()
+    for j in [((out.get("request") or {}).get("job_id"))]:
+        if j:
+            wait_job(h, j)
+    return out["messages"][-1], out.get("request")
+
+
+def appts(h, day):
+    got = client.get("/app/v1/appointments", headers=h, params={"from": day, "to": day}).json()["appointments"]
+    return {(a["customers"][0]["name"], a["start"]) for a in got if a["status"] == "booked"}
+
+
+def test_a_correction_before_yes_and_her_afterwards(fake, cal, monkeypatch):  # noqa: F811
+    h, staff, rooms = clinic(fake, cal, monkeypatch)
+    book(h, rooms, "2026-03-02T13:00", "2026-03-02T13:45", ANNA, "Anna Test")     # Anna is a customer (c1)
+    first = says(type="cleaning", customer="c1", customer_words="Anna Test", from_day="2026-03-03",
+                 to_day="2026-03-03", day_part="afternoon")
+    m, req = send(h, monkeypatch, "book Anna Test for a cleaning on Tuesday afternoon", first)
+    assert m["open"] and req["status"] == "ready" and "Tue 3 Mar 13:00" in m["text"], m
+    # "actually make it 4pm": the same request, worked out again (the model reads the conversation)
+    later = {**first, "earliest_time": "16:00", "continues": True}
+    m2, req2 = send(h, monkeypatch, "actually make it 4pm", later)
+    assert req2["proposal_id"] == req["proposal_id"] and "Tue 3 Mar 16:00" in m2["text"], m2
+    m3, done = send(h, monkeypatch, "YES")                                         # no model call
+    assert m3["text"].startswith("Done.") and not m3["open"], m3
+    assert ("Anna Test", "2026-03-03T16:00") in appts(h, "2026-03-03")
+    # "move her to Thursday": her = Anna, the customer just talked about; "it" = the appointment just booked
+    ctx_appt = "a2"                                                                # Mon 13:00 is a1, Tue 16:00 a2
+    m4, req4 = send(h, monkeypatch, "move her to Thursday",
+                    says(kind="move", customer="c1", customer_words="her", appointment=ctx_appt,
+                         from_day="2026-03-05", to_day="2026-03-05"))
+    assert req4["status"] == "ready" and req4["kind"] == "move" and "Thu 5 Mar" in m4["text"], m4
+    m5, _ = send(h, monkeypatch, "2")                                              # the second time offered
+    assert m5["text"].startswith("Done."), m5
+
+
+def test_a_pronoun_with_nobody_talked_about_is_asked(fake, cal, monkeypatch):  # noqa: F811
+    h, staff, rooms = clinic(fake, cal, monkeypatch)
+    book(h, rooms, "2026-03-02T13:00", "2026-03-02T13:45", ANNA, "Anna Test")
+    m, req = send(h, monkeypatch, "move her to Thursday",
+                  says(kind="move", customer="c1", customer_words="her", from_day="2026-03-05", to_day="2026-03-05"))
+    assert req["status"] == "needs_answers" and m["text"] == "Who do you mean?", m
+
+
+def test_a_question_is_answered_in_the_thread_and_no_drops_it(fake, cal, monkeypatch):  # noqa: F811
+    h, staff, rooms = clinic(fake, cal, monkeypatch)
+    ask = says(type="cleaning", customer="new", customer_words="Ben Test", new_customer_name="Ben Test",
+               from_day="2026-03-03", to_day="2026-03-03", day_part="afternoon")
+    m, req = send(h, monkeypatch, "book Ben Test for a cleaning on Tuesday afternoon", ask)
+    assert m["text"] == "What is Ben Test's email address? (The invite goes there.)" and m["open"], m
+    m2, req2 = send(h, monkeypatch, BEN, {**ask, "new_customer_email": BEN, "continues": True})
+    assert req2["proposal_id"] == req["proposal_id"] and req2["status"] == "ready", m2
+    m3, _ = send(h, monkeypatch, "no")
+    assert m3["text"] == "OK, nothing changed." and appts(h, "2026-03-03") == set()
+    m4, _ = send(h, monkeypatch, "yes", says(kind="other"))   # nothing open any more: read as a new message
+    assert not m4["open"], m4
+
+
+def test_actually_after_it_is_booked_moves_that_appointment(fake, cal, monkeypatch):  # noqa: F811
+    h, staff, rooms = clinic(fake, cal, monkeypatch)
+    first = says(type="cleaning", customer="new", customer_words="Anna Test", new_customer_name="Anna Test",
+                 new_customer_email=ANNA, from_day="2026-03-03", to_day="2026-03-03", day_part="afternoon")
+    send(h, monkeypatch, f"book Anna Test ({ANNA}) for a cleaning on Tuesday afternoon", first)
+    m, _ = send(h, monkeypatch, "yes")
+    assert m["text"].startswith("Done."), m
+    m2, req2 = send(h, monkeypatch, "actually make it 4pm",
+                    says(kind="move", appointment="a1", earliest_time="16:00"))
+    assert req2["kind"] == "move" and req2["status"] == "ready" and "Tue 3 Mar 16:00" in m2["text"], m2
+    send(h, monkeypatch, "yes")
+    assert appts(h, "2026-03-03") == {("Anna Test", "2026-03-03T16:00")}
+
+
+def test_an_absence_asks_for_each_appointment_by_number(fake, cal, monkeypatch):  # noqa: F811
+    h, staff, rooms = two_hygienists(fake, cal, monkeypatch)
+    anna = book(h, rooms, "2026-03-03T13:00", "2026-03-03T13:45", ANNA, "Anna Test", room=0)
+    book(h, rooms, "2026-03-03T13:00", "2026-03-03T13:45", BEN, "Ben Test", room=1)
+    absent = staff_of(h, "2026-03-03", anna["id"])["staff"][0]
+    m, req = send(h, monkeypatch, f"{absent} is sick on Tuesday",
+                  says(kind="absence", staff=absent.lower(), staff_words=absent, from_day="2026-03-03",
+                       to_day="2026-03-03"))
+    assert req["status"] == "ready", m
+    m2, _ = send(h, monkeypatch, "yes")
+    assert m2["open"] and m2["text"].startswith("Anna Test's cleaning on Tue 3 Mar 13:00 can't stay as it is"), m2
+    m3, done = send(h, monkeypatch, "1")
+    assert m3["text"].startswith("Done."), m3
+    if done and done.get("job_id"):
+        wait_job(h, done["job_id"])
+    assert staff_of(h, "2026-03-03", anna["id"])["start"] == "2026-03-03T13:45"
+
+
+def test_the_thread_lists_and_forgets(fake, cal, monkeypatch):  # noqa: F811
+    h, staff, rooms = clinic(fake, cal, monkeypatch)
+    send(h, monkeypatch, "hello", says(kind="other"))
+    got = client.get("/app/v1/thread", headers=h).json()
+    assert [m["role"] for m in got["messages"]] == ["owner", "cognex"] and got["next_before"] is None
+    assert got["messages"][0]["text"] == "hello"
+    assert client.delete("/app/v1/thread", headers=h).json() == {"deleted": 2}
+    assert client.get("/app/v1/thread", headers=h).json()["messages"] == []

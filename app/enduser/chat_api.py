@@ -1065,15 +1065,15 @@ PROPOSE = {"add": propose_add, "move": propose_move, "cancel": propose_cancel, "
 
 
 # -- endpoints -------------------------------------------------------------------------------------------------
-def _interpret(ctx: Dict[str, Any], text: str, answers: List[Dict[str, str]], bid: Optional[uuid.UUID] = None
-               ) -> Dict[str, Any]:
+def _interpret(ctx: Dict[str, Any], text: str, answers: List[Dict[str, str]], bid: Optional[uuid.UUID] = None,
+               **kw) -> Dict[str, Any]:
     from app.scheduling import translate as T
     if not T.enabled():
         raise AppError(503, "translator_not_configured", "the plain-English requests aren't set up on this server")
     if bid is not None:
         ai_call(bid)
     try:
-        return C.interpret(ctx, text, answers)
+        return C.interpret(ctx, text, answers, **kw)
     except T.TranslatorUnavailable as exc:
         raise AppError(503, "translator_unavailable", str(exc)) from None
 
@@ -1098,10 +1098,21 @@ def _view(pid: uuid.UUID, interp: Dict[str, Any], prop: Optional[Dict[str, Any]]
     return out
 
 
-def _run(bid: uuid.UUID, text: str, answers: List[Dict[str, str]], ctx: Optional[Dict[str, Any]] = None):
+def _run(bid: uuid.UUID, text: str, answers: List[Dict[str, str]], ctx: Optional[Dict[str, Any]] = None,
+         history: Optional[List[str]] = None, then=None, seen: Optional[Dict[str, Any]] = None):
+    """The request in `text` (with its answers) -> (context, interpretation, proposal). In a thread (thread.py):
+    `history` is the conversation so far, `then` decides from the model's reading which words the checks read
+    (the open request's plus this message, or this message alone), and `seen` gets them."""
     setup = A._setup_all(bid)
     ctx = ctx or context(bid, setup)
-    interp = _interpret(ctx, text, answers, bid)
+    seen = seen if seen is not None else {}
+
+    def read(raw):
+        t, a = then(raw)
+        seen.update(text=t, answers=a)
+        return t, a
+    interp = _interpret(ctx, text, answers, bid, **({"history": history, "then": read} if then else {}))
+    text, answers = seen.get("text", text), seen.get("answers", answers)
     prop = None
     if interp["status"] == "ready" and interp["request"].get("kind") == "rule":
         interp = _rule_request(bid, setup, interp, text, answers)

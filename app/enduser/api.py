@@ -476,3 +476,4 @@ from app.enduser import chat_api  # noqa: E402,F401  (section 7 step C: requests
 from app.enduser import horizon_api  # noqa: E402,F401  (the rolling horizon and the needs-you list)
 from app.enduser import watch  # noqa: E402,F401  (Google push notifications for our calendars)
 from app.enduser import automations_api  # noqa: E402,F401  (the waiting list, the log, undo)
+from app.enduser import thread  # noqa: E402,F401  (the conversation as one thread)

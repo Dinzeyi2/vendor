@@ -325,7 +325,10 @@ def admin_app_connection(email: str):
 @app.post("/v1/admin/app/chat-interpret", dependencies=[Depends(require_operator)], include_in_schema=False)
 def admin_chat_interpret(body: Dict[str, Any] = Body(...)):
     """The end-user app's plain-English appointment requests, read only (operator; the eval set runs through it):
-    {context, text, answers} -> what chat.interpret makes of them. Nothing is booked or stored."""
+    {context, text, answers} -> what chat.interpret makes of them. Nothing is booked or stored. In a conversation
+    (the thread): history (the messages so far, as the thread shows them to the model), recent (what they talked
+    about: {customers, appointments} ids) and open ({text, answers, question?}: the request Cognex waits on, which
+    the message continues when the model says so)."""
     from app.enduser import chat
     from app.scheduling import translate as T
     if not T.enabled():
@@ -333,7 +336,20 @@ def admin_chat_interpret(body: Dict[str, Any] = Body(...)):
     if not isinstance(body.get("context"), dict) or not isinstance(body.get("text"), str):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="body must be {context, text, answers?}")
     try:
-        return chat.interpret(body["context"], body["text"][:2000], list(body.get("answers") or [])[:10])
+        text, ctx = body["text"][:2000], dict(body["context"])
+        if isinstance(body.get("recent"), dict):
+            ctx["recent"] = body["recent"]
+        history = [str(h)[:2000] for h in body.get("history") or []][:20]
+        if not history:
+            return chat.interpret(ctx, text, list(body.get("answers") or [])[:10])
+        o = body.get("open") if isinstance(body.get("open"), dict) else None
+
+        def then(raw):
+            if o and raw.get("continues"):
+                return o["text"], list(o.get("answers") or []) + [
+                    {"question": o.get("question") or "(the owner adds)", "answer": text}]
+            return text, []
+        return chat.interpret(ctx, text, [], history=history, then=then)
     except T.TranslatorUnavailable as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from None
     except (KeyError, TypeError, ValueError) as exc:

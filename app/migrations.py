@@ -728,6 +728,31 @@ ALTER TABLE app_appointments ADD COLUMN optional BOOLEAN NOT NULL DEFAULT false;
 """
 
 
+V26_ENDUSER_THREAD = """
+-- End-user app: the owner's conversation with Cognex as one thread (a text thread; SMS later). Each message is the
+-- owner's or Cognex's; Cognex's carry the buttons offered (each a reply: "1", "YES"...), the request they belong to,
+-- and what they were about (customers by email, appointments, staff and resources by ref) so a later "move her to
+-- Thursday" can be read. open: the latest Cognex message still waiting for a reply. item_key: a needs-you item
+-- posted once.
+CREATE TABLE app_thread (
+    id          UUID PRIMARY KEY,
+    business_id UUID NOT NULL REFERENCES app_businesses (id) ON DELETE CASCADE,
+    seq         BIGSERIAL,
+    role        TEXT NOT NULL CHECK (role IN ('owner', 'cognex')),
+    text        TEXT NOT NULL,
+    buttons     JSONB NOT NULL DEFAULT '[]',
+    proposal_id UUID REFERENCES app_proposals (id) ON DELETE SET NULL,
+    about       JSONB NOT NULL DEFAULT '{}',
+    state       TEXT NOT NULL DEFAULT 'done' CHECK (state IN ('open', 'done')),
+    item_key    TEXT,
+    data        JSONB NOT NULL DEFAULT '{}',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX app_thread_business_seq ON app_thread (business_id, seq DESC);
+CREATE UNIQUE INDEX app_thread_item ON app_thread (business_id, item_key) WHERE item_key IS NOT NULL;
+"""
+
+
 V16_ENDUSER_BUSINESS_NAME = """
 -- End-user app: the business name the owner sets (at sign-up or later; until then "<name>'s business",
 -- name_set false), the calendar names we last wrote (renamed in Google when the business is renamed), and a
@@ -765,6 +790,7 @@ MIGRATIONS: List[Tuple[int, str, str]] = [
     (23, "enduser_automations", V23_ENDUSER_AUTOMATIONS),
     (24, "enduser_staff_rework", V24_ENDUSER_STAFF_REWORK),
     (25, "enduser_hand_edits", V25_ENDUSER_HAND_EDITS),
+    (26, "enduser_thread", V26_ENDUSER_THREAD),
 ]
 
 
