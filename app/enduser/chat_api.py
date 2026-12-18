@@ -18,6 +18,7 @@ that, or refuses (409 changed) if the published schedule changed meanwhile. Add 
 against the schedule as it is at confirm time.
 """
 import logging
+import re
 import uuid
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
@@ -287,11 +288,15 @@ def _published(bid: uuid.UUID, req: Dict[str, Any]):
 def _pending(bid: uuid.UUID, setup, req: Dict[str, Any]):
     """This request's setup changes with the refs they will get, the setup as it will be, and the request (its new
     staff member named by ref, the people for the published weeks)."""
-    ops, taken = [], []
+    ops, taken, taken_rooms = [], [], []
     for op in req.get("setup") or []:
         if op["op"] == "add_staff":
             ref = _db(store.next_ref, "staff", bid, op["name"], taken)
             taken.append(ref)
+            ops.append({**op, "ref": ref})
+        elif op["op"] == "add_resource" and op.get("with_request"):   # added so the request can name it
+            ref = _db(store.next_ref, "rooms", bid, op["name"], taken_rooms)
+            taken_rooms.append(ref)
             ops.append({**op, "ref": ref})
         elif op["op"] == "service_roles":
             ops.append(_service_roles(bid, setup, op))
@@ -305,6 +310,11 @@ def _pending(bid: uuid.UUID, setup, req: Dict[str, Any]):
     edits = {o["staff"]: o for o in ops if o["op"] == "edit_staff"}
     staff = [{**s, **{k: v for k, v in edits[s["ref"]].items() if k in ("name", "email", "skills")}}
              if s["ref"] in edits else s for s in staff]
+    added = [o for o in ops if o["op"] == "add_resource" and o.get("ref")]
+    rooms = list(rooms) + [{"id": f"new:{o['ref']}", "ref": o["ref"], "name": o["name"], "type": o.get("type"),
+                            "location": o.get("location")} for o in added]
+    if added and req.get("new_resource") is not None:
+        req = {**req, "resource": added[req["new_resource"]]["ref"]}
     for o in ops:
         if o["op"] == "hours":
             hours = hours_ids(o["hours"], rooms)
@@ -396,7 +406,7 @@ def _rule_request(bid: uuid.UUID, setup, interp: Dict[str, Any], text: str, answ
     except T.TranslatorUnavailable as exc:
         raise AppError(503, "translator_unavailable", str(exc)) from None
     if res["status"] == "needs_answers":
-        return {**interp, "status": "needs_answers", "questions": res["questions"]}
+        return {**interp, "status": "needs_answers", "questions": [_named(q, staff, rooms) for q in res["questions"]]}
     left = [f"\"{u['quote']}\": {u['why']}" for u in res["unsupported"] if u["quote"]]
     if res["status"] != "ready":
         return {**interp, "status": "cant", "message": "Nothing to change: " + (
@@ -407,6 +417,17 @@ def _rule_request(bid: uuid.UUID, setup, interp: Dict[str, Any], text: str, answ
     words += [w if w.endswith(".") else w + "." for w in res["warnings"]]
     return {**interp, "request": {"kind": "setup", "setup": [
         {"op": "rules", "rules_was": have, "rules": res["rules"], "words": words, "text": text}]}}
+
+
+def _named(q: Dict[str, Any], staff, rooms) -> Dict[str, Any]:
+    """A rules-translator question as the owner sees it: its options by name, not by ref; "Who is Zara?" about
+    someone nobody on the staff is offers to add them (chat._rule then asks their role and email)."""
+    m = re.match(r"^Who is (.+?)\?", q.get("question") or "")
+    name = C._clean_name(m.group(1)) if m else ""
+    if name and not any(C._tokens(x["name"]) == C._tokens(name) for x in list(staff) + list(rooms)):
+        return {**q, **C.who_new(name, staff)}
+    names = {x["ref"]: x["name"] for x in list(staff) + list(rooms)}
+    return {**q, "options": [names.get(o, o) for o in q.get("options") or []]}
 
 
 def setup_words(ops: List[Dict[str, Any]], staff) -> List[str]:
@@ -677,6 +698,16 @@ def _apply_setup(bid: uuid.UUID, ops: List[Dict[str, Any]]) -> List[Dict[str, An
     created: List[Dict[str, Any]] = []
     try:
         for o in ops:
+            if o["op"] == "add_resource" and o.get("with_request"):
+                if any(C._tokens(r["name"]) == C._tokens(o["name"]) for r in _db(store.list_items, "rooms", bid)):
+                    raise AppError(409, "changed", f"You have {o['name']} now; nothing was done")
+                r = _db(store.add_item, "rooms", bid, {"name": o["name"], "type": o.get("type"),
+                                                       "location": o.get("location")})
+                created.append({**r, "_kind": "rooms"})
+                if r["ref"] != o["ref"]:
+                    raise AppError(409, "changed", "what you have changed since this was proposed; nothing was "
+                                                   "done, ask again")
+                continue
             if o["op"] != "add_staff":
                 continue
             if any(C._tokens(s["name"]) == C._tokens(o["name"]) for s in _db(store.list_items, "staff", bid)):
@@ -695,6 +726,9 @@ def _apply_setup(bid: uuid.UUID, ops: List[Dict[str, Any]]) -> List[Dict[str, An
 def _undo_setup(bid: uuid.UUID, created: List[Dict[str, Any]]) -> None:
     today = P.now_local(_db(store.business, bid)["time_zone"]).date()
     for s in created:
+        if s.get("_kind") == "rooms":
+            _db(store.delete_item, "rooms", bid, _id(str(s["id"])))
+            continue
         _db(store.leave_schedules, bid, s["ref"], today)
         _db(store.delete_item, "staff", bid, _id(str(s["id"])))
 
@@ -1105,7 +1139,8 @@ def _view(pid: uuid.UUID, interp: Dict[str, Any], prop: Optional[Dict[str, Any]]
 
 
 def _run(bid: uuid.UUID, text: str, answers: List[Dict[str, str]], ctx: Optional[Dict[str, Any]] = None,
-         history: Optional[List[str]] = None, then=None, seen: Optional[Dict[str, Any]] = None):
+         history: Optional[List[str]] = None, then=None, seen: Optional[Dict[str, Any]] = None,
+         kind: Optional[str] = None):
     """The request in `text` (with its answers) -> (context, interpretation, proposal). In a thread (thread.py):
     `history` is the conversation so far, `then` decides from the model's reading which words the checks read
     (the open request's plus this message, or this message alone), and `seen` gets them."""
@@ -1117,7 +1152,8 @@ def _run(bid: uuid.UUID, text: str, answers: List[Dict[str, str]], ctx: Optional
         t, a = then(raw)
         seen.update(text=t, answers=a)
         return t, a
-    interp = _interpret(ctx, text, answers, bid, **({"history": history, "then": read} if then else {}))
+    interp = _interpret(ctx, text, answers, bid, **({"history": history, "then": read} if then else {}),
+                        **({"kind": kind} if kind else {}))
     text, answers = seen.get("text", text), seen.get("answers", answers)
     interp, prop = _propose(bid, setup, ctx, interp, text, answers)
     return ctx, interp, prop
@@ -1129,7 +1165,10 @@ def _propose(bid: uuid.UUID, setup, ctx: Dict[str, Any], interp: Dict[str, Any],
     proposal): what it adds to the business first, then the request worked out as if that existed."""
     prop = None
     if interp["status"] == "ready" and interp["request"].get("kind") == "rule":
-        interp = _rule_request(bid, setup, interp, text, answers)
+        adds = [o for o in interp["request"].get("setup") or [] if o["op"] == "add_staff"]
+        interp = _rule_request(bid, _pending(bid, setup, {"setup": adds})[1] if adds else setup, interp, text, answers)
+        if adds and interp["status"] == "ready":        # the people added for it come first
+            interp = {**interp, "request": {**interp["request"], "setup": adds + interp["request"]["setup"]}}
     if interp["status"] == "ready":
         ops, setup2, req = _pending(bid, setup, interp["request"])
         ops = [{**o, "words": rule_words(bid, o["rules_was"], o["rules"], setup2) + o["words"]}
@@ -1170,8 +1209,9 @@ def confirm_proposal(bid: uuid.UUID, pid: uuid.UUID, option: int = 0,
         _undo_setup(bid, created)
         raise
     if created:
-        said = prop.get("setup") or []
-        out = {**out, "created": [{"kind": "staff", "id": str(s["id"]), "name": s["name"], "ref": s["ref"]}
+        said = [w for w in prop.get("setup") or [] if w not in (out.get("words") or "")]   # said once
+        out = {**out, "created": [{"kind": "resource" if s.get("_kind") == "rooms" else "staff", "id": str(s["id"]),
+                                   "name": s["name"], "ref": s["ref"]}
                                   for s in created],
                "words": " ".join(said + ([out["words"]] if out.get("words") else []))}
     return out
@@ -1620,7 +1660,8 @@ def _booking_list(appts: List[Dict[str, Any]], n: int = 4) -> str:
 def propose_more(bid: uuid.UUID, setup, ops: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """The preview of a resource, customer or removal op (None: not one of those)."""
     business, staff, rooms, hours = setup
-    o = next((x for x in ops if x["op"] in ("add_resource", "edit_resource", "edit_customer") + REMOVALS), None)
+    o = next((x for x in ops if x["op"] in ("add_resource", "edit_resource", "edit_customer") + REMOVALS
+              and not x.get("with_request")), None)     # one added for a request is created by _apply_setup
     if o is None:
         return None
     out: Dict[str, Any] = {"status": "ready", "kind": "setup", "words": "", "emails": []}
@@ -1727,7 +1768,8 @@ def confirm_more(bid: uuid.UUID, prop: Dict[str, Any], today, check: bool = Fals
     True when the calendars need a quiet re-publish (a rename, a customer's new email)."""
     from app.enduser import api
     ops = prop.get("_setup") or []
-    o = next((x for x in ops if x["op"] in ("add_resource", "edit_resource", "edit_customer") + REMOVALS), None)
+    o = next((x for x in ops if x["op"] in ("add_resource", "edit_resource", "edit_customer") + REMOVALS
+              and not x.get("with_request")), None)     # one added for a request is created by _apply_setup
     if o is None:
         return False
     rooms = _db(store.list_items, "rooms", bid)

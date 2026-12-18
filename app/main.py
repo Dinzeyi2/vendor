@@ -328,7 +328,7 @@ def admin_chat_interpret(body: Dict[str, Any] = Body(...)):
     {context, text, answers} -> what chat.interpret makes of them. Nothing is booked or stored. In a conversation
     (the thread): history (the messages so far, as the thread shows them to the model), recent (what they talked
     about: {customers, appointments} ids) and open ({text, answers, question?}: the request Cognex waits on, which
-    the message continues when the model says so)."""
+    the message continues when the model says so); kind (optional): the open request's kind, which answers keep."""
     from app.enduser import chat
     from app.scheduling import translate as T
     if not T.enabled():
@@ -340,8 +340,9 @@ def admin_chat_interpret(body: Dict[str, Any] = Body(...)):
         if isinstance(body.get("recent"), dict):
             ctx["recent"] = body["recent"]
         history = [str(h)[:2000] for h in body.get("history") or []][:20]
+        kind = body.get("kind") if body.get("kind") in chat.KINDS else None   # answers to Cognex's questions
         if not history:
-            return chat.interpret(ctx, text, list(body.get("answers") or [])[:10])
+            return chat.interpret(ctx, text, list(body.get("answers") or [])[:10], kind=kind)
         o = body.get("open") if isinstance(body.get("open"), dict) else None
 
         def then(raw):
@@ -349,7 +350,7 @@ def admin_chat_interpret(body: Dict[str, Any] = Body(...)):
                 return o["text"], list(o.get("answers") or []) + [
                     {"question": o.get("question") or "(the owner adds)", "answer": text}]
             return text, []
-        return chat.interpret(ctx, text, [], history=history, then=then)
+        return chat.interpret(ctx, text, [], history=history, then=then, kind=kind)
     except T.TranslatorUnavailable as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from None
     except (KeyError, TypeError, ValueError) as exc:

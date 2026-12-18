@@ -338,7 +338,14 @@ def _request(bid: uuid.UUID, text: str, open_, p, force: bool = False):
             return p["request"]["text"], answers
         return text, []
     seen: Dict[str, Any] = {}
-    _, interp, prop = CA._run(bid, text, [], ctx, history=history, then=then, seen=seen)
+    was = (p or {}).get("result", {}).get("interpret") or {}
+    kind = was.get("request", {}).get("kind") if was.get("status") == "needs_answers" else None  # answers keep it
+    if force and p is not None:                 # an option picked: it answers the open request, read as a whole
+        t, a = then({})
+        seen.update(text=t, answers=a)
+        _, interp, prop = CA._run(bid, t, a, ctx, kind=kind)
+    else:
+        _, interp, prop = CA._run(bid, text, [], ctx, history=history, then=then, seen=seen, kind=kind)
     said = (seen.get("text", text), seen.get("answers", []))
     if state["continues"]:
         pid = p["id"]

@@ -308,6 +308,10 @@ def repair_plan(bid: uuid.UUID, sched: Dict[str, Any], setup, rules: Optional[Li
         rs = store.rule_set(bid)
         rules = rs["rules"] if rs else []
     expanded = {k: v for k, v in sched["request"].items() if k != "slot_templates"}
+    new = [s for s in staff if str(s.get("id", "")).startswith("new:")]   # a chat request's staff to be added
+    if new:
+        have_p = {p["id"] for p in expanded.get("people", [])}
+        expanded["people"] = list(expanded.get("people", [])) + [p for p in S.people(new) if p["id"] not in have_p]
     from app.scheduling.problem import with_templates
     expanded["slots"] = _slots(sched["request"])
     want = _fixed_now(bid, sched, setup)

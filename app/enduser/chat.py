@@ -142,13 +142,13 @@ def calendar(today: date, days: int = DAYS_AHEAD) -> List[Tuple[str, str]]:
             for i in range(days + 1)]
 
 
-def schema(ctx: Dict[str, Any]) -> Dict[str, Any]:
+def schema(ctx: Dict[str, Any], kind: Optional[str] = None) -> Dict[str, Any]:
     today = date.fromisoformat(ctx["today"])
     days = [d for d, _ in calendar(today)] + [""]
     s = lambda values: {"type": "string", "enum": list(values) + [""]}   # noqa: E731
     text = {"type": "string"}
     props = {
-        "kind": {"type": "string", "enum": list(KINDS)},
+        "kind": {"type": "string", "enum": [kind] if kind in KINDS else list(KINDS)},   # answers keep the kind
         "type": s(t["type"] for t in ctx.get("types", [])),
         "customer": s([c["id"] for c in ctx.get("customers", [])] + ["new"]),
         "customer_words": text, "new_customer_name": text, "new_customer_email": text,
@@ -386,10 +386,33 @@ def _name_of(ctx: Dict[str, Any], req: Dict[str, Any]) -> str:
     return next((x["name"] for x in _away_pool(ctx) if x["key"] == key), "it")
 
 
+def is_add(answer: str, option: str) -> bool:
+    """The answer picks "Add X as a new ..." (as written, or e.g. "add her", "new")."""
+    said = (answer or "").strip().lower()
+    return bool(said) and (said == option.lower() or bool({"new", "add"} & set(_tokens(said))))
+
+
+def new_thing(ctx: Dict[str, Any], name: str, kind: Optional[str], all_text: str, answers: List[Dict[str, str]],
+              questions: List[Dict[str, Any]], q: str, add_staff: str, add_res: str):
+    """The answer to `q` picked one of the "Add ..." options: the new staff member or resource's details, from the
+    owner's words or asked -> (op or None, "staff" | "resource" | None). Nothing is created before the confirm."""
+    said = _answer(answers, q)
+    if add_staff and is_add(said, add_staff) and not (add_res and said.lower() == add_res.lower()):
+        return _staff_details(ctx, name, {}, all_text, answers, questions), "staff"
+    if add_res and is_add(said, add_res):
+        out = _add_resource(ctx, {"new_resource_name": name, "new_resource_type": kind or ""}, answers)
+        if out["status"] != "ready":
+            questions.extend(out.get("questions") or [_q(name, out.get("message", ""), [])])
+            return None, "resource"
+        return {**out["request"]["setup"][0], "with_request": True}, "resource"
+    return None, None
+
+
 def _who_is_away(ctx: Dict[str, Any], raw: Dict[str, Any], answers: List[Dict[str, str]], req: Dict[str, Any],
-                 questions: List[Dict[str, Any]]) -> None:
+                 questions: List[Dict[str, Any]], all_text: str = "") -> None:
     """Sets req["staff"] or req["resource"], or asks: the words must name exactly one staff member or resource
-    (by its name, or its type: "the van" when there is one van); several -> "Which van?", none -> asked."""
+    (by its name, or its type: "the van" when there is one van); several -> "Which van?", none -> asked. A name the
+    business doesn't have is offered to be added ("Add Chair 3 as a new chair", "Add Zara as a new staff member")."""
     pool = _away_pool(ctx)
     words = bare(raw.get("unavailable_words") or raw.get("staff_words") or "")
     w = [_one(t) for t in _tokens(words) if t not in ARTICLES]
@@ -398,6 +421,32 @@ def _who_is_away(ctx: Dict[str, Any], raw: Dict[str, Any], answers: List[Dict[st
     if not hit and w:                        # "one of the chairs": the resources one of the words names (asked)
         hit = [x for x in pool if x["kind"] == "resource" and any(t in x["words"] for t in w if not t.isdigit())]
         loose = bool(hit)
+    name = _clean_name(" ".join(t for t in words.split() if t.lower() not in ARTICLES))
+    named = {_one(t.lower()) for t in words.split() if t[:1].isupper() or t.isdigit()}   # "Chair 3", "the Blue room"
+    extra = [t for t in w if not any(t in x["words"] for x in hit) and t in named] if loose else []
+    unknown = bool(w) and (not hit or bool(extra))  # "Chair 3" with Chair 1 and 2; "Zara" with nobody of that name
+    kind = _kind_of(ctx, "", name) if unknown else None
+    add_staff = f"Add {name} as a new staff member" if unknown and not kind else ""
+    add_res = (f"Add {name} as a new {kind}" if kind else f"Add {name} as something you have (a room, car, "
+               "machine...)") if unknown else ""
+    if unknown:
+        q = (f"Which {kind}? You have no {name}." if kind and hit else
+             f"What is {name}? Nobody on your staff and nothing you have is called that.")
+        op, what = new_thing(ctx, name, kind, all_text, answers, questions, q, add_staff, add_res)
+        if op is not None:
+            req["setup"] = [op]
+            req["new_staff" if what == "staff" else "new_resource"] = 0
+            return
+        if what is not None:
+            return
+        named = [x for x in pool if any(set(_tokens(x["name"])) <= set(_tokens(a["answer"]))
+                                        for a in answers if a["question"] == q)]
+        if len(named) == 1:
+            req[named[0]["kind"]] = named[0]["id"]
+            return
+        questions.append(_q(words, q, [o for o in (add_staff, add_res) if o] +
+                            [x["name"] for x in (hit if kind and hit else pool)][:15]))
+        return
     if len(hit) > 1:                         # an answer naming exactly one of them settles it
         named = [x for x in hit if any(set(_tokens(x["name"])) <= set(_tokens(a["answer"])) for a in answers)]
         named = [x for x in named if not any(set(_tokens(x["name"])) < set(_tokens(y["name"])) for y in named)]
@@ -421,11 +470,42 @@ def _who_is_away(ctx: Dict[str, Any], raw: Dict[str, Any], answers: List[Dict[st
         questions.append(_q("who", "Who or what is unavailable?", [x["name"] for x in pool][:15]))
 
 
+WHO_NEW = re.compile(r"^Who is (.+?)\? Nobody on your staff has that name\.$")
+
+
+def who_new(name: str, staff: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """The question about a name nobody on the staff has, with adding them as the first option."""
+    return {"about": name, "question": f"Who is {name}? Nobody on your staff has that name.",
+            "options": [f"Add {name} as a new staff member"] + [p["name"] for p in staff]}
+
+
+def _rule(ctx: Dict[str, Any], text: str, answers: List[Dict[str, str]]) -> Dict[str, Any]:
+    """A rule (read by the rules translator later): anyone the owner chose to add for it ("Who is Zara?" -> "Add
+    Zara as a new staff member") with their role and email, asked here; the rule is then read as if they existed."""
+    all_text = text + "\n" + "\n".join(a["answer"] for a in answers)
+    req: Dict[str, Any] = {"kind": "rule"}
+    questions: List[Dict[str, Any]] = []
+    adds: List[Dict[str, Any]] = []
+    for a in answers:
+        m = WHO_NEW.match(a["question"])
+        name = _clean_name(m.group(1)) if m else ""
+        if m and is_add(a["answer"], f"Add {name} as a new staff member") and name not in [o["name"] for o in adds]:
+            d = _staff_details(ctx, name, {}, all_text, answers, questions)
+            if d:
+                adds.append(d)
+    if questions:
+        return {"status": "needs_answers", "request": req, "questions": [{**q, "id": f"q{i + 1}"}
+                                                                         for i, q in enumerate(questions)]}
+    if adds:
+        req["setup"] = adds
+    return {"status": "ready", "request": req, "questions": []}
+
+
 def check(ctx: Dict[str, Any], raw: Dict[str, Any], text: str, answers: List[Dict[str, str]]) -> Dict[str, Any]:
     """The model's object -> the request, or questions (names, appointments, emails and times decided here)."""
     kind = raw.get("kind") or "other"
     if kind == "rule":                                   # read by the rules translator (chat_api._rule_request)
-        return {"status": "ready", "request": {"kind": "rule"}, "questions": []}
+        return _rule(ctx, text, answers)
     if kind == "other":
         return {"status": "not_understood", "request": {"kind": "other"}, "questions": [],
                 "message": "I can book, move or cancel an appointment, note that someone or something is "
@@ -535,7 +615,7 @@ def check(ctx: Dict[str, Any], raw: Dict[str, Any], text: str, answers: List[Dic
 
     # who or what is away (any staff member or resource)
     if kind == "absence":
-        _who_is_away(ctx, raw, answers, req, questions)
+        _who_is_away(ctx, raw, answers, req, questions, all_text)
 
     # the staff member asked for
     sw = bare(raw.get("staff_words") or "")
@@ -885,6 +965,44 @@ def _role_of(ctx: Dict[str, Any], said: str) -> Optional[List[str]]:
                                                        # "nurses" -> "nurse", as a new role is named
 
 
+def _who_does(ctx: Dict[str, Any], said: str, answers: List[Dict[str, str]], questions: List[Dict[str, Any]]):
+    """Who does a service, from the owner's words -> (roles or None, people to add, the person said or ""). A
+    person's name is what they do ("done by Hana": a hygienist); a name nobody on the staff has ("done by Zara",
+    written as a name: capitalized, no "a"/"an") is asked: add them (their role then asked), or it is a role."""
+    roles = _role_of(ctx, said)
+    if not roles:
+        return roles, [], ""
+    staff = ctx.get("staff", [])
+    known = {s for p in staff for s in p.get("skills") or []}
+    words = " ".join(t for t in said.split() if t.lower() not in ARTICLES).strip()
+    person = _match(words, staff) if words else []
+    if set(roles) <= known:
+        return roles, [], ""
+    if len(person) == 1:
+        return sorted(person[0].get("skills") or []), [], person[0]["name"]
+    if not words[:1].isupper() or said.split()[0].lower() in ARTICLES or len(roles) != 1:
+        return roles, [], ""
+    name = _clean_name(words)
+    q = who_new(name, staff)
+    as_role = f"{roles[0]} is a role (anyone who is {_an(roles[0])} does it)"
+    q["options"] = q["options"][:1] + [as_role] + q["options"][1:]
+    answer = _answer(answers, q["question"])
+    if not answer:
+        questions.append(_q(name, q["question"], q["options"]))
+        return None, [], ""
+    if answer.lower() == as_role.lower():
+        return roles, [], ""
+    if is_add(answer, q["options"][0]):
+        d = _staff_details(ctx, name, {}, "\n".join(a["answer"] for a in answers), answers, questions)
+        return (d["skills"], [d], name) if d else (None, [], "")
+    hit = _match(answer, staff)
+    return (sorted(hit[0].get("skills") or []), [], hit[0]["name"]) if len(hit) == 1 else (None, [], "")
+
+
+def _an(word: str) -> str:
+    return ("an " if word[:1].lower() in "aeiou" else "a ") + word
+
+
 def _add_service(ctx: Dict[str, Any], name: str, raw: Dict[str, Any], answers: List[Dict[str, str]]
                  ) -> Dict[str, Any]:
     """A new bookable service: how long, when, where and who are each the owner's words or asked."""
@@ -913,21 +1031,24 @@ def _add_service(ctx: Dict[str, Any], name: str, raw: Dict[str, Any], answers: L
         questions.append(_q(name, q_room, [r["name"] for r in rooms] + (["Any of them"] if len(rooms) > 1 else [])))
     q_who = f"Who does a {name}?"
     known = sorted({s for p in ctx.get("staff", []) for s in p.get("skills") or []})
-    roles = _role_of(ctx, _answer(answers, q_who) or raw.get("service_role") or "")
-    if roles is None:
+    said_who = _answer(answers, q_who) or raw.get("service_role") or ""
+    roles, adds, person = _who_does(ctx, said_who, answers, questions)
+    if roles is None and not said_who:
         questions.append(_q(name, q_who, known + ["Anyone"]))
     if questions:
         return {"status": "needs_answers", "request": req,
                 "questions": [{**q, "id": f"q{i + 1}"} for i, q in enumerate(questions)]}
     entry = {"kind": "bookable", "type": name, "room_ids": where, "days": days, "from": a, "to": b,
              "length_minutes": n}
-    who = " and ".join(f"a {r}" for r in roles) if roles else "anyone on your staff"
+    who = " and ".join(_an(r) for r in roles) if roles else "anyone on your staff"
+    who += f" ({person}'s role)" if person and roles else ""
     words = [f"Add a new service: {name}, bookable {hours_words(entry, rooms)}, done by {who}."]
+    known = sorted(set(known) | {r for d in adds for r in d["skills"]})
     nobody = [r for r in roles or [] if r not in known]
     if nobody:
         words.append(f"Nobody on your staff is a {' or '.join(nobody)} yet: a {name} can't be booked until someone is.")
-    req["setup"] = [{"op": "hours", "type": name, "new": True, "hours_was": hours, "hours": hours + [entry],
-                     "roles": roles or [], "words": words}]
+    req["setup"] = adds + [{"op": "hours", "type": name, "new": True, "hours_was": hours, "hours": hours + [entry],
+                            "roles": roles or [], "words": words}]
     return {"status": "ready", "request": req, "questions": []}
 
 
@@ -950,8 +1071,12 @@ def _edit_service(ctx: Dict[str, Any], t: str, raw: Dict[str, Any], answers: Lis
         if not where:
             return {"status": "needs_answers", "request": req,
                     "questions": [_q(t, q, [r["name"] for r in rooms] + ["Any of them"]) | {"id": "q1"}]}
-    roles = _role_of(ctx, raw.get("service_role") or "")
-    who = [{"op": "service_roles", "type": t, "roles": roles}] if roles is not None else []
+    asked: List[Dict[str, Any]] = []
+    roles, adds, _ = _who_does(ctx, raw.get("service_role") or "", answers, asked)
+    if asked:
+        return {"status": "needs_answers", "request": req, "questions": [{**q, "id": f"q{i + 1}"}
+                                                                         for i, q in enumerate(asked)]}
+    who = adds + [{"op": "service_roles", "type": t, "roles": roles}] if roles is not None else []
     if not (n or days or a or b or where) and who:
         req["setup"] = who
         return {"status": "ready", "request": req, "questions": []}
@@ -1027,19 +1152,32 @@ def _edit_service(ctx: Dict[str, Any], t: str, raw: Dict[str, Any], answers: Lis
     return {"status": "ready", "request": req, "questions": []}
 
 
+def read(ctx: Dict[str, Any], text: str, answers: List[Dict[str, str]], history: Optional[List[str]] = None,
+         ask: Optional[T.Ask] = None, kind: Optional[str] = None) -> Dict[str, Any]:
+    """The model's reading of a request (its words and the answers so far, or a message after the conversation).
+    `kind`: what the request already is, when these are answers to Cognex's questions about it."""
+    system = SYSTEM.replace("{today}", datetime.fromisoformat(ctx["today"]).strftime("%A %d %B %Y"))
+    messages = [{"role": "user", "content": user_message(ctx, text, answers, history)}]
+    raw = (ask or T.ask_claude)(system, messages, schema(ctx, kind), TIMEOUT_S)
+    if raw is None:
+        raise T.TranslatorUnavailable("the request couldn't be read just now; try again")
+    return raw
+
+
 def interpret(ctx: Dict[str, Any], text: str, answers: Optional[List[Dict[str, str]]] = None,
-              ask: Optional[T.Ask] = None, history: Optional[List[str]] = None, then=None) -> Dict[str, Any]:
+              ask: Optional[T.Ask] = None, history: Optional[List[str]] = None, then=None,
+              kind: Optional[str] = None) -> Dict[str, Any]:
     """The model's reading of the text (after the conversation so far, when there is one), checked here. `then`
     (in a thread): raw -> (text, answers) the checks read, e.g. the open request's words plus this message when
     the model says the message continues it."""
     answers = answers or []
-    system = SYSTEM.replace("{today}", datetime.fromisoformat(ctx["today"]).strftime("%A %d %B %Y"))
-    messages = [{"role": "user", "content": user_message(ctx, text, [] if history else answers, history)}]
-    raw = (ask or T.ask_claude)(system, messages, schema(ctx), TIMEOUT_S)
-    if raw is None:
-        raise T.TranslatorUnavailable("the request couldn't be read just now; try again")
+    raw = read(ctx, text, [] if history else answers, history, ask, None if history else kind)
     if then is not None:
-        text, answers = then(raw)
+        said, said_answers = then(raw)
+        if (said, said_answers) != (text, []):    # it continues the open request: read again as a whole (its words
+            raw = read(ctx, said, said_answers, None, ask, kind)   # and every answer, as the same kind of request),
+        text, answers = said, said_answers        # so an answer such as "Add Zara as a new staff member" never
+                                                  # replaces what was asked for
     out = check(ctx, raw, text, answers)
     out["model"] = {k: v for k, v in raw.items() if v not in ("", [], None)}
     return out
