@@ -479,6 +479,29 @@ Anna Test's cleaning on Tue 3 Mar 16:00 to Cleaning with Hana, Thu 5 Mar 13:00-1
 13:45-14:30 ...". The model sees a customer's email only when the owner wrote it (Cognex's own messages are shown
 to it with addresses removed).
 
+**Cognex writes first.** Every item of `GET /needs-you` is posted into the thread once, as a Cognex message with its
+buttons (on `GET /thread`, at most every 30 s, and from the minute loop for owners who use the thread; a push
+notification posts at once). A reply goes through the item's own action, so the screens and the thread always agree;
+an item handled elsewhere (or no longer true) stops waiting here, and one that comes back later is posted again.
+
+| item | message | replies |
+|---|---|---|
+| a customer declined / you cancelled (waiting list, ask first) | "Anna Test declined Tue 3 Mar 13:00-13:45 cleaning. Free it (Anna Test isn't emailed) and offer it to Ben Test?" | YES = `/actions/{id}/confirm` ("Done. Freed ... Offered ... to Ben Test (reply by ...)"), NO = dismiss |
+| a staff member declined a shift (rework, ask first) | "Hana declined their Tue 3 Mar 13:00-13:45 shift ..." | YES, then each appointment needing a new time: 1-3 or Cancel it, NO |
+| an edit in Google Calendar that breaks a rule | "... 1) Keep it there 2) Put it back" | 1, 2, NO |
+| tell the customer about your edit? | "Tell Anna Test their cleaning ... ?" | Send (YES), They know (NO) |
+| a week that couldn't be scheduled | "The week of Monday 9 Mar couldn't be scheduled: Every exam needs 1 dentist (Mon 9 Mar 09:00 has 2 exams at once, needing 2 dentists; there is only 1). Fixes: 1) add a dentist 2) drop "Every exam needs 1 dentist"" | a number: a rule fix is previewed like a rule asked for in chat (YES saves it, then the missing weeks are scheduled at once); "add a dentist" asks who |
+| published weeks following old rules or hours | "2 published weeks still follow your old hours. Bring them up to date? ..." | YES = `/future/apply`, NO |
+| a booking kept where you put it, unstaffed | "... Try to staff it now?" | YES = `/appointments/{id}/staff`, NO |
+| reconnect Google | the words, with a `{"label": "Reconnect Google", "link": "/app/v1/auth/google/start"}` button | - |
+| a failed update, today's limit used, slots left open | the words | - |
+
+Several items can wait at once (`open: true`); the owner's own request waits beside them. **A short reply answers
+only the newest Cognex message, and only when nothing else arrived beside it since the owner last wrote.** Otherwise
+it is never applied to an older message; Cognex asks: "Yes to which? 1) Cara Test declined Wed 4 Mar ... 2) Anna Test
+declined Tue 3 Mar ...", and the number decides. A calendar update in progress keeps the item waiting ("reply YES
+again in a moment").
+
 ### Chat history
 
 Every request is kept (text, questions and answers, the latest reply) until the owner deletes it or their account.

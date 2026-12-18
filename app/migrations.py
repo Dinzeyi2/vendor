@@ -753,6 +753,13 @@ CREATE UNIQUE INDEX app_thread_item ON app_thread (business_id, item_key) WHERE 
 """
 
 
+V27_ENDUSER_WEEK_FIXES = """
+-- End-user app: the fixes the solver tested for a week the horizon couldn't schedule ("add a hygienist", a milder
+-- rule), offered as buttons in the thread; open messages may be several now (needs-you items wait side by side).
+ALTER TABLE app_week_status ADD COLUMN fixes JSONB NOT NULL DEFAULT '[]';
+"""
+
+
 V16_ENDUSER_BUSINESS_NAME = """
 -- End-user app: the business name the owner sets (at sign-up or later; until then "<name>'s business",
 -- name_set false), the calendar names we last wrote (renamed in Google when the business is renamed), and a
@@ -791,6 +798,7 @@ MIGRATIONS: List[Tuple[int, str, str]] = [
     (24, "enduser_staff_rework", V24_ENDUSER_STAFF_REWORK),
     (25, "enduser_hand_edits", V25_ENDUSER_HAND_EDITS),
     (26, "enduser_thread", V26_ENDUSER_THREAD),
+    (27, "enduser_week_fixes", V27_ENDUSER_WEEK_FIXES),
 ]
 
 

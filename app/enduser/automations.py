@@ -1227,8 +1227,23 @@ def react(bid: uuid.UUID, client: Optional[gcal.Client] = None) -> Dict[str, Any
 
 
 def kick(bid: uuid.UUID) -> None:
-    """Something changed in a calendar of this business (a push notification): react in the background."""
-    _soon(lambda: react(bid))
+    """Something changed in a calendar of this business (a push notification): react in the background (what
+    needs the owner then posted into their thread at once)."""
+    def go():
+        try:
+            react(bid)
+        finally:
+            _post_items([bid])
+    _soon(go)
+
+
+def _post_items(bids) -> None:
+    """Needs-you items posted into the thread of each business whose owner uses it (thread.sync)."""
+    from app.enduser import thread
+    using = set(store.thread_businesses())
+    for bid in bids:
+        if bid in using:
+            thread.sync_quietly(bid, True)
 
 
 def tick() -> Dict[str, Any]:
@@ -1245,6 +1260,7 @@ def tick() -> Dict[str, Any]:
                 except Exception:  # noqa: BLE001 - one business never stops the others
                     log.exception("automations failed for %s", bid)
                     out[str(bid)] = "error"
+            _post_items(store.thread_businesses())
         finally:
             conn.execute("SELECT pg_advisory_unlock(727302)")
     return out

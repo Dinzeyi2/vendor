@@ -13,20 +13,36 @@ A message is one of:
           HISTORY_HOURS) with what each Cognex message was about, so "move her to Thursday" is the customer
           just talked about. A pronoun points only at what the thread talked about; otherwise it is asked.
 Every request goes through the same path as POST /chat (chat_api): the same checks, preview and confirm.
+
+Cognex also writes first: every needs-you item (horizon.needs_you) is posted once as a message with its buttons
+(`sync`, from the minute loop and on GET): "Ben Test declined ... offer it to Ali? [Yes] [No]", a week that couldn't
+be scheduled with the solver's tested fixes [1] [2], published weeks following old rules [Yes] [No]. Items wait side
+by side; a short reply answers only the newest message, and only when nothing else arrived beside it since the
+owner last wrote, else Cognex asks "Yes to which? 1) ... 2) ...". A reply goes through the item's own action
+(/actions/{id}/confirm|dismiss, /future/apply, /appointments/{id}/staff); an item handled elsewhere is closed here.
 """
+import hashlib
+import json
+import logging
 import re
+import threading
+import time
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import Depends, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.enduser import appointments_api as A
+from app.enduser import automations as AU
 from app.enduser import chat as C
 from app.enduser import chat_api as CA
+from app.enduser import horizon_api as HA
 from app.enduser import store
 from app.enduser.api import AppError, _db, router, signed_in
+
+log = logging.getLogger("cognex.enduser.thread")
 
 HISTORY = 10
 HISTORY_HOURS = 24
@@ -134,41 +150,114 @@ class ThreadIn(BaseModel):
 @router.post("/thread")
 def post_message(body: ThreadIn, who: Dict[str, Any] = Depends(signed_in)):
     bid = who["business_id"]
-    open_ = _db(store.open_message, bid)
+    before = _db(store.thread, bid, 20)
+    opens = _db(store.open_messages, bid)
     mine = _db(store.add_message, bid, "owner", body.text)
-    reply, view = handle(bid, body.text, open_)
+    reply, view = handle(bid, body.text, opens, before)
     out: Dict[str, Any] = {"messages": [_public(mine), _public(reply)]}
     if view is not None:
         out["request"] = view
     return out
 
 
-def handle(bid: uuid.UUID, text: str, open_: Optional[Dict[str, Any]]):
-    """The owner's message -> (Cognex's reply message, the request's view or None)."""
-    p = None
-    if open_ is not None and open_.get("proposal_id"):
-        p = _db(store.proposal, bid, open_["proposal_id"], "chat")
+def _is_request(m: Dict[str, Any]) -> bool:
+    """A Cognex message about the owner's own request (not a needs-you item or "Yes to which?")."""
+    return m.get("item_key") is None and not any(k in (m.get("data") or {}) for k in store._SIDE)
+
+
+def _close(bid: uuid.UUID, m: Dict[str, Any]) -> None:
+    _db(store.update_message, bid, m["id"], state="done")
+
+
+def handle(bid: uuid.UUID, text: str, opens: List[Dict[str, Any]], before: List[Dict[str, Any]]):
+    """The owner's message -> (Cognex's reply message, the request's view or None). `opens`: the Cognex messages
+    waiting for a reply, newest first; `before`: the thread before this message, newest first.
+
+    A short reply (YES, NO, a number) answers the newest Cognex message, and only when that message waits for a
+    reply and nothing else arrived beside it since the owner last wrote. Otherwise it is never applied to an older
+    message: Cognex asks "Yes to which? 1) ... 2) ..."."""
     t = _norm(text)
-    if open_ is not None and (open_.get("data") or {}).get("choosing"):
-        got = _choice(bid, open_, p, t)
+    short = t in YES or t in NO or t.isdigit()
+    req_open = next((m for m in opens if _is_request(m)), None)
+    if short and opens:
+        newest = next((m for m in before if m["role"] == "cognex"), None)
+        if newest is not None and newest["state"] == "open" and (newest["data"] or {}).get("which"):
+            return _which_reply(bid, newest, t, opens)
+        last_mine = next((m["seq"] for m in before if m["role"] == "owner"), 0)
+        fresh = [m for m in opens if m["seq"] > last_mine]
+        if newest is not None and newest["state"] == "open" and len(fresh) <= 1:
+            got = _answer(bid, newest, t)
+            if got is not None:
+                return got
+        else:
+            return _ask_which(bid, opens, t, text)
+    for m in opens:                                 # the owner wrote something else: "which?" waits no more
+        if (m["data"] or {}).get("which"):
+            _close(bid, m)
+    p = _db(store.proposal, bid, req_open["proposal_id"], "chat") if req_open and req_open.get("proposal_id") else None
+    return _request(bid, text, req_open, p)
+
+
+def _short(text: str, n: int = 70) -> str:
+    line = (text or "").split("\n")[0]
+    return line if len(line) <= n else line[:n].rsplit(" ", 1)[0].rstrip(" ,.;:(") + "…"
+
+
+def _ask_which(bid: uuid.UUID, opens: List[Dict[str, Any]], t: str, text: str):
+    cands = opens[:5]
+    label = "Yes" if t in YES else "No" if t in NO else f'"{text.strip()}"'
+    body = f"{label} to which?" + "".join(f"\n{i + 1}) {_short(m['text'])}" for i, m in enumerate(cands))
+    return _say(bid, body, buttons=[{"label": _short(m["text"], 40), "reply": str(i + 1)} for i, m in enumerate(cands)],
+                state="open", data={"which": [str(m["id"]) for m in cands], "reply": t}), None
+
+
+def _which_reply(bid: uuid.UUID, w: Dict[str, Any], t: str, opens: List[Dict[str, Any]]):
+    ids = w["data"]["which"]
+    if t in NO:
+        _close(bid, w)
+        return _say(bid, "OK, nothing changed."), None
+    if not (t.isdigit() and 1 <= int(t) <= len(ids)):
+        _close(bid, w)
+        return _say(bid, f"Reply with a number, 1-{len(ids)}." if len(ids) > 1 else "Reply 1, or NO.",
+                    buttons=w["buttons"], state="open", data=w["data"]), None
+    _close(bid, w)
+    target = next((m for m in opens if str(m["id"]) == ids[int(t) - 1]), None)
+    if target is None:
+        return _say(bid, "That one is settled already; nothing was done."), None
+    got = _answer(bid, target, w["data"]["reply"])
+    return got if got is not None else (_say(bid, "Nothing was done: that reply doesn't fit it."), None)
+
+
+def _answer(bid: uuid.UUID, m: Dict[str, Any], t: str):
+    """A short reply to one waiting message -> (reply, view), or None when it doesn't answer it."""
+    d = m["data"] or {}
+    p = _db(store.proposal, bid, m["proposal_id"], "chat") if m.get("proposal_id") else None
+    if d.get("choosing"):
+        got = _choice(bid, m, p, t)
         if got is not None:
             return got
-    if open_ is not None and t in NO:
-        _db(store.update_message, bid, open_["id"], state="done")
+    if d.get("item"):
+        return _item_reply(bid, m, t)
+    if t in NO:
+        _close(bid, m)
+        if d.get("action_id"):                      # a staff rework's appointment choice: the proposal is dismissed
+            try:
+                AU.dismiss(bid, uuid.UUID(d["action_id"]))
+            except AppError:
+                pass
         return _say(bid, "OK, nothing changed."), None
     if p is not None:
         interp, prop = p["result"]["interpret"], p["result"]["proposal"]
         ready = interp["status"] == "ready" and prop is not None and prop.get("status") == "ready"
         n = int(t) if t.isdigit() else None
         if ready and t in YES:
-            return _confirm(bid, open_, p, 0)
+            return _confirm(bid, m, p, 0)
         if ready and n and 1 < n <= len(prop.get("options") or []):
-            return _confirm(bid, open_, p, n - 1)
+            return _confirm(bid, m, p, n - 1)
         qs = interp.get("questions") or []
         if interp["status"] == "needs_answers" and qs and n and 1 <= n <= len(qs[0].get("options") or []):
-            text = qs[0]["options"][n - 1]                       # "2": the second option, as if typed
-            return _request(bid, text, open_, p, force=True)
-    return _request(bid, text, open_, p)
+            return _request(bid, qs[0]["options"][n - 1], m, p, force=True)   # "2": the second option, as typed
+    return None
 
 
 def _request(bid: uuid.UUID, text: str, open_, p, force: bool = False):
@@ -220,7 +309,12 @@ def _confirm(bid: uuid.UUID, open_, p, option: int, choices: Optional[Dict[str, 
         return _ask_choice(bid, open_, p, choices, items[0]), None
     choices = {**{it["ref"]: "leave_open" for it in prop.get("uncovered") or [] if it.get("shift")},
                **(choices or {})}
+    aid = (open_.get("data") or {}).get("action_id")
     try:
+        if aid:                                     # a staff rework (needs-you): through the action's own confirm
+            out = AU.confirm(bid, uuid.UUID(aid), choices={k: v for k, v in choices.items() if v != "leave_open"})
+            _close(bid, open_)
+            return _say(bid, _did(out), about=open_.get("about")), None
         out = CA.confirm_proposal(bid, p["id"], option, choices)
     except AppError as exc:
         if exc.status in (400, 404, 409):
@@ -232,20 +326,25 @@ def _confirm(bid: uuid.UUID, open_, p, option: int, choices: Optional[Dict[str, 
     done = out.get("words") or prop.get("words") or ""
     tell = out.get("emails_words") or ""
     text = "Done. " + done + ("" if not tell or tell in done else " " + tell)
+    if p["request"].get("source") == "week_fix":
+        text += " The weeks still missing are scheduled now."
+        _schedule_weeks_now(bid)
     about = dict(open_.get("about") or {})
     if ref:
         about["appointments"] = list(dict.fromkeys(ref + about.get("appointments", [])))
     return _say(bid, text, proposal_id=p["id"], about=about), CA._public(out)
 
 
-def _ask_choice(bid: uuid.UUID, open_, p, choices: Dict[str, Any], it: Dict[str, Any]):
+def _ask_choice(bid: uuid.UUID, open_, p, choices: Dict[str, Any], it: Dict[str, Any], extra=None):
     opts = [o["words"] for o in it.get("options") or []]
     text = f"{it['words']} can't stay as it is" + (f" ({it['why']})" if it.get("why") else "") + ". Choose:" + \
         "".join(f"\n{i + 1}) {o}" for i, o in enumerate(opts)) + f"\n{len(opts) + 1}) Cancel it"
     buttons = [{"label": o, "reply": str(i + 1)} for i, o in enumerate(opts)] + \
         [{"label": "Cancel it", "reply": str(len(opts) + 1)}]
+    extra = extra if extra is not None else {k: v for k, v in (open_.get("data") or {}).items() if k == "action_id"}
+    _close(bid, open_)
     return _say(bid, text, buttons=buttons, proposal_id=p["id"], about=open_.get("about"), state="open",
-                data={"choosing": it["ref"], "choices": choices})
+                data={"choosing": it["ref"], "choices": choices, **extra})
 
 
 def _choice(bid: uuid.UUID, open_, p, t: str):
@@ -266,9 +365,263 @@ def _choice(bid: uuid.UUID, open_, p, t: str):
     return _confirm(bid, open_, p, 0, choices)
 
 
+# -- needs-you items, posted into the thread (Cognex writes first) ----------------------------------------------
+SYNC_SECONDS = 30
+_synced: Dict[uuid.UUID, float] = {}
+
+
+def _h(*parts: Any) -> str:
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:12]
+
+
+def _key(it: Dict[str, Any]) -> str:
+    """One stable key per needs-you item: posted once while it lasts, again only if it comes back after it ended."""
+    k = it["kind"]
+    if k == "publish_failed":
+        return f"publish_failed:{it['job_id']}"
+    if k == "week_not_scheduled":
+        return f"week:{it['from']}:{_h(it['words'], it.get('fixes'))}"
+    if k == "future_weeks_outdated":
+        return f"outdated:{_h(it['words'], it['weeks'])}"
+    if k == "automation_proposed":
+        return f"action:{it['action_id']}"
+    if k == "kept_unstaffed":
+        return f"unstaffed:{it['appointment_id']}"
+    if k == "left_open":
+        return f"left_open:{it['absence_id']}:{_h(it['words'])}"
+    return f"{k}:{_h(it['words'])}"                 # reconnect_google, ai_limit
+
+
+def _cap(s: str) -> str:
+    return s[:1].upper() + s[1:]
+
+
+YES_NO = [{"label": "Yes", "reply": "YES"}, {"label": "No", "reply": "NO"}]
+
+
+def _item_message(bid: uuid.UUID, it: Dict[str, Any]):
+    """(text, buttons, state, data, about) for a needs-you item; the buttons are replies, read like typed ones."""
+    k, words = it["kind"], it["words"]
+    data: Dict[str, Any] = {"item": k}
+    about: Dict[str, Any] = {}
+    if k == "reconnect_google":
+        return words, [{"label": "Reconnect Google", "link": it["action"]["path"]}], "done", data, about
+    if k == "week_not_scheduled":
+        fixes = it.get("fixes") or []
+        if not fixes:
+            return (words.rstrip(".") + ". Tell me what to change (a rule, your hours or your staff); the week is "
+                    "tried again every hour.", [], "done", data, about)
+        text = words.rstrip(".") + ". Fixes:" + "".join(f"\n{i + 1}) {f['words']}" for i, f in enumerate(fixes))
+        buttons = [{"label": _cap(f["words"]), "reply": str(i + 1)} for i, f in enumerate(fixes)] + \
+            [{"label": "No", "reply": "NO"}]
+        return text, buttons, "open", {**data, "item": "week", "from": it["from"], "fixes": fixes}, about
+    if k == "future_weeks_outdated":
+        one = len(it.get("weeks") or []) == 1
+        return (words + (" Bring it up to date? (If it has bookings it is repaired, and the staff whose shifts change "
+                         "are told; otherwise it is rebuilt quietly.)" if one else
+                         " Bring them up to date? (Weeks with bookings are repaired, and the staff whose shifts "
+                         "change are told; the others are rebuilt quietly.)"), YES_NO, "open",
+                {**data, "item": "outdated"}, about)
+    if k == "automation_proposed":
+        a = AU.action(bid, uuid.UUID(it["action_id"])) or {}
+        d = a.get("data") or {}
+        data = {"item": "action", "action_id": it["action_id"], "kind": a.get("kind")}
+        if d.get("appointment_id"):
+            appt = _db(store.appointment, bid, uuid.UUID(d["appointment_id"]))
+            if appt:
+                about = {"appointments": [str(appt["id"])],
+                         "customers": [c["email"].lower() for c in appt.get("customers") or []]}
+        if it.get("choices"):                       # an edit in Google Calendar that breaks a rule
+            return (words + "\n1) Keep it there\n2) Put it back",
+                    [{"label": "Keep it there", "reply": "1"}, {"label": "Put it back", "reply": "2"}], "open",
+                    {**data, "choices": {"1": "keep", "2": "put_back"}}, about)
+        if a.get("kind") == "tell":
+            return words, [{"label": "Send", "reply": "YES"}, {"label": "They know", "reply": "NO"}], "open", data, about
+        if a.get("kind") == "hand_shift":
+            return words, [{"label": "Put it back", "reply": "YES"}, {"label": "No", "reply": "NO"}], "open", data, about
+        if d.get("proposal_id"):
+            data["proposal_id"] = d["proposal_id"]
+        return words, YES_NO, "open", data, about
+    if k == "kept_unstaffed":
+        appt = _db(store.appointment, bid, uuid.UUID(it["appointment_id"]))
+        if appt:
+            about = {"appointments": [str(appt["id"])],
+                     "customers": [c["email"].lower() for c in appt.get("customers") or []]}
+        return (words + " Try to staff it now?", YES_NO, "open",
+                {"item": "unstaffed", "appointment_id": it["appointment_id"]}, about)
+    return words, [], "done", data, about           # publish_failed, ai_limit, left_open: for the owner to know
+
+
+def sync(bid: uuid.UUID, force: bool = False) -> int:
+    """Posts every needs-you item not posted yet (once; `item_key`), and closes the posted ones that ended
+    (handled elsewhere, or no longer true), so an item that comes back later is posted again. Returns how many
+    were posted."""
+    from app.enduser import horizon as H
+    now = time.monotonic()
+    if not force and now - _synced.get(bid, -1e9) < SYNC_SECONDS:
+        return 0
+    _synced[bid] = now
+    items = H.needs_you(bid)
+    asked = [i for i in items if i["kind"] == "automation_proposed"]          # listed newest first: posted oldest
+    items = [i for i in items if i["kind"] != "automation_proposed"] + asked[::-1]   # first, so the newest is last
+    posted = store.item_messages(bid)
+    have = {m["item_key"] for m in posted if m.get("item_key")}
+    keys, n = set(), 0
+    for it in items:
+        k = _key(it)
+        keys.add(k)
+        if k in have:
+            continue
+        text, buttons, state, data, about = _item_message(bid, it)
+        if store.add_message(bid, "cognex", text, buttons=buttons, state=state, item_key=k, about=about,
+                             data={**data, "key": k}):
+            n += 1
+    for m in posted:
+        k = m.get("item_key") or (m["data"] or {}).get("key")
+        if k in keys:
+            continue
+        store.update_message(bid, m["id"], state="done", **({"item_key": None} if m.get("item_key") else {}))
+    return n
+
+
+def sync_quietly(bid: uuid.UUID, force: bool = False) -> None:
+    try:
+        sync(bid, force)
+    except Exception:  # noqa: BLE001 - the thread still answers; the next tick posts what is missing
+        log.exception("posting needs-you items failed for %s", bid)
+
+
+def _again(bid: uuid.UUID, m: Dict[str, Any], text: str):
+    """The same waiting item asked again in other words ("Reply 1 or 2")."""
+    _close(bid, m)
+    return _say(bid, text, buttons=m["buttons"], proposal_id=m.get("proposal_id"), about=m.get("about"),
+                state="open", data=m["data"]), None
+
+
+def _did(out: Dict[str, Any]) -> str:
+    then = [c["words"] for c in out.get("followed_by") or [] if c.get("words")]
+    return "Done." + ("" if not then else " " + " ".join(then))
+
+
+def _item_reply(bid: uuid.UUID, m: Dict[str, Any], t: str):
+    """A reply to a needs-you item, through the very action its screen uses."""
+    d = m["data"]
+    kind, yes, no = d["item"], t in YES, t in NO
+    n = int(t) if t.isdigit() else None
+
+    def done(text: str, view=None, **kw):
+        _close(bid, m)
+        return _say(bid, text, about=m.get("about"), **kw), view
+    try:
+        if kind == "week":
+            fx = d["fixes"]
+            if no:
+                return done("OK, nothing changed; the week is tried again every hour.")
+            if yes and len(fx) == 1:
+                n = 1
+            if n is None or not 1 <= n <= len(fx):
+                return _again(bid, m, f"Reply with a fix's number (1-{len(fx)}), or NO." if len(fx) > 1 else
+                              "Reply 1 for the fix, or NO.")
+            f = fx[n - 1]
+            if f.get("add"):
+                return done(f"Who? Tell me their name and email, e.g. \"add Jo as a {f['add']['skill']}\"; the week "
+                            "is scheduled again once they are on your staff.")
+            return _week_fix(bid, m, f)
+        if kind == "outdated":
+            if no:
+                return done("OK, they stay as they are for now.")
+            if yes:
+                HA.start_apply(bid)
+                return done("Started: weeks with bookings are repaired (the staff whose shifts change are told); the "
+                            "others are rebuilt quietly.")
+            return _again(bid, m, "Reply YES to bring them up to date, or NO.")
+        if kind == "action":
+            aid = uuid.UUID(d["action_id"])
+            if no:
+                AU.dismiss(bid, aid)
+                return done("OK, nothing was sent." if d.get("kind") == "tell" else "OK, nothing changed.")
+            if d.get("choices"):
+                c = d["choices"].get(t)
+                if c is None:
+                    return _again(bid, m, "Reply 1 to keep it where you put it, or 2 to put it back.")
+                return done(_did(AU.confirm(bid, aid, choice=c)))
+            if not yes:
+                return _again(bid, m, "Reply YES or NO.")
+            if d.get("proposal_id"):                  # a staff rework: each appointment needing a new time first
+                p = _db(store.proposal, bid, uuid.UUID(d["proposal_id"]), "chat")
+                items = [x for x in ((p or {}).get("result", {}).get("proposal") or {}).get("uncovered") or []
+                         if not x.get("shift")]
+                if p is not None and items:
+                    _close(bid, m)
+                    return _ask_choice(bid, m, p, {}, items[0], extra={"action_id": d["action_id"]}), None
+            return done(_did(AU.confirm(bid, aid)))
+        if kind == "unstaffed":
+            if no:
+                return done("OK, it stays where it is, unstaffed for now.")
+            if not yes:
+                return _again(bid, m, "Reply YES to staff it now, or NO.")
+            out = A.move_internal(bid, uuid.UUID(d["appointment_id"]), {"optional": False})
+            return done("Done: it is staffed now (the staff whose shifts change are told).", _moved(out))
+    except AppError as exc:
+        if exc.code == "busy":                       # for a moment only: the item keeps waiting
+            return _again(bid, m, "The calendars are being updated right now; nothing was done. Reply " +
+                          (t.upper() if not t.isdigit() else t) + " again in a moment.")
+        if exc.status in (400, 404, 409):
+            return done(f"Nothing was done: {exc.message}.")
+        raise
+    return None
+
+
+def _moved(out: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: v for k, v in out.items() if k in ("scheduled", "job_id")}
+
+
+def _week_fix(bid: uuid.UUID, m: Dict[str, Any], f: Dict[str, Any]):
+    """A tested rule fix for a week that couldn't be scheduled -> the same preview as asking for it in chat (the
+    rules added and removed, what it does to the published weeks), YES to confirm; the week is then scheduled."""
+    setup = A._setup_all(bid)
+    ctx = CA.context(bid, setup)
+    have = CA._rules_now(bid)
+    ch = f["change"]
+    if "remove_rule" in ch:
+        new = [r for r in have if r.get("id") != ch["remove_rule"]]
+    else:
+        new = [ch["replace_rule"] if r.get("id") == ch["replace_rule"]["id"] else r for r in have]
+    _close(bid, m)
+    if new == have:
+        return _say(bid, "Nothing to change: your rules changed since; the week is tried again every hour."), None
+    day = date.fromisoformat(m["data"]["from"])
+    text = f"Fix for the week of {day:%a} {day.day} {day:%b}: {f['words']}"
+    interp = {"status": "ready", "questions": [], "request": {"kind": "setup", "setup": [
+        {"op": "rules", "rules_was": have, "rules": new, "words": [], "text": f["words"]}]}}
+    interp, prop = CA._propose(bid, setup, ctx, interp, text, [])
+    pid = _db(store.new_proposal, bid, "chat", {"text": text, "context": ctx, "answers": [], "source": "week_fix",
+                                                "week": m["data"]["from"]}, {"interpret": interp, "proposal": prop})
+    view = CA._view(pid, interp, prop)
+    words, buttons, st = _reply(view)
+    return _say(bid, words, buttons=buttons, proposal_id=pid, state=st), view
+
+
+def _schedule_weeks_now(bid: uuid.UUID) -> None:
+    """After a week's fix is confirmed: the horizon tries the missing weeks again at once (in the background)."""
+    from app.enduser import horizon as H
+
+    def go() -> None:
+        try:
+            CA._wait_free(bid)
+            H.extend(bid)
+            sync_quietly(bid, True)
+        except Exception:  # noqa: BLE001 - the hourly job tries again
+            log.exception("scheduling the fixed week failed")
+    threading.Thread(target=go, daemon=True, name=f"week-fix-{bid}").start()
+
+
 @router.get("/thread")
 def get_thread(limit: int = Query(50, ge=1, le=200), before: Optional[int] = None,
                who: Dict[str, Any] = Depends(signed_in)):
+    """The messages, newest last; what needs the owner is posted first (at most every SYNC_SECONDS)."""
+    if before is None:
+        _db(sync_quietly, who["business_id"])
     msgs = _db(store.thread, who["business_id"], limit, before)
     return {"messages": [_public(m) for m in reversed(msgs)],
             "next_before": msgs[-1]["seq"] if len(msgs) == limit else None}

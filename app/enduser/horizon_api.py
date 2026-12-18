@@ -29,7 +29,12 @@ def apply_future(who: Dict[str, Any] = Depends(signed_in)):
     """Brings the published weeks that start after today up to the current rules and hours, in the background:
     weeks without appointments are rebuilt quietly, weeks with appointments are repaired (the staff whose shifts
     change are told). GET /app/v1/future shows the progress ("applying") and the outcome ("tried")."""
-    bid = who["business_id"]
+    start_apply(who["business_id"])
+    return {"started": True}
+
+
+def start_apply(bid: uuid.UUID) -> None:
+    """Starts "apply to future weeks" in the background (409 busy while calendars are being written)."""
     with _lock:
         if bid in _applying or _db(store.publishing, bid):
             raise AppError(409, "busy", "the calendars are being updated; try again in a moment")
@@ -43,7 +48,6 @@ def apply_future(who: Dict[str, Any] = Depends(signed_in)):
                 _applying.discard(bid)
 
     threading.Thread(target=go, daemon=True, name=f"apply-future-{bid}").start()
-    return {"started": True}
 
 
 @router.get("/needs-you")

@@ -78,9 +78,11 @@ def gaps(bid: uuid.UUID, today: date, weeks: int) -> List[Tuple[date, date]]:
 
 
 # -- building one range ------------------------------------------------------------------------------------------
-def build_range(bid: uuid.UUID, first: date, last: date, setup=None) -> Tuple[str, Optional[uuid.UUID], List[str]]:
+def build_range(bid: uuid.UUID, first: date, last: date, setup=None, out: Optional[Dict[str, Any]] = None
+                ) -> Tuple[str, Optional[uuid.UUID], List[str]]:
     """Builds [first, last] like the owner's build (absences kept): ("built", schedule id, []) or ("conflict",
-    None, reasons). Days with no fixed hours and no appointments get an empty schedule (so customers can be placed)."""
+    None, reasons). Days with no fixed hours and no appointments get an empty schedule (so customers can be placed).
+    `out` gets the conflict's fixes (`fixes`), each tested by the solver."""
     from app.enduser.appointments_api import _repair
     from app.enduser.schedule_api import _build
     business, staff, rooms, hours = setup or _setup(bid)
@@ -111,9 +113,30 @@ def build_range(bid: uuid.UUID, first: date, last: date, setup=None) -> Tuple[st
         return "error", None, [getattr(exc, "message", None) or str(exc)[:300]]
     if result.get("status") == "conflict":
         c = result.get("conflicts") or {}
-        return "conflict", None, S.say(bid, c.get("words", [])) or ["the rules can't all hold"]
+        if out is not None:
+            out["fixes"] = fixes(bid, result, rs["rules"] if rs else [])
+        said, facts = S.say(bid, c.get("words", [])), S.say(bid, c.get("reasons") or [])
+        if said and facts:                            # the rules, then the facts behind them
+            return "conflict", None, ["; ".join(said) + " (" + "; ".join(facts) + ")"]
+        return "conflict", None, said or ["the rules can't all hold"]
     sid = store.save_schedule(bid, first, last, rs["id"] if rs else None, "draft", inputs, result)
     return "built", sid, []
+
+
+def fixes(bid: uuid.UUID, result: Dict[str, Any], rules: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """A conflict's fixes as the owner reads them, each tested by the solver: people to add ({"words": "add a
+    hygienist", "add": {"skill", "count"}}) and changes to the business's own rules ({"words": "change ... to ...",
+    "change": {"replace_rule": rule} or {"remove_rule": id}}); changes to internal rules (an absence) are left out."""
+    ids = {r.get("id") for r in rules}
+    out = [{"words": x["words"][:1].lower() + x["words"][1:], "add": x["add_people"]}
+           for x in result.get("staffing") or [] if x.get("add_people")]
+    for x in result.get("suggestions") or []:
+        ch = x.get("change") or {}
+        rid = ch.get("remove_rule") or (ch.get("replace_rule") or {}).get("id")
+        if rid in ids:
+            w = S.say(bid, [x["words"]])[0]
+            out.append({"words": w[:1].lower() + w[1:], "change": ch})
+    return out
 
 
 def publish_now(bid: uuid.UUID, sid: uuid.UUID, mode: str = "publish") -> Dict[str, Any]:
@@ -131,12 +154,13 @@ def extend(bid: uuid.UUID, weeks_per_tick: int = WEEKS_PER_TICK) -> List[Dict[st
     business = setup[0]
     done = []
     for first, last in gaps(bid, _today(business), business["horizon_weeks"])[:weeks_per_tick]:
-        status, sid, words = build_range(bid, first, last, setup)
+        got: Dict[str, Any] = {}
+        status, sid, words = build_range(bid, first, last, setup, got)
         if status == "built":
             job = publish_now(bid, sid)
             if job.get("status") != "done":
                 status, words = "error", [job.get("error") or "the calendars were busy; tried again later"]
-        store.set_week_status(bid, first, last, status, words)
+        store.set_week_status(bid, first, last, status, words, got.get("fixes", []))
         done.append({"from": first.isoformat(), "to": last.isoformat(), "status": status, "words": words})
         if status == "error" and "busy" in " ".join(words):
             break
@@ -386,6 +410,7 @@ def needs_you(bid: uuid.UUID) -> List[Dict[str, Any]]:
             f = date.fromisoformat(w["from"])
             items.append({"kind": "week_not_scheduled", "from": w["from"], "to": w["to"],
                           "words": f"The week of {P._day(f)} couldn't be scheduled: " + "; ".join(w["words"]),
+                          "fixes": w.get("fixes") or [],
                           "action": "change a rule or your hours; it is tried again every hour"})
     old = [w for w in future(bid) if w["starts_after_today"] and not w["up_to_date"]]
     if old:

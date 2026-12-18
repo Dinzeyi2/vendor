@@ -356,14 +356,19 @@ def _msg(row) -> Dict[str, Any]:
                      "created_at", "seq"), row))
 
 
+_SIDE = ("item", "which", "action_id")      # open messages that wait side by side (a needs-you item, "Yes to which?")
+
+
 def add_message(business_id: uuid.UUID, role: str, text: str, *, buttons=(), proposal_id=None, about=None,
                 state: str = "done", item_key: Optional[str] = None, data=None) -> Optional[Dict[str, Any]]:
-    """Adds a message; a Cognex message left open closes the ones before it (one waits for a reply at a time).
+    """Adds a message. An open reply to a request closes the request's earlier open message (one request waits
+    at a time); needs-you items (item_key, or data item / which / action_id) wait side by side and close nothing.
     With item_key, nothing is added if that item was posted already (None)."""
+    side = item_key is not None or any(k in (data or {}) for k in _SIDE)
     with db.pool().connection() as conn:
-        if state == "open":
-            conn.execute("UPDATE app_thread SET state = 'done' WHERE business_id = %s AND state = 'open'",
-                         (business_id,))
+        if state == "open" and not side:
+            conn.execute("UPDATE app_thread SET state = 'done' WHERE business_id = %s AND state = 'open' AND "
+                         "item_key IS NULL AND NOT (data ?| %s)", (business_id, list(_SIDE)))
         row = conn.execute(
             f"INSERT INTO app_thread (id, business_id, role, text, buttons, proposal_id, about, state, item_key, data) "
             f"VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING {_MSG}",
@@ -386,6 +391,28 @@ def open_message(business_id: uuid.UUID) -> Optional[Dict[str, Any]]:
         row = conn.execute(f"SELECT {_MSG} FROM app_thread WHERE business_id = %s AND state = 'open' "
                            "ORDER BY seq DESC LIMIT 1", (business_id,)).fetchone()
     return _msg(row) if row else None
+
+
+def open_messages(business_id: uuid.UUID) -> List[Dict[str, Any]]:
+    """Every Cognex message waiting for a reply, newest first."""
+    with db.pool().connection() as conn:
+        rows = conn.execute(f"SELECT {_MSG} FROM app_thread WHERE business_id = %s AND state = 'open' "
+                            "ORDER BY seq DESC", (business_id,)).fetchall()
+    return [_msg(r) for r in rows]
+
+
+def item_messages(business_id: uuid.UUID) -> List[Dict[str, Any]]:
+    """The needs-you items posted (item_key), and open messages carrying one on (data key)."""
+    with db.pool().connection() as conn:
+        rows = conn.execute(f"SELECT {_MSG} FROM app_thread WHERE business_id = %s AND (item_key IS NOT NULL OR "
+                            "(state = 'open' AND data ? 'key'))", (business_id,)).fetchall()
+    return [_msg(r) for r in rows]
+
+
+def thread_businesses() -> List[uuid.UUID]:
+    """The businesses whose owner has used the thread (needs-you items are posted into theirs)."""
+    with db.pool().connection() as conn:
+        return [r[0] for r in conn.execute("SELECT DISTINCT business_id FROM app_thread WHERE role = 'owner'")]
 
 
 def update_message(business_id: uuid.UUID, mid: uuid.UUID, **fields) -> None:
@@ -759,20 +786,22 @@ def schedules_between(business_id: uuid.UUID, first, last) -> List[Dict[str, Any
             for r in rows]
 
 
-def set_week_status(business_id: uuid.UUID, first, last, status: str, words: List[str]) -> None:
+def set_week_status(business_id: uuid.UUID, first, last, status: str, words: List[str], fixes=()) -> None:
     with db.pool().connection() as conn:
-        conn.execute("INSERT INTO app_week_status (business_id, first_day, last_day, status, words) VALUES "
-                     "(%s, %s, %s, %s, %s) ON CONFLICT (business_id, first_day) DO UPDATE SET last_day = "
-                     "EXCLUDED.last_day, status = EXCLUDED.status, words = EXCLUDED.words, updated_at = now()",
-                     (business_id, first, last, status, json.dumps(words)))
+        conn.execute("INSERT INTO app_week_status (business_id, first_day, last_day, status, words, fixes) VALUES "
+                     "(%s, %s, %s, %s, %s, %s) ON CONFLICT (business_id, first_day) DO UPDATE SET last_day = "
+                     "EXCLUDED.last_day, status = EXCLUDED.status, words = EXCLUDED.words, fixes = EXCLUDED.fixes, "
+                     "updated_at = now()",
+                     (business_id, first, last, status, json.dumps(words), json.dumps(list(fixes))))
 
 
 def week_statuses(business_id: uuid.UUID, from_day) -> List[Dict[str, Any]]:
     with db.pool().connection() as conn:
-        rows = conn.execute("SELECT first_day, last_day, status, words, updated_at FROM app_week_status WHERE "
-                            "business_id = %s AND last_day >= %s ORDER BY first_day", (business_id, from_day)).fetchall()
+        rows = conn.execute("SELECT first_day, last_day, status, words, updated_at, fixes FROM app_week_status "
+                            "WHERE business_id = %s AND last_day >= %s ORDER BY first_day", (business_id, from_day)
+                            ).fetchall()
     return [{"from": r[0].isoformat(), "to": r[1].isoformat(), "status": r[2], "words": r[3],
-             "updated_at": r[4].isoformat()} for r in rows]
+             "updated_at": r[4].isoformat(), "fixes": r[5]} for r in rows]
 
 
 def last_publish_error(business_id: uuid.UUID) -> Optional[Dict[str, Any]]:

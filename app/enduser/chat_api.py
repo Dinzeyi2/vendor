@@ -1113,6 +1113,14 @@ def _run(bid: uuid.UUID, text: str, answers: List[Dict[str, str]], ctx: Optional
         return t, a
     interp = _interpret(ctx, text, answers, bid, **({"history": history, "then": read} if then else {}))
     text, answers = seen.get("text", text), seen.get("answers", answers)
+    interp, prop = _propose(bid, setup, ctx, interp, text, answers)
+    return ctx, interp, prop
+
+
+def _propose(bid: uuid.UUID, setup, ctx: Dict[str, Any], interp: Dict[str, Any], text: str,
+             answers: List[Dict[str, str]]):
+    """A request read (by the model, or made by Cognex itself, e.g. a week's tested fix) -> (interpretation,
+    proposal): what it adds to the business first, then the request worked out as if that existed."""
     prop = None
     if interp["status"] == "ready" and interp["request"].get("kind") == "rule":
         interp = _rule_request(bid, setup, interp, text, answers)
@@ -1128,7 +1136,7 @@ def _run(bid: uuid.UUID, text: str, answers: List[Dict[str, str]], ctx: Optional
             said = setup_words(ops, setup[1])
             prop = {**prop, "setup": said, "_setup": ops, "words": " ".join(said + ([prop["words"]] if prop.get("words")
                                                                                        else []))}
-    return ctx, interp, prop
+    return interp, prop
 
 
 class ChatIn(BaseModel):
