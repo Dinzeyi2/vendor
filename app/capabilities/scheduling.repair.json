@@ -402,6 +402,13 @@
           },
           "minimal": {
             "type": "boolean"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "facts behind the clash the rule words don't say, e.g. \"only Hana is a hygienist\""
           }
         }
       },
@@ -467,6 +474,21 @@
         "type": "object",
         "additionalProperties": {
           "type": "string"
+        }
+      },
+      "staffing": {
+        "type": "array",
+        "description": "people with a needed skill who would make every hard rule hold, each tested, e.g. {\"add_people\": {\"skill\": \"hygienist\", \"count\": 1}, \"words\": \"Add a hygienist\"}",
+        "items": {
+          "type": "object",
+          "properties": {
+            "add_people": {
+              "type": "object"
+            },
+            "words": {
+              "type": "string"
+            }
+          }
         }
       }
     }

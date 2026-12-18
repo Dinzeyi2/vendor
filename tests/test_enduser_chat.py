@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from app.enduser import place as P
 from app.main import app
 from test_enduser import FakeGoogle, auth, database_url, fake, sign_in  # noqa: F401  (fixtures)
-from test_enduser_m2 import WEEK, FakeCalendar, cal, model_says, publish  # noqa: F401
+from test_enduser_m2 import WEEK, FakeCalendar, blocks, cal, model_says, publish  # noqa: F401
 from test_enduser_appts import sends, wait_job
 from test_enduser_place import ANNA, BEN, HANA, MIA, SAME, clinic
 
@@ -247,13 +247,6 @@ def test_cancelling_an_appointment_nobody_can_cover(fake, cal, monkeypatch):  # 
     assert sends(cal, "Appointments") == [("delete", "Appointments · Smile Dental", "all")]
 
 
-def test_a_rule_is_sent_to_the_rules_screen(fake, cal, monkeypatch):  # noqa: F811
-    h, _, _ = clinic(fake, cal, monkeypatch)
-    out = chat(h, monkeypatch, "Hana never works Fridays", says(kind="rule"))
-    assert out["status"] == "rule" and "rules screen" in out["message"]
-    assert confirm(h, out).status_code == 409
-
-
 def test_a_slot_of_the_hours_nobody_can_cover_is_listed_and_left_open_only_that_day(fake, cal, monkeypatch):  # noqa: F811
     h, staff, rooms = clinic(fake, cal, monkeypatch)          # Dr. Lee is the only dentist; exams 09:00 Mon-Fri
     out = chat(h, monkeypatch, "Dr. Lee is out on Tuesday",
@@ -342,8 +335,8 @@ def test_plain_english_requests_have_a_daily_limit(fake, cal, monkeypatch):  # n
     h, _, _ = clinic(fake, cal, monkeypatch)            # the clinic's rules were described once already today
     monkeypatch.setenv("APP_AI_DAILY_LIMIT", "2")
     assert client.get("/app/v1/me", headers=h).json()["ai_today"] == {"used": 1, "limit": 2, "day": "2026-03-01"}
-    out = chat(h, monkeypatch, "Hana never works Fridays", says(kind="rule"))
-    assert out["status"] == "rule"
+    out = chat(h, monkeypatch, "every cleaning needs a hygienist", says(kind="rule"), blocks())   # one request
+    assert out["status"] == "cant" and out["message"] == "Nothing to change: your rules already say that."
     model_says(monkeypatch)                              # the model must not be asked again
     r = client.post("/app/v1/chat", headers=h, json={"text": "book Anna on Tuesday"})
     assert r.status_code == 429 and r.json()["error"] == "ai_limit" and "today's 2" in r.json()["message"], r.text

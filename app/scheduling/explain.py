@@ -9,6 +9,10 @@ changes that each make the whole problem solvable (every suggestion is tested be
    shorter buffer, another partner...), then dropping it; the first that make the problem solvable win.
 4. Impossible without any rule: the data itself (a moment needing more people than exist, a resource
    with overlapping required slots) is named.
+5. Why, in facts (`conflicts.reasons`): a "needs N <skill>" rule in the set says how many people have that skill
+   ("only Hana is a hygienist"), or the moment needing more of them than there are. And `staffing`: adding
+   people with that skill, tested like the suggestions ("Add a hygienist"); kept apart from `suggestions`, whose
+   changes are rule changes a repair accepts as is.
 """
 from __future__ import annotations
 
@@ -20,7 +24,7 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 from ortools.sat.python import cp_model
 
 from app.scheduling import rules as R
-from app.scheduling.problem import Problem, Slot, rule_slots
+from app.scheduling.problem import Person, Problem, Slot, rule_slots
 
 MINIMIZE_S, SUGGEST_S, PROBE_S = 3.0, 6.0, 2.0
 MAX_SUGGESTIONS = 3
@@ -169,6 +173,71 @@ def suggestions(p: Problem, ids: List[str], budget: float = SUGGEST_S) -> List[D
     return out
 
 
+# -- why, in facts, and the people who would fix it ------------------------------------------------------------
+def _a(word: str) -> str:
+    return ("an " if word[:1].lower() in "aeiou" else "a ") + word
+
+
+def _many(n: int, word: str) -> str:
+    return _a(word) if n == 1 else f"{n} {word}s"
+
+
+def _short(p: Problem, r: Dict[str, Any]) -> Tuple[List[str], int, int]:
+    """A "needs N <skill>" rule: (who has the skill, how many its slots need at the busiest moment, how many of
+    those slots run then)."""
+    from app.scheduling.solve import cliques
+    skilled = [q.name for q in p.people if r["skill"] in q.skills]
+    busiest = max((len(k) for k in cliques(rule_slots(p, r))), default=1)
+    return skilled, max(busiest, 1) * r["count"], busiest
+
+
+def reasons(p: Problem, ids: List[str]) -> List[str]:
+    """Facts behind the clash that the rule words alone don't say."""
+    from app.scheduling.solve import cliques
+    by_id = {r["id"]: r for r in p.rules}
+    out: List[str] = []
+    for rid in ids:
+        r = by_id[rid]
+        if r["rule"] != "requires" or not r.get("skill"):
+            continue
+        skilled, need, busiest = _short(p, r)
+        skill = r["skill"]
+        if not skilled:
+            out.append(f"nobody is {_a(skill)}")
+        elif len(skilled) < r["count"] or (len(skilled) <= need and busiest <= 1):   # no one to spare
+            out.append(f"only {' and '.join(skilled) if len(skilled) < 3 else ', '.join(skilled)} "
+                       f"{'is ' + _a(skill) if len(skilled) == 1 else 'are ' + skill + 's'}")
+        elif len(skilled) <= need:
+            k = max(cliques(rule_slots(p, r)), key=len)
+            first = min(k, key=lambda x: x.s)
+            what = f"{r['slot_type']}s" if r.get("slot_type") else "slots"
+            out.append(f"{_when(first)} has {len(k)} {what} at once, needing {len(k) * r['count']} {skill}s; there "
+                       f"{'is' if len(skilled) == 1 else 'are'} only {len(skilled)}")
+    return list(dict.fromkeys(out))
+
+
+def staffing(p: Problem, ids: List[str], budget: float = PROBE_S * 2) -> List[Dict[str, Any]]:
+    """People with a needed skill who would make every hard rule hold (each tested), e.g. "Add a hygienist"."""
+    deadline = time.monotonic() + budget
+    by_id = {r["id"]: r for r in p.rules}
+    out: List[Dict[str, Any]] = []
+    for rid in ids:
+        r = by_id[rid]
+        if r["rule"] != "requires" or not r.get("skill") or time.monotonic() >= deadline:
+            continue
+        skilled, need, _ = _short(p, r)
+        if len(skilled) > need or any(x["add_people"]["skill"] == r["skill"] for x in out):
+            continue                     # people to spare: more of them wouldn't be why it works
+        more = max(need - len(skilled), 1)
+        extra = [Person(f"_new{i}", f"new {r['skill']} {i + 1}", frozenset([r["skill"]])) for i in range(more)]
+        people = list(p.people) + extra
+        trial = dataclasses.replace(p, people=people, person={q.id: q for q in people})
+        if feasible(trial, min(PROBE_S, deadline - time.monotonic())):
+            out.append({"add_people": {"skill": r["skill"], "count": more},
+                        "words": f"Add {_many(more, r['skill'])}"})
+    return out
+
+
 # -- impossible without any rule: the data --------------------------------------------------------------------
 def data_reasons(p: Problem) -> List[str]:
     """What makes the slots themselves impossible (every hard rule switched off)."""
@@ -204,5 +273,6 @@ def explain(p: Problem) -> Dict[str, Any]:
                 "suggestions": []}
     by_id = {r["id"]: r for r in p.rules}
     return {"status": "conflict",
-            "conflicts": {"rules": ids, "words": [p.words(by_id[i]) for i in ids], "minimal": proven},
-            "suggestions": suggestions(p, ids)}
+            "conflicts": {"rules": ids, "words": [p.words(by_id[i]) for i in ids], "minimal": proven,
+                          "reasons": reasons(p, ids)},
+            "suggestions": suggestions(p, ids), "staffing": staffing(p, ids)}

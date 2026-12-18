@@ -280,15 +280,9 @@ While it lasts, placing never offers that resource then, and booking on it by ha
 
 Other `status` values: `nothing_fits` (with `why`: e.g. "Saturday 19 Dec is outside cleaning hours (Mon-Fri
 15:00-17:00)", "no 45-minute gap on Tuesday 3 Mar 15:00-17:00: Chair 1 is taken 15:00-15:45, 16:00-16:45"),
-`not_found` ("Carla Test has no upcoming appointment to cancel."), `cant` (with `words`), `rule`:
-
-```
-POST /app/v1/chat  {"text": "Hana never works Fridays"}
-200 {"proposal_id": "33dedd72-...", "kind": "rule", "status": "rule", "questions": [],
-     "message": "This sounds like a rule for every week, not one appointment: add it on the rules screen."}
-```
-
-and `not_understood` (with `message`). Each `chat` and `chat/answer` counts as one plain-English request.
+`not_found` ("Carla Test has no upcoming appointment to cancel."), `cant` (with `words` or `message`) and
+`not_understood` (with `message`). A standing rule ("Hana never works Fridays") is a request like any other: see
+**Rules** below. Each `chat` and `chat/answer` counts as one plain-English request.
 
 ### Adding to the business in chat (no forms)
 
@@ -398,11 +392,53 @@ are, and those now outside the hours are listed. Fixed hours (slots that run eve
 the published weeks starting after today, as "Apply to future weeks" does: weeks with bookings are repaired
 exactly as previewed (the staff whose shifts change are emailed, listed in `emails`), weeks without bookings are
 rebuilt quietly in the background (`GET /app/v1/future` shows `applying` until done). A week that can't take the
-new hours: `cant`, "Exam's hours can't change yet: the week of Mon 9 Mar: <why>. Change a rule or who works then,
-then ask again." Other `cant` replies: "Nothing to change: cleaning already has that.", "That would leave cleaning
+new hours: `cant`, "Exam's new hours can't work the week of Mon 9 Mar: <the facts>. It clashes with: <the rules>.
+Fixes: <each tested by the solver>." (as for rules below) Other `cant` replies: "Nothing to change: cleaning already has that.", "That would leave cleaning
 with no days: removing a service or its hours altogether isn't possible in chat yet." Rooms the words don't name
 clearly are asked ("Where is a cleaning done?"); with several hours for one service and a change of when or where,
 "Which cleaning hours?" lists them plus "All of them". 409 `changed` on confirm: the hours (or the rules) changed
+since the preview; nothing was done.
+
+**Rules** (`kind: "setup"`, a `rules` change): a standing rule, a change to one, or dropping one, in plain words
+("Hana doesn't work Tuesdays", "Dr. Lee now works Fridays too", "nobody works more than 2 Saturdays a month",
+"drop the Saturday limit"). The rules translator (the same one as `POST /app/v1/rules/describe`) writes the rules
+against the current ones; its questions are asked in the chat (answer with `/chat/answer` as usual). Who does a
+service is said the same way as its hours: "cleanings are now done by dentists" replaces the service's own "needs a
+<role>" rules ("anyone can do cleanings": they are removed). The preview lists the rules added and removed in the
+rules screen's words, then what that does to the published weeks starting after today, exactly as for fixed hours
+above (weeks with bookings repaired as previewed, staff told; the others rebuilt quietly; the week already running
+keeps its rules). One chat request counts once toward the daily limit, translator included. Real previews:
+
+```
+"cleanings are now done by dentists" (Anna's Tue 3 Mar 13:00 cleaning is booked with Mia)
+  -> "Remove the rule "Every cleaning needs 1 hygienist". Add the rule "Every cleaning needs 1 dentist". From the week of Mon 2 Mar (the week already running keeps its rules): changes: Tue 3 Mar 13:00 cleaning (Chair 1): Dr. Lee instead of Mia. Emails: Mia <...> (shift update)."
+"Mia doesn't work Tuesdays"
+  -> "Add the rule "Mia works only Mon, Wed, Thu, Fri, Sat, Sun". From the week of Mon 2 Mar (...): changes: Tue 3 Mar 13:00 cleaning (Chair 1): Hana instead of Mia. Emails: Hana <...> (shift update); Mia <...> (shift update)."
+"limit Saturdays" -> question "How many Saturdays a month at most?" ["1", "2"]; answered "2"
+  -> "Add the rule "At most 2 Sats per month for each person". From the week of Mon 2 Mar (...): 1 week without bookings rebuilt quietly; nobody's booked work changes. Nobody is emailed."
+"anyone can do cleanings"
+  -> "Remove the rule "Every cleaning needs 1 dentist". From the week of Mon 2 Mar (...): nobody's booked work changes. Nobody is emailed."
+```
+
+The customer is never emailed for a rule change: their time and place stay. A rule a booked week can't hold is
+`cant`, with the real reason and fixes the solver has tested (the repair's `conflicts.reasons`, `staffing` and
+`suggestions`; a suggestion to drop the very rule being added is left out, and one that puts back a rule
+as it is now is worded "keep <rule> as it is (don't add this change)"):
+
+```
+"every cleaning needs two hygienists" (one hygienist; a cleaning booked)
+  -> "Every cleaning needs 2 hygienists can't work the week of Mon 2 Mar: only Hana is a hygienist. Fixes: add a hygienist, or keep "Every cleaning needs 1 hygienist" as it is (don't add this change)."
+"Hana doesn't work Tuesdays" (she is the only hygienist; a Tuesday cleaning booked)
+  -> ""Hana works only Mon, Wed, Thu, Fri" and "Every cleaning needs 1 hygienist" can't all hold in the week of Mon 2 Mar: only Hana is a hygienist. Fixes: add a hygienist, change "Hana works only Mon, Wed, Thu, Fri" to "Hana works only Mon-Fri", or drop "Every cleaning needs 1 hygienist"."
+"Hana doesn't work Tuesdays" (she already "works only Mon-Fri")
+  -> "... Fixes: add a hygienist, keep "Hana works only Mon-Fri" as it is (don't add this change), or drop "Every cleaning needs 1 hygienist"."
+"cleanings are now done by nurses" (nobody is a nurse)
+  -> "Nobody on your staff is a nurse yet: add one first (e.g. "add Jo as a nurse"), then ask again."
+```
+
+Other `cant` replies: "Nothing to change: your rules already say that.", "Nothing to change: cleaning is already
+done by a dentist.", and what the rule blocks can't express ("Nothing to change: Cognex can't keep this as a rule
+(...)"). 409 `changed` on confirm: the rules changed
 since the preview; nothing was done.
 
 ### Chat history

@@ -297,6 +297,8 @@ def _pending(bid: uuid.UUID, setup, req: Dict[str, Any]):
             ref = _db(store.next_ref, "staff", bid, op["name"], taken)
             taken.append(ref)
             ops.append({**op, "ref": ref})
+        elif op["op"] == "service_roles":
+            ops.append(_service_roles(bid, setup, op))
         else:
             ops.append(op)
     if not ops:
@@ -308,7 +310,8 @@ def _pending(bid: uuid.UUID, setup, req: Dict[str, Any]):
     for o in ops:
         if o["op"] == "hours":
             hours = hours_ids(o["hours"], rooms)
-    ops = [o for o in ops if o["op"] == "add_staff"] + list(edits.values()) + [o for o in ops if o["op"] == "hours"]
+    ops = [o for o in ops if o["op"] == "add_staff"] + list(edits.values()) + \
+        [o for o in ops if o["op"] in ("hours", "rules")]
     if not any(o["op"] == "add_staff" for o in ops):
         return ops, (business, staff, rooms, hours), req
     new = [{"id": f"new:{o['ref']}", "ref": o["ref"], "name": o["name"], "email": o.get("email"),
@@ -319,6 +322,95 @@ def _pending(bid: uuid.UUID, setup, req: Dict[str, Any]):
     return ops, (business, list(staff) + new, rooms, hours), req
 
 
+def _rules_now(bid: uuid.UUID) -> List[Dict[str, Any]]:
+    rs = _db(store.rule_set, bid)
+    return rs["rules"] if rs else []
+
+
+def _a(word: str) -> str:
+    return ("an " if word[:1].lower() in "aeiou" else "a ") + word
+
+
+def _who_rule(r: Dict[str, Any], t: str) -> bool:
+    """Is this rule one that says who does a service ("every cleaning needs 1 hygienist", nothing more)?"""
+    return r.get("rule") == "requires" and r.get("slot_type") == t and bool(r.get("skill")) and \
+        set(r) <= {"id", "rule", "slot_type", "count", "skill"}
+
+
+def _service_roles(bid: uuid.UUID, setup, o: Dict[str, Any]) -> Dict[str, Any]:
+    """"cleanings are now done by dentists": the service's own "needs a <role>" rules replaced by one per role
+    said (the count kept when there was one such rule; "anyone": none), as a rules op."""
+    from app.scheduling import translate as T
+    t, roles = o["type"], o["roles"]
+    have = _rules_now(bid)
+    old = [r for r in have if _who_rule(r, t)]
+    count = old[0]["count"] if len(old) == 1 else 1
+    if sorted((r["skill"], r["count"]) for r in old) == sorted((x, count) for x in roles):
+        return {"op": "rules", "same": f"Nothing to change: {t} is already done by " +
+                (" and ".join(f"a {x}" for x in roles) if roles else "anyone on your staff") + ".",
+                "rules_was": have, "rules": have, "words": [], "text": ""}
+    new = [r for r in have if r not in old]
+    new += [{"id": i, "rule": "requires", "slot_type": t, "count": count, "skill": x}
+            for i, x in zip(T._ids(have, len(roles)), roles)]
+    known = {x for p in setup[1] for x in p.get("skills") or []}
+    nobody = [x for x in roles if x not in known]
+    if nobody:                     # the service's bookings and hours would have nobody who may do them
+        return {"op": "rules", "same": f"Nobody on your staff is {_a(nobody[0])} yet: add one first (e.g. \"add "
+                f"Jo as {_a(nobody[0])}\"), then ask again.", "rules_was": have, "rules": have, "words": [], "text": ""}
+    words: List[str] = []
+    return {"op": "rules", "rules_was": have, "rules": new, "words": words,
+            "text": f"{t}: done by " + (" and ".join(roles) if roles else "anyone")}
+
+
+def rule_words(bid: uuid.UUID, was: List[Dict[str, Any]], now: List[Dict[str, Any]], setup) -> List[str]:
+    """The rules a change adds and removes, in the words the rules screen uses (a new rule about something with
+    nothing booked yet says so)."""
+    business, staff, rooms, hours = setup
+    names = {s["ref"]: s["name"] for s in staff}
+    say = lambda r: R.words(r, lambda x: names.get(x, x), business.get("group_label") or "")  # noqa: E731
+    gone = [r for r in was if r not in now]
+    new = [r for r in now if r not in was]
+    out = [f"Remove the rule \"{say(r)}\"." for r in gone] + [f"Add the rule \"{say(r)}\"." for r in new]
+    if new:
+        today = P.now_local(business["time_zone"]).date()
+        every = _db(store.appointments, bid, None, None, False)
+        upcoming = _db(store.appointments, bid, today - timedelta(days=1), None)
+        _, off = S.split_rules(new, S.status_request(hours, rooms, upcoming), S.known_names(hours, rooms, every))
+        out += [f"\"{say(r)}\" is not active yet: {why}." for r, why in off]
+    return out
+
+
+def _rule_request(bid: uuid.UUID, setup, interp: Dict[str, Any], text: str, answers: List[Dict[str, str]]
+                  ) -> Dict[str, Any]:
+    """A standing rule in plain English ("Hana never works Fridays", "Dr. Lee now works Fridays too", "drop the
+    Saturday limit"): the rules translator writes the new rules against the current ones (its questions are
+    asked here), and the request becomes a rules op, previewed on the published weeks like any setup change."""
+    from app.scheduling import translate as T
+    business, staff, rooms, hours = setup
+    have = _rules_now(bid)
+    said = [{k: a[k] for k in ("question", "answer", "about") if a.get(k)} for a in answers][-T.MAX_ANSWERS:]
+    try:
+        ctx = S.translate_context(business, staff, rooms, hours)
+        res = T.translate({"text": text, "context": ctx, **({"rules": have} if have else {}),
+                           **({"answers": said} if said else {})})
+    except OperationError as exc:
+        return {**interp, "status": "cant", "message": f"That rule can't be added: {exc}."}
+    except T.TranslatorUnavailable as exc:
+        raise AppError(503, "translator_unavailable", str(exc)) from None
+    if res["status"] == "needs_answers":
+        return {**interp, "status": "needs_answers", "questions": res["questions"]}
+    left = [f"\"{u['quote']}\": {u['why']}" for u in res["unsupported"] if u["quote"]]
+    if res["status"] != "ready":
+        return {**interp, "status": "cant", "message": "Nothing to change: " + (
+            "Cognex can't keep this as a rule (" + "; ".join(left) + ")." if left else
+            "your rules already say that." if not res["not_rules"] else
+            "this doesn't read as a rule for every week (" + "; ".join(res["not_rules"]) + ").")}
+    words = [f"Not kept (Cognex can't do it): {'; '.join(left)}."] if left else []
+    words += [w if w.endswith(".") else w + "." for w in res["warnings"]]
+    return {**interp, "request": {"kind": "setup", "setup": [
+        {"op": "rules", "rules_was": have, "rules": res["rules"], "words": words, "text": text}]}}
+
+
 def setup_words(ops: List[Dict[str, Any]], staff) -> List[str]:
     known = {s for p in staff for s in p.get("skills") or []}
     out = []
@@ -326,7 +418,7 @@ def setup_words(ops: List[Dict[str, Any]], staff) -> List[str]:
         if o["op"] == "edit_staff":
             out += _edit_words(o, known)
             continue
-        if o["op"] == "hours":
+        if o["op"] in ("hours", "rules"):
             out += o["words"]
             continue
         new_roles = [s for s in o["skills"] if s not in known]
@@ -402,9 +494,14 @@ def propose_setup(bid, setup, ctx, req) -> Dict[str, Any]:
     the work that no longer fits (shown here, with whose shifts change) or, when nobody can take it, says why."""
     business, staff, rooms, hours = setup
     out: Dict[str, Any] = {"status": "ready", "kind": "setup", "words": "", "emails": []}
-    for o in req.get("setup") or []:
-        if o["op"] == "hours":
-            return _propose_hours(bid, setup, o)
+    ops = req.get("setup") or []
+    same = next((o["same"] for o in ops if o.get("same")), None)
+    if same:
+        return {"status": "cant", "kind": "setup", "words": same}
+    if any(o["op"] in ("hours", "rules") for o in ops):
+        return _propose_hours(bid, setup, next((o for o in ops if o["op"] == "hours"), None),
+                              next((o for o in ops if o["op"] == "rules"), None))
+    for o in ops:
         if o["op"] != "edit_staff" or "skills" not in o:
             continue
         weeks, why = _role_change(bid, setup, o["staff"], o["skills"])
@@ -435,39 +532,50 @@ def _outside(a: Dict[str, Any], hours: List[Dict[str, Any]]) -> bool:
     return True
 
 
-def _propose_hours(bid: uuid.UUID, setup, o: Dict[str, Any]) -> Dict[str, Any]:
-    """A new service or new hours for one, as they will be: refused with why if the hours don't hold; booked
-    appointments outside the new bookable hours are listed (they stay as booked); fixed hours that change are
-    applied to the published weeks starting after today, each booked week previewed with the repair's changes and
-    who is told (a week that can't take them: refused with why), the others rebuilt quietly after Confirm."""
+def _propose_hours(bid: uuid.UUID, setup, o: Optional[Dict[str, Any]], ro: Optional[Dict[str, Any]] = None
+                   ) -> Dict[str, Any]:
+    """New hours for a service (`o`, a new service or a change) and/or new rules (`ro`), as they will be: refused
+    with why if the hours don't hold; booked appointments outside new bookable hours are listed (they stay as
+    booked); changed fixed hours and changed rules are applied to the published weeks starting after today, each
+    booked week previewed with the repair's changes and who is told (a week that can't take them: refused with
+    why), the others rebuilt quietly after Confirm."""
     from app.enduser import horizon as H
     business, staff, rooms, hours = setup
-    t = o["type"]
-    try:
-        S.check_hours(hours, {r["id"] for r in rooms})
-    except OperationError as exc:
-        return {"status": "cant", "kind": "setup", "words": f"Those hours don't work: {exc}."}
     rs = _db(store.rule_set, bid)
     out: Dict[str, Any] = {"status": "ready", "kind": "setup", "words": "", "emails": [],
                            "_rules_was": str(rs["id"]) if rs else None}
     words: List[str] = []
     now = P.now_local(business["time_zone"]).replace(tzinfo=None)
-    booked = [a for a in _db(store.appointments, bid, now.date(), None)
-              if a["type"] == t and datetime.fromisoformat(a["start"]) >= now]
-    if any(h.get("kind") == "bookable" for h in o["hours"] if h["type"] == t):
-        off = [a for a in booked if _outside(a, hours)]
-        if off:
-            words.append(f"Already booked outside the new hours (they stay as booked): " + "; ".join(
-                f"{_cname(a['customers'][0]) if a.get('customers') else 'A'}'s {P._fmt(datetime.fromisoformat(a['start']))}"
-                f" {t}" for a in off) + ".")
-    fixed_was = [h for h in o["hours_was"] if h["type"] == t and h.get("kind", "fixed") == "fixed"]
-    fixed_now = [h for h in o["hours"] if h["type"] == t and h.get("kind", "fixed") == "fixed"]
-    if fixed_was != fixed_now:
+    reasons: Set[str] = set()
+    if o is not None:
+        t = o["type"]
+        try:
+            S.check_hours(hours, {r["id"] for r in rooms})
+        except OperationError as exc:
+            return {"status": "cant", "kind": "setup", "words": f"Those hours don't work: {exc}."}
+        booked = [a for a in _db(store.appointments, bid, now.date(), None)
+                  if a["type"] == t and datetime.fromisoformat(a["start"]) >= now]
+        if any(h.get("kind") == "bookable" for h in o["hours"] if h["type"] == t):
+            off = [a for a in booked if _outside(a, hours)]
+            if off:
+                words.append(f"Already booked outside the new hours (they stay as booked): " + "; ".join(
+                    f"{_cname(a['customers'][0]) if a.get('customers') else 'A'}'s "
+                    f"{P._fmt(datetime.fromisoformat(a['start']))} {t}" for a in off) + ".")
+        fixed_was = [h for h in o["hours_was"] if h["type"] == t and h.get("kind", "fixed") == "fixed"]
+        fixed_now = [h for h in o["hours"] if h["type"] == t and h.get("kind", "fixed") == "fixed"]
+        if fixed_was != fixed_now:
+            reasons.add("hours")
+    target = rs
+    if ro is not None:
+        reasons.add("rules")
+        target = {"id": "new", "rules": ro["rules"]}
+    if reasons:
+        what = " and ".join(x for x in ("hours", "rules") if x in reasons)
         today = now.date()
         weeks, quiet, first = [], 0, None
         for sid in _db(store.published_schedules, bid, today + timedelta(days=1)):
             sched = _db(store.schedule, bid, sid)
-            if _d(sched["from"]) <= today or "hours" not in _db(H.outdated, bid, sched, setup, rs):
+            if _d(sched["from"]) <= today or not reasons & set(_db(H.outdated, bid, sched, setup, target)):
                 continue
             first = first or _d(sched["from"])
             f0, f1 = _d(sched["from"]), _d(sched["to"])
@@ -475,31 +583,86 @@ def _propose_hours(bid: uuid.UUID, setup, o: Dict[str, Any]) -> Dict[str, Any]:
                     _db(store.absences, bid, f0, f1)):
                 quiet += 1
                 continue
-            status, req2, res, why = _db(H.repair_plan, bid, sched, setup)
+            status, req2, res, why = _db(H.repair_plan, bid, sched, setup, target["rules"] if target else [])
             if status != "built":
                 return {"status": "cant", "kind": "setup",
-                        "words": f"{t.capitalize()}'s hours can't change yet: the week of {f0:%a} {f0.day} {f0:%b}: "
-                                 f"{'; '.join(why)}. Change a rule or who works then, then ask again."}
+                        "words": _cant_week(bid, f0, status, res, why, o if ro is None else None,
+                                            {r["id"] for r in ro["rules"] if r not in ro["rules_was"]} if ro else set(),
+                                            ro["rules_was"] if ro else None)}
             if req2 is None:
                 continue
             rows = sched["result"].get("schedule", [])
             new_rows = res.get("schedule", [])
             weeks.append({"schedule_id": str(sched["id"]), "from": str(sched["from"]), "request": req2,
-                          "rule_set_id": str(rs["id"]) if rs else None,
+                          "rule_set_id": "new" if ro is not None else (str(rs["id"]) if rs else None),
                           "result": {**res, "changes": [{"words": w} for w in
                                                         S.say(bid, [c["words"] for c in res.get("changes", [])])]},
                           "touched": sorted(_touched(rows, new_rows))})
         changes = [c["words"] for w in weeks for c in w["result"]["changes"]]
         if first is None:
-            words.append("No published week changes (the week already running keeps its hours).")
+            words.append(f"No published week changes (the week already running keeps its {what}).")
         else:
-            words.append(f"From the week of {first:%a} {first.day} {first:%b} (the week already running keeps its hours): " +
+            words.append(f"From the week of {first:%a} {first.day} {first:%b} (the week already running keeps its "
+                         f"{what}): " +
                          (f"{quiet} week{'s' if quiet != 1 else ''} without bookings rebuilt quietly; " if quiet else "")
                          + (f"changes: {'; '.join(changes)}." if changes else "nobody's booked work changes."))
         out.update({"_weeks": weeks, "_rebuild": bool(quiet), "changes": changes,
                     "emails": _emails(staff, {p for w in weeks for p in w["touched"]}, [])})
     out["words"] = " ".join(words)
     return out
+
+
+def _cant_week(bid: uuid.UUID, f0: date, status: str, res: Optional[Dict[str, Any]], why: List[str],
+               o: Optional[Dict[str, Any]], new_ids: Set[str] = frozenset(),
+               was: Optional[List[Dict[str, Any]]] = None) -> str:
+    """Why a change can't reach a booked week, from the repair's conflict: the clashing rules, the facts behind
+    them ("only Hana is a hygienist") and the fixes, each tested by the solver ("add a hygienist", or a milder
+    rule), e.g. "Every cleaning needs 2 hygienists can't work the week of Mon 2 Mar: only Hana is a hygienist.
+    Fixes: add a hygienist, or change it to "Every cleaning needs 1 hygienist" (a milder rule)."""
+    week = f"the week of {f0:%a} {f0.day} {f0:%b}"
+    if status != "conflict" or not res:
+        return f"That can't apply yet: {week}: {'; '.join(why)}. Change a rule or who works then, then ask again."
+    c = res.get("conflicts") or {}
+    order = sorted(range(len(c.get("words") or [])),             # the rule being added named first
+                   key=lambda i: (c.get("rules") or [None] * 99)[i] not in new_ids)
+    rules = S.say(bid, [c["words"][i] for i in order])
+    facts = S.say(bid, c.get("reasons") or [] if c.get("rules") else c.get("words") or [])
+    if o is not None:
+        head = f"{o['type'].capitalize()}'s new hours"
+    elif c.get("rules") and rules:
+        q = [f'"{r}"' for r in rules]
+        head = rules[0] if len(rules) == 1 else " and ".join(q) if len(q) == 2 else ", ".join(q[:-1]) + " and " + q[-1]
+    else:
+        head = "That"
+    verb = "can't all hold in" if c.get("rules") and len(rules) > 1 and o is None else "can't work"
+    out = f"{head} {verb} {week}" + (f": {'; '.join(facts)}." if facts else ".")
+    if o is not None and rules and c.get("rules"):
+        out += f" It clashes with: {'; '.join(rules)}."
+    one = len(rules) == 1 and o is None
+    fixes = [x["words"][:1].lower() + x["words"][1:] for x in res.get("staffing") or []]
+    for x in res.get("suggestions") or []:
+        if (x.get("change") or {}).get("remove_rule") in new_ids:
+            continue                                  # "drop" the rule being added = not asking for it
+        w = S.say(bid, [x["words"]])[0]
+        back = (x.get("change") or {}).get("replace_rule")
+        if back and x.get("rule") in new_ids and _bare(back) in [_bare(r) for r in was or []]:
+            fixes.append(f'keep "{w.rsplit(chr(34) + " to " + chr(34), 1)[-1].rstrip(chr(34))}" as it is '
+                         "(don't add this change)")      # the milder rule is the one there before this request
+            continue
+        if one:                                       # "change "Every cleaning needs 2 ..." to ..." -> "change it to"
+            w = w.replace(f'"{rules[0]}"', "it", 1)
+        fixes.append(w[:1].lower() + w[1:])
+    if fixes:
+        out += " Fixes: " + (", ".join(fixes[:-1]) + ", or " + fixes[-1] if len(fixes) > 1 else fixes[0]) + "."
+    else:
+        out += " Change a rule or who works then, then ask again."
+    return out
+
+
+def _bare(r: Dict[str, Any]) -> str:
+    """A rule block without its id, to compare two rules by what they say."""
+    import json
+    return json.dumps({k: v for k, v in r.items() if k != "id"}, sort_keys=True)
 
 
 def _apply_setup(bid: uuid.UUID, ops: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -940,10 +1103,17 @@ def _run(bid: uuid.UUID, text: str, answers: List[Dict[str, str]], ctx: Optional
     ctx = ctx or context(bid, setup)
     interp = _interpret(ctx, text, answers, bid)
     prop = None
+    if interp["status"] == "ready" and interp["request"].get("kind") == "rule":
+        interp = _rule_request(bid, setup, interp, text, answers)
     if interp["status"] == "ready":
         ops, setup2, req = _pending(bid, setup, interp["request"])
+        ops = [{**o, "words": rule_words(bid, o["rules_was"], o["rules"], setup2) + o["words"]}
+               if o["op"] == "rules" and not o.get("same") else o for o in ops]
+        req = {**req, "setup": ops} if ops else req
         prop = PROPOSE[req["kind"]](bid, setup2, ctx, req)
-        if ops and prop is not None:                     # what the business gains comes first, then the request
+        if ops and prop is not None and prop.get("status") == "cant" and all(o["op"] == "rules" for o in ops):
+            prop = {**prop, "setup": [], "_setup": ops}  # the refusal names the rules itself
+        elif ops and prop is not None:                   # what the business gains comes first, then the request
             said = setup_words(ops, setup[1])
             prop = {**prop, "setup": said, "_setup": ops, "words": " ".join(said + ([prop["words"]] if prop.get("words")
                                                                                        else []))}
@@ -990,7 +1160,9 @@ def chat_answer(body: ChatAnswersIn, who: Dict[str, Any] = Depends(signed_in)):
     if unknown:
         raise AppError(400, "invalid_input", f"no question {unknown[0]} in this request")
     req = dict(p["request"])
-    req["answers"] = req.get("answers", []) + [{"question": asked[a.question_id]["question"], "answer": a.answer}
+    req["answers"] = req.get("answers", []) + [{"question": asked[a.question_id]["question"], "answer": a.answer,
+                                                **({"about": asked[a.question_id]["about"]}
+                                                   if asked[a.question_id].get("about") else {})}
                                                for a in body.answers]
     _, interp, prop = _run(bid, req["text"], req["answers"], req["context"])
     _db(store.update_proposal, p["id"], req, {"interpret": interp, "proposal": prop})
@@ -1004,7 +1176,7 @@ def _conversation(p: Dict[str, Any], now: datetime) -> Dict[str, Any]:
     questions = view.get("questions") or []
     return {"id": str(p["id"]), "created_at": p["created_at"].isoformat(), "text": p["request"].get("text", ""),
             "source": p["request"].get("source", "owner"),
-            "answers": p["request"].get("answers", []),
+            "answers": [{"question": a["question"], "answer": a["answer"]} for a in p["request"].get("answers", [])],
             "reply": {"status": view.get("status"), "kind": view.get("kind"),
                       "words": view.get("words") or view.get("message") or " ".join(q["question"] for q in questions),
                       **({"questions": questions} if questions else {})},
@@ -1094,6 +1266,7 @@ def _confirm_setup(bid: uuid.UUID, p: Dict[str, Any], prop: Dict[str, Any]) -> D
     from app.enduser import api
     edits = [o for o in prop.get("_setup") or [] if o["op"] == "edit_staff"]
     hours_ops = [o for o in prop.get("_setup") or [] if o["op"] == "hours"]
+    rules_ops = [o for o in prop.get("_setup") or [] if o["op"] == "rules"]
     staff = _db(store.list_items, "staff", bid)
     rooms = _db(store.list_items, "rooms", bid)
     rs = _db(store.rule_set, bid)
@@ -1101,6 +1274,9 @@ def _confirm_setup(bid: uuid.UUID, p: Dict[str, Any], prop: Dict[str, Any]) -> D
         if hours_refs(_db(store.hours, bid), rooms) != o["hours_was"]:
             raise AppError(409, "changed", "your hours changed since this was proposed; nothing was done, ask again")
         if o["roles"] and (str(rs["id"]) if rs else None) != prop.get("_rules_was"):
+            raise AppError(409, "changed", "your rules changed since this was proposed; nothing was done, ask again")
+    for o in rules_ops:
+        if (rs["rules"] if rs else []) != o["rules_was"]:
             raise AppError(409, "changed", "your rules changed since this was proposed; nothing was done, ask again")
     for o in edits:
         s = next((x for x in staff if x["ref"] == o["staff"]), None)
@@ -1127,6 +1303,9 @@ def _confirm_setup(bid: uuid.UUID, p: Dict[str, Any], prop: Dict[str, Any]) -> D
             _db(store.save_rule_set, bid, have + [{"id": i, "rule": "requires", "slot_type": o["type"], "count": 1,
                                                   "skill": r} for i, r in zip(ids, o["roles"])],
                 f"{o['type']}: done by " + " and ".join(o["roles"]))
+    new_rs = None
+    for o in rules_ops:
+        new_rs = _db(store.save_rule_set, bid, o["rules"], o.get("text") or None)
     republish = False
     for o in edits:
         s = next(x for x in staff if x["ref"] == o["staff"])
@@ -1141,9 +1320,10 @@ def _confirm_setup(bid: uuid.UUID, p: Dict[str, Any], prop: Dict[str, Any]) -> D
         if i:
             _wait_free(bid)
         old = _db(store.schedule, bid, _id(w["schedule_id"])) or {}
-        sid = _db(store.save_schedule, bid, w["from"], old["to"],
-                  w["rule_set_id"] if "rule_set_id" in w else old.get("rule_set_id"), "draft", w["request"],
-                  w["result"])
+        rid = w["rule_set_id"] if "rule_set_id" in w else old.get("rule_set_id")
+        if rid == "new":
+            rid = str(new_rs["id"]) if new_rs else None
+        sid = _db(store.save_schedule, bid, w["from"], old["to"], rid, "draft", w["request"], w["result"])
         jobs.append(_db(publish.start, bid, sid, "repair"))
     if republish:
         api._republish_now(bid)                      # their shift events: the new name or address at once

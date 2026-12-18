@@ -1069,7 +1069,7 @@ POST /v1/schedule/free_slots   same as operation scheduling.free_slots
 POST /v1/schedule/translate    same as operation scheduling.translate
 ```
 
-**When the rules can't all hold**, `status` is `conflict`: `conflicts.words` names the smallest set of rules that clash, in plain words, and `suggestions` lists 2-3 changes. Each suggestion is tested before it is shown: with it, a schedule exists. Pass a suggestion's `change` to `scheduling.repair` (or edit your rules) to apply it.
+**When the rules can't all hold**, `status` is `conflict`: `conflicts.words` names the smallest set of rules that clash, in plain words, and `suggestions` lists 2-3 changes. Each suggestion is tested before it is shown: with it, a schedule exists. Pass a suggestion's `change` to `scheduling.repair` (or edit your rules) to apply it. `conflicts.reasons` adds the facts behind the clash that the rule words don't say ("only Hana is a hygienist", "Tue 3 Mar 13:00 has 3 cleanings at once, needing 3 hygienists; there are only 2"), and `staffing` lists people with a needed skill who would make it work, each tested the same way (`{"add_people": {"skill": "hygienist", "count": 1}, "words": "Add a hygienist"}`).
 
 ```json
 {"status": "conflict",

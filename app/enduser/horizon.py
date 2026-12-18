@@ -273,13 +273,16 @@ def repair_to_current(bid: uuid.UUID, sched: Dict[str, Any], setup) -> Tuple[str
     return "built", sid, []
 
 
-def repair_plan(bid: uuid.UUID, sched: Dict[str, Any], setup):
-    """The repair that brings a booked week to the current rules and `setup`'s hours, not saved: (status, request,
-    result, words); ("built", None, None, []) when nothing changes. Used by "apply to future weeks" and, with the
-    hours as they would be, by a chat preview."""
+def repair_plan(bid: uuid.UUID, sched: Dict[str, Any], setup, rules: Optional[List[Dict[str, Any]]] = None):
+    """The repair that brings a booked week to `rules` (default: the current rules) and `setup`'s hours, not saved:
+    (status, request, result, words); ("built", None, None, []) when nothing changes; a conflict's result is the
+    repair's (the clashing rules, the reasons and the tested fixes). Used by "apply to future weeks" and, with the
+    hours or rules as they would be, by a chat preview."""
     from app.enduser.appointments_api import _repair
     business, staff, rooms, hours = setup
-    rs = store.rule_set(bid)
+    if rules is None:
+        rs = store.rule_set(bid)
+        rules = rs["rules"] if rs else []
     expanded = {k: v for k, v in sched["request"].items() if k != "slot_templates"}
     from app.scheduling.problem import with_templates
     expanded["slots"] = _slots(sched["request"])
@@ -298,7 +301,7 @@ def repair_plan(bid: uuid.UUID, sched: Dict[str, Any], setup):
     changes = [{"remove_slot": x["id"]} for k, x in have.items() if k not in wanted] + adds
     known = S.known_names(hours, rooms, store.appointments(bid, None, None, False))
     absent = AB.for_schedule(bid, sched)
-    new_rules, _ = S.split_rules(rs["rules"] if rs else [], {**expanded, "slots": expanded["slots"] +
+    new_rules, _ = S.split_rules(rules, {**expanded, "slots": expanded["slots"] +
                                  [c["add_slot"] for c in adds]}, known)
     old_rules = [r for r in expanded.get("rules", []) if not str(r.get("id", "")).startswith(S.ABSENCE)]
     changes = _rule_changes(old_rules, new_rules) + changes
@@ -315,7 +318,7 @@ def repair_plan(bid: uuid.UUID, sched: Dict[str, Any], setup):
             return "error", None, None, [getattr(exc, "message", None) or str(exc)[:300]]
         if result.get("status") == "conflict":
             c = result.get("conflicts") or {}
-            return "conflict", None, None, S.say(bid, c.get("words", [])) or ["the rules can't all hold"]
+            return "conflict", None, result, S.say(bid, c.get("words", [])) or ["the rules can't all hold"]
         rows = result.get("schedule", [])
         changed += result.get("changes", [])
         for c in chunk:                                   # the request as the repair left it, for the next chunk

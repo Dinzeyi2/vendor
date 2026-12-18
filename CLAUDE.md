@@ -66,7 +66,7 @@ replace the repo.
 
 Code: `app/scheduling/` (`rules.py` rule schemas and plain words, `problem.py` request validation (also the
 manifest `precheck`, so a bad request is free), `solve.py` the CP-SAT model, `explain.py` conflicts (the smallest clashing set by deletion over CP-SAT
-assumptions, and 2-3 suggestions each tested to make the problem solvable), `check.py` the independent
+assumptions, and 2-3 suggestions each tested to make the problem solvable; `conflicts.reasons`: the facts behind a "needs N <skill>" clash, "only Hana is a hygienist"; `staffing`: people with that skill to add, tested the same way), `check.py` the independent
 checker every schedule passes before it is returned, `repair.py` repair (fewest changed assignments
 first, then the preferences; a person away becomes an internal `unavailable` rule), `calendar.py` slot
 templates (RRULE, dateutil), closed days (public holidays, closed dates) and .ics export, `free_slots.py` open
@@ -111,7 +111,13 @@ they differ from `hours_was`) and a `requires` rule per role. `chat_api._propose
 bookable hours are listed (they stay); changed fixed hours are previewed on the published weeks starting after
 today (booked weeks: `horizon.repair_plan`, the repair not saved, saved exactly on confirm; the others rebuilt
 quietly after confirm by `_apply_later`). A new rules version makes a week outdated only when a rule that applies
-that week changed (`horizon._active`). Tests `tests/test_enduser_chat_services.py`. Solver words the owner sees (a conflict, a change, a held edit, a week that can't be built) go through `schedule.say`: a booking's slot id becomes "Test 26's cleaning", a slot of the hours "the cleaning from your hours", a staff or room ref its name (the raw `/v1/schedule` API keeps ids). Tests `tests/test_enduser_edits.py`; real Google: `scripts/app_edits_check.py`. Plain-English requests (rules describe/answer, chat/answer) are limited per business per day (the business's date): `api.ai_call` counts each one atomically before the model is asked (`app_ai_usage`, migration 20); default 100 (`APP_AI_DAILY_LIMIT`, or the business's `ai_daily_limit`); over it: 429 `ai_limit`; `GET /app/v1/me` shows `ai_today`. The business name is set at sign-up (`business_name` on `/auth/google/start`) or by `PATCH /app/v1/business` (`name_set`); it is trimmed and must be 1-60 characters with no link, web address or email (`api.business_name`, 400 `bad_business_name`, also at sign-up before Google is asked); a rename renames our calendars and quietly re-publishes (an update notifies only when its guest-visible content changed, `guest_hash`; migration 16).
+that week changed (`horizon._active`). Tests `tests/test_enduser_chat_services.py`. Phase F: rules in chat (`kind: "rule"` is read by
+the rules translator in `chat_api._rule_request`, its questions asked in the chat; "cleanings are now done by
+dentists" is `edit_service` with `service_role`, a `service_roles` op that `chat_api._service_roles` turns into the
+rules replacing the service's own "needs a <role>" rules). Both become a `rules` op `{rules_was, rules, words, text}`,
+previewed like changed fixed hours (`_propose_hours` takes the hours op and/or the rules op; `horizon.repair_plan`
+takes the rules to aim for) and saved on confirm as a new rules version (409 `changed` if the rules differ from
+`rules_was`); the repaired weeks get that version's id. A change a booked week can't take is refused with the repair's reasons and tested fixes (`chat_api._cant_week`). Tests `tests/test_enduser_chat_rules.py`. Solver words the owner sees (a conflict, a change, a held edit, a week that can't be built) go through `schedule.say`: a booking's slot id becomes "Test 26's cleaning", a slot of the hours "the cleaning from your hours", a staff or room ref its name (the raw `/v1/schedule` API keeps ids). Tests `tests/test_enduser_edits.py`; real Google: `scripts/app_edits_check.py`. Plain-English requests (rules describe/answer, chat/answer) are limited per business per day (the business's date): `api.ai_call` counts each one atomically before the model is asked (`app_ai_usage`, migration 20); default 100 (`APP_AI_DAILY_LIMIT`, or the business's `ai_daily_limit`); over it: 429 `ai_limit`; `GET /app/v1/me` shows `ai_today`. The business name is set at sign-up (`business_name` on `/auth/google/start`) or by `PATCH /app/v1/business` (`name_set`); it is trimmed and must be 1-60 characters with no link, web address or email (`api.business_name`, 400 `bad_business_name`, also at sign-up before Google is asked); a rename renames our calendars and quietly re-publishes (an update notifies only when its guest-visible content changed, `guest_hash`; migration 16).
 
 ## Adding a GitHub repo
 

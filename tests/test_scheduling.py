@@ -68,6 +68,30 @@ def test_requires():
     assert conflict_ids(run(people, s, [{"rule": "requires", "slot": "s", "count": 3, "skill": "nurse"}])) == {"r1"}
 
 
+def test_a_conflict_says_why_in_facts_and_which_people_would_fix_it():
+    one = [person("h", "hygienist", name="Hana"), person("d", "dentist", name="Dr. Lee")]
+    s = [slot("c1", 1, "13:00", "13:45", type="cleaning")]
+    out = run(one, s, [{"rule": "requires", "slot_type": "cleaning", "count": 2, "skill": "hygienist"}])
+    assert out["conflicts"]["reasons"] == ["only Hana is a hygienist"]
+    assert out["staffing"] == [{"add_people": {"skill": "hygienist", "count": 1}, "words": "Add a hygienist"}]
+    assert [x["words"] for x in out["suggestions"]] == [
+        'Change "Every cleaning needs 2 hygienists" to "Every cleaning needs 1 hygienist"',
+        'Drop "Every cleaning needs 2 hygienists"']
+    # enough people with the skill, but not at the busiest moment
+    two = one + [person("m", "hygienist", name="Mia")]
+    s3 = s + [slot("c2", 1, "13:00", "13:45", type="cleaning"), slot("c3", 1, "13:15", "14:00", type="cleaning")]
+    out = run(two, s3, [{"rule": "requires", "slot_type": "cleaning", "count": 1, "skill": "hygienist"}])
+    assert out["conflicts"]["reasons"] == ["Tue 3 Mar 13:00 has 3 cleanings at once, needing 3 hygienists; there "
+                                           "are only 2"], out["conflicts"]
+    assert out["staffing"][0]["words"] == "Add a hygienist"
+    # another rule keeps the only one away: the fact, and one more person fixes it
+    away = [{"rule": "requires", "slot_type": "cleaning", "count": 1, "skill": "hygienist"},
+            {"rule": "available", "person": "h", "days": ["MO", "WE"]}]
+    out = run(one, s, away)
+    assert set(out["conflicts"]["rules"]) == {"r1", "r2"} and out["conflicts"]["reasons"] == ["only Hana is a hygienist"]
+    assert out["staffing"] == [{"add_people": {"skill": "hygienist", "count": 1}, "words": "Add a hygienist"}]
+
+
 def test_max_per_period_counts_days():
     sats = [slot(f"sat{w}", 5 + 7 * w, "09:00", "12:00") for w in range(3)]   # 3 Saturdays in March
     cap = {"rule": "max_per_period", "count": 2, "period": "month", "unit": "days", "days": ["SA"]}

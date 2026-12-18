@@ -2231,7 +2231,10 @@
    "context": "clinic_appts",
    "text": "Hana never works Fridays",
    "expect": {
-    "status": "rule"
+    "status": "ready",
+    "request": {
+     "kind": "rule"
+    }
    }
   },
   {
@@ -3637,6 +3640,198 @@
        "roles": [],
        "words": [
         "Whitening hours: Tue, Thu 09:00-12:00, 60 min, in Downtown 1 -> Tue, Thu 09:00-12:00, 60 min, in Downtown 1, Downtown 2."
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "ap-rule-limit",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Nobody should work more than 2 Saturdays a month",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "rule"
+    }
+   }
+  },
+  {
+   "id": "ap-rule-change",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Dr. Lee now works Fridays too",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "rule"
+    }
+   }
+  },
+  {
+   "id": "ap-rule-drop",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Drop the rule that patients keep the same hygienist",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "rule"
+    }
+   }
+  },
+  {
+   "id": "ap-svc-who",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Cleanings are now done by dentists",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "setup",
+     "setup": [
+      {
+       "op": "service_roles",
+       "type": "cleaning",
+       "roles": [
+        "dentist"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "ap-svc-length-and-who",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Cleanings are now 30 minutes and done by dentists",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "setup",
+     "setup": [
+      {
+       "op": "hours",
+       "type": "cleaning",
+       "new": false,
+       "hours_was": [
+        {
+         "kind": "fixed",
+         "type": "exam",
+         "room_id": "downtown-1",
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "times": [
+          {
+           "start": "09:00",
+           "end": "09:45"
+          }
+         ]
+        },
+        {
+         "kind": "bookable",
+         "type": "cleaning",
+         "room_ids": [
+          "downtown-1",
+          "downtown-2"
+         ],
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "from": "15:00",
+         "to": "17:00",
+         "length_minutes": 45
+        },
+        {
+         "kind": "bookable",
+         "type": "whitening",
+         "room_ids": [
+          "downtown-1"
+         ],
+         "days": [
+          "TU",
+          "TH"
+         ],
+         "from": "09:00",
+         "to": "12:00",
+         "length_minutes": 60
+        }
+       ],
+       "hours": [
+        {
+         "kind": "fixed",
+         "type": "exam",
+         "room_id": "downtown-1",
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "times": [
+          {
+           "start": "09:00",
+           "end": "09:45"
+          }
+         ]
+        },
+        {
+         "kind": "bookable",
+         "type": "cleaning",
+         "room_ids": [
+          "downtown-1",
+          "downtown-2"
+         ],
+         "days": [
+          "MO",
+          "TU",
+          "WE",
+          "TH",
+          "FR"
+         ],
+         "from": "15:00",
+         "to": "17:00",
+         "length_minutes": 30
+        },
+        {
+         "kind": "bookable",
+         "type": "whitening",
+         "room_ids": [
+          "downtown-1"
+         ],
+         "days": [
+          "TU",
+          "TH"
+         ],
+         "from": "09:00",
+         "to": "12:00",
+         "length_minutes": 60
+        }
+       ],
+       "roles": [],
+       "words": [
+        "Cleaning hours: Mon-Fri 15:00-17:00, 45 min, in Downtown 1, Downtown 2 -> Mon-Fri 15:00-17:00, 30 min, in Downtown 1, Downtown 2.",
+        "Booked cleanings keep their length; new ones take 30 min."
+       ]
+      },
+      {
+       "op": "service_roles",
+       "type": "cleaning",
+       "roles": [
+        "dentist"
        ]
       }
      ]
