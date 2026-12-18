@@ -357,7 +357,7 @@ def _request(bid: uuid.UUID, text: str, open_, p, force: bool = False):
 
 
 def _confirm(bid: uuid.UUID, open_, p, option: int, choices: Optional[Dict[str, Any]] = None):
-    """YES (or a number): what the open message proposes is done, through the same confirm as POST /chat/confirm.
+    """YES (or a number): what the open message proposes is done, through chat_api.confirm_proposal.
     An absence whose appointments need a new time asks for each one first."""
     prop = p["result"]["proposal"]
     items = [it for it in prop.get("uncovered") or [] if not it.get("shift")]
@@ -686,4 +686,7 @@ def get_thread(limit: int = Query(50, ge=1, le=200), before: Optional[int] = Non
 
 @router.delete("/thread")
 def delete_thread(who: Dict[str, Any] = Depends(signed_in)):
-    return {"deleted": _db(store.delete_thread, who["business_id"])}
+    """Deletes the whole conversation: its messages and the requests behind them (none can be confirmed any more).
+    Nothing else is kept of what the owner wrote."""
+    bid = who["business_id"]
+    return {"deleted": _db(store.delete_thread, bid), "requests": _db(store.delete_proposals, bid, "chat")}

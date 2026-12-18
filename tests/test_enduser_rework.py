@@ -89,8 +89,8 @@ def test_automatic_when_others_can_cover_and_undo(fake, cal, monkeypatch):  # no
     assert f"Changes: Tue 3 Mar 13:00 cleaning (Chair " in log(h)[1][2] and f"{other} instead of {hyg}" in log(h)[1][2]
     assert not [1 for what, _, send, b in cal.sent if send == "all" and any(
         a["email"] == ANNA for a in b.get("attendees") or [])]     # the customer isn't emailed: nothing she sees changed
-    hist = client.get("/app/v1/chat/history", headers=h).json()["conversations"][0]
-    assert hist["source"] == "calendar" and hist["confirmed_at"]   # in the history, with where it came from
+    hist = store.proposals(bid, "chat", 1)[0]
+    assert hist["request"]["source"] == "calendar" and hist["used_at"]   # kept, with where it came from
     # undo: they count as working again; nobody is moved back
     rw = next(a for a in client.get("/app/v1/actions", headers=h).json()["actions"] if a["kind"] == "rework")
     assert rw["undo"] is True

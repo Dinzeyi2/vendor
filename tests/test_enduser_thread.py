@@ -118,10 +118,34 @@ def test_an_absence_asks_for_each_appointment_by_number(fake, cal, monkeypatch):
 
 
 def test_the_thread_lists_and_forgets(fake, cal, monkeypatch):  # noqa: F811
+    import uuid
+    from app import db
     h, staff, rooms = clinic(fake, cal, monkeypatch)
     send(h, monkeypatch, "hello", says(kind="other"))
     got = client.get("/app/v1/thread", headers=h).json()
     assert [m["role"] for m in got["messages"]] == ["owner", "cognex"] and got["next_before"] is None
     assert got["messages"][0]["text"] == "hello"
-    assert client.delete("/app/v1/thread", headers=h).json() == {"deleted": 2}
+    m, req = send(h, monkeypatch, f"book Ben Test ({BEN}) for a cleaning on Tuesday afternoon",
+                  says(type="cleaning", customer="new", customer_words="Ben Test", new_customer_name="Ben Test",
+                       new_customer_email=BEN, from_day="2026-03-03", to_day="2026-03-03", day_part="afternoon"))
+    assert m["open"] and req["status"] == "ready", m
+    # nothing is deleted by itself: a message long gone by is still there, and its request with it
+    with db.pool().connection() as conn:
+        conn.execute("UPDATE app_proposals SET expires_at = now() - interval '400 days' WHERE id = %s",
+                     (uuid.UUID(req["proposal_id"]),))
+        conn.execute("UPDATE app_thread SET created_at = created_at - interval '401 days'")
+    assert len(client.get("/app/v1/thread", headers=h).json()["messages"]) == 4
+    # another business sees and deletes nothing of it
+    other = auth(sign_in(fake)[0])
+    assert client.get("/app/v1/thread", headers=other).json()["messages"] == []
+    assert client.delete("/app/v1/thread", headers=other).json() == {"deleted": 0, "requests": 0}
+    # deleted: the messages and the requests behind them (two: "hello" and the booking)
+    assert client.delete("/app/v1/thread", headers=h).json() == {"deleted": 4, "requests": 2}
     assert client.get("/app/v1/thread", headers=h).json()["messages"] == []
+    with db.pool().connection() as conn:
+        assert conn.execute("SELECT count(*) FROM app_proposals WHERE id = %s",
+                            (uuid.UUID(req["proposal_id"]),)).fetchone()[0] == 0
+    # the old chat endpoints are gone: the thread is the only chat
+    for path in ("/app/v1/chat", "/app/v1/chat/answer", "/app/v1/chat/confirm"):
+        assert client.post(path, headers=h, json={}).status_code in (404, 405), path
+    assert client.get("/app/v1/chat/history", headers=h).status_code in (404, 405)

@@ -228,9 +228,9 @@ Every endpoint needs `Authorization: Bearer <session token>`, except sign-in and
 - `GET  /app/v1/schedule` ?from&to: the current schedule (for a week or month view)
 
 **Changes by chat**
-- `POST /app/v1/chat` {text}: "James is sick today", "add a cleaning Friday at 3". Returns a proposal: the
-  changes in words, or a question
-- `POST /app/v1/chat/confirm` {proposal_id}: applies the repair and updates the calendars
+- `POST /app/v1/thread` {text}: "James is sick today", "add a cleaning Friday at 3". The reply is a proposal: the
+  changes in words, or a question; "YES" applies the repair and updates the calendars (the first `/app/v1/chat`,
+  `/chat/answer`, `/chat/confirm` routes were removed on 2026-12-18 once the app used the thread)
 
 **Booking page**
 - `GET/PUT /app/v1/booking-page`: settings (slug, services, hours, buffer, on/off)
@@ -454,7 +454,7 @@ the honest equivalent within a time budget.
 - **Evaluation:** about 30 more cases in `tests/translator_eval.json` (add, move, cancel, relative dates,
   ambiguous customers, absences), with the same 90% bar.
 
-**C as built:**
+**C as built** (its `/app/v1/chat` routes were removed on 2026-12-18: the thread is the only chat):
 - `POST /app/v1/chat {text}` -> `{proposal_id, status, kind, words, options, emails, changes, uncovered, questions,
   why}`; `POST /app/v1/chat/answer {proposal_id, answers: [{question_id, answer}]}`; `POST /app/v1/chat/confirm
   {proposal_id, option, choices}`. Status: `ready`, `needs_answers`, `nothing_fits` (B's reasons), `not_found`,

@@ -88,43 +88,40 @@ def test_capture(fake, cal, monkeypatch):  # noqa: F811
     j = call("POST", "/app/v1/schedule/publish", {"schedule_id": b["schedule_id"]}, h=h)
     wait(h, j["job_id"])
     call("GET", f"/app/v1/schedule/publish/{j['job_id']}", h=h)
-    # chat: add, with options and who is emailed -> confirm
-    model_says(monkeypatch, says(type="cleaning", customer="new", customer_words="Anna Test",
-                                 new_customer_name="Anna Test", new_customer_email=ANNA,
-                                 from_day="2026-03-03", to_day="2026-03-03", day_part="afternoon"))
-    a = call("POST", "/app/v1/chat", {"text": f"book Anna Test ({ANNA}) for a cleaning on Tuesday afternoon"}, h=h)
-    done = call("POST", "/app/v1/chat/confirm", {"proposal_id": a["proposal_id"], "option": 0}, h=h)
-    wait(h, done["job_id"])
-    # chat: a question, then the answer
+    # the chat (the thread): a booking with who is emailed -> YES
+
+    def said(text, *model, note=""):
+        model_says(monkeypatch, *model)
+        out = call("POST", "/app/v1/thread", {"text": text}, h=h, note=note)
+        if (out.get("request") or {}).get("job_id"):
+            wait(h, out["request"]["job_id"])
+        return out["messages"][-1], out.get("request")
+
+    said(f"book Anna Test ({ANNA}) for a cleaning on Tuesday afternoon",
+         says(type="cleaning", customer="new", customer_words="Anna Test", new_customer_name="Anna Test",
+              new_customer_email=ANNA, from_day="2026-03-03", to_day="2026-03-03", day_part="afternoon"))
+    said("YES")
+    # a question, then the answer (the model reads it as continuing the request), then "2": the second time
     raw = says(type="cleaning", customer="new", customer_words="Ben Test", new_customer_name="Ben Test",
                from_day="2026-03-03", to_day="2026-03-03", day_part="afternoon")
-    model_says(monkeypatch, raw)
-    q = call("POST", "/app/v1/chat", {"text": "book Ben Test for a cleaning on Tuesday afternoon"}, h=h)
-    model_says(monkeypatch, raw)
-    q = call("POST", "/app/v1/chat/answer", {"proposal_id": q["proposal_id"], "answers": [
-        {"question_id": q["questions"][0]["id"], "answer": BEN}]}, h=h)
-    done = call("POST", "/app/v1/chat/confirm", {"proposal_id": q["proposal_id"], "option": 0}, h=h)
-    wait(h, done["job_id"])
-    # chat: an absence nobody can cover -> new times -> choices
+    said("book Ben Test for a cleaning on Tuesday afternoon", raw)
+    said(BEN, {**raw, "new_customer_email": BEN, "continues": True})
+    said("2")
+    # an absence nobody can cover: YES, then a new time for each appointment by number
     appts = call("GET", "/app/v1/appointments", params={"from": "2026-03-03", "to": "2026-03-03"}, h=h)["appointments"]
     who = appts[0]["staff"][0]
-    model_says(monkeypatch, says(kind="absence", staff=who.lower(), staff_words=who, from_day="2026-03-03",
-                                 to_day="2026-03-03"))
-    out = call("POST", "/app/v1/chat", {"text": f"{who} is sick on Tuesday"}, h=h)
-    if out.get("uncovered"):
-        call("POST", "/app/v1/chat/confirm", {"proposal_id": out["proposal_id"]}, h=h, note="choices missing")
-        done = call("POST", "/app/v1/chat/confirm", {"proposal_id": out["proposal_id"], "choices": {
-            u["ref"]: (0 if u.get("options") else "leave_open" if u.get("shift") else "cancel")
-            for u in out["uncovered"]}}, h=h)
-    else:
-        done = call("POST", "/app/v1/chat/confirm", {"proposal_id": out["proposal_id"]}, h=h)
-    wait(h, done["job_id"])
+    said(f"{who} is sick on Tuesday", says(kind="absence", staff=who.lower(), staff_words=who, from_day="2026-03-03",
+                                         to_day="2026-03-03"))
+    m, _ = said("YES")
+    for _ in range(5):
+        if not m["open"]:
+            break
+        m, _ = said("1")
+    call("GET", "/app/v1/thread", h=h)
     call("GET", "/app/v1/absences", h=h)
     call("GET", "/app/v1/needs-you", h=h)
     call("GET", "/app/v1/future", h=h)
     call("POST", "/app/v1/future/apply", h=h)
-    model_says(monkeypatch, says(kind="rule"))
-    call("POST", "/app/v1/chat", {"text": "Hana never works Fridays"}, h=h)
     ab = call("GET", "/app/v1/absences", h=h)["absences"]
     if ab:
         back = call("DELETE", f"/app/v1/absences/{ab[0]['id']}", h=h)

@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from app.enduser import place as P
 from app.main import app
+import chat_calls as CC
 from test_enduser import FakeGoogle, auth, database_url, fake, sign_in  # noqa: F401  (fixtures)
 from test_enduser_m2 import WEEK, FakeCalendar, cal, model_says  # noqa: F401
 from test_enduser_appts import wait_job
@@ -30,7 +31,7 @@ def setup_says(**kw):
 
 
 def yes(h, out, status=201):
-    r = client.post("/app/v1/chat/confirm", headers=h, json={"proposal_id": out["proposal_id"]})
+    r = CC.confirm(h, out["proposal_id"])
     assert r.status_code == status, r.text
     for j in r.json().get("job_ids") or []:
         wait_job(h, j)

@@ -165,7 +165,15 @@ A build that can't keep every rule returns `status: "conflict"` with `conflict` 
 `suggestions`. `GET /app/v1/schedule?day=2026-03-03` shows the newest schedule covering a day (with its `status`). After the first
 publish, the server keeps the business published 8 weeks ahead by itself (section 9).
 
-## 6. Requests in plain English: chat -> (answer) -> confirm
+## 6. Requests in plain English: the thread
+
+The chat is one conversation, the thread (`POST /app/v1/thread {"text"}`, details under **The thread** below). Each
+message gets Cognex's reply as a message (`text`, `buttons`, `sms`); when the message was a request, the response
+also carries `request`: the request's full view (its `kind`, `status`, `words`, `options`, `questions`, `uncovered`,
+who is emailed). The examples below show the messages sent and that `request`. The owner answers a question by
+writing the answer or tapping a button, confirms with `YES` (or `2`/`3` for another time), and drops it with `NO`. A
+confirm that can't be done any more replies "Nothing was done: <why>." (e.g. the hours or rules changed since the
+preview: ask again).
 
 One box for appointments and absences ("book Anna for a cleaning Tuesday afternoon, same hygienist as last time",
 "move Ben's cleaning to Thursday", "cancel Carla's appointment", "Dr. Patel is sick tomorrow", "Room 2 is closed
@@ -174,10 +182,9 @@ member or anything the business has added as a room (a room, chair, car, van, ma
 part of a day.
 
 ```
-POST /app/v1/chat
-{"text": "book Anna Test (mpakaobed90+test10@gmail.com) for a cleaning on Tuesday afternoon"}
+POST /app/v1/thread  {"text": "book Anna Test (mpakaobed90+test10@gmail.com) for a cleaning on Tuesday afternoon"}
 
-200 {"proposal_id": "c4b1c4fd-...", "kind": "add", "status": "ready",
+request: {"proposal_id": "c4b1c4fd-...", "kind": "add", "status": "ready",
      "words": "Book Anna Test for a cleaning: Cleaning with Hana, Tue 3 Mar 13:00-13:45, Chair 1 (Downtown). Emails: Anna Test <mpakaobed90+test10@gmail.com> (invite); Hana <mpakaobed90+test2@gmail.com> (shift update).",
      "options": [
        {"start": "2026-03-03T13:00", "end": "2026-03-03T13:45", "room_id": "1fa21031-...", "room": "Chair 1",
@@ -189,13 +196,13 @@ POST /app/v1/chat
      "emails": [...the pick's...], "emails_words": "Emails: Anna Test <...> (invite); Hana <...> (shift update)."}
 ```
 
-Show `words`, then the options as choices (option 0 is the pick; each option has its own `note`, e.g.
-"Mia is out, booked with Hana", and its own `emails`). Confirm with the option chosen:
+Cognex's message is `words` plus "Other times: 2) ...; 3) ...", with the buttons Yes, each other time and No (option 0
+is the pick; each option has its own `note`, e.g. "Mia is out, booked with Hana", and its own `emails`). Confirm:
 
 ```
-POST /app/v1/chat/confirm  {"proposal_id": "c4b1c4fd-...", "option": 0}
+POST /app/v1/thread  {"text": "YES"}            (or "2" / "3": another time)
 
-201 {"scheduled": true, "schedule_id": "6f5d840c-...", "job_id": "a16921e2-...",
+request: {"scheduled": true, "schedule_id": "6f5d840c-...", "job_id": "a16921e2-...",
      "changes": ["Tue 3 Mar 13:00 cleaning (Chair 1): now Hana"],
      "appointment": {"id": "95a19ec1-...", "type": "cleaning", "start": "2026-03-03T13:00", "end": "2026-03-03T13:45",
                      "room_id": "1fa21031-...", "customers": [{"name": "Anna Test", "email": "mpakaobed90+test10@gmail.com"}],
@@ -211,14 +218,13 @@ an email, which appointment, "next Wednesday" while Wednesday is still this week
 who or what is unavailable when the words fit several ("Which van?" with the choices in `options`) or nothing):
 
 ```
-POST /app/v1/chat  {"text": "book Ben Test for a cleaning on Tuesday afternoon"}
-200 {"proposal_id": "22caec47-...", "kind": "add", "status": "needs_answers",
+POST /app/v1/thread  {"text": "book Ben Test for a cleaning on Tuesday afternoon"}
+request: {"proposal_id": "22caec47-...", "kind": "add", "status": "needs_answers",
      "questions": [{"id": "q1", "about": "Ben Test",
                     "question": "What is Ben Test's email address? (The invite goes there.)", "options": []}]}
 
-POST /app/v1/chat/answer
-{"proposal_id": "22caec47-...", "answers": [{"question_id": "q1", "answer": "mpakaobed90+test11@gmail.com"}]}
-200 {"proposal_id": "22caec47-...", "kind": "add", "status": "ready",
+POST /app/v1/thread  {"text": "mpakaobed90+test11@gmail.com"}
+request: {"proposal_id": "22caec47-...", "kind": "add", "status": "ready",
      "words": "Book Ben Test for a cleaning: Cleaning with Mia, Tue 3 Mar 13:00-13:45, Chair 2 (Downtown). Emails: Ben Test <...> (invite); Mia <...> (shift update).",
      "options": [...], ...}
 ```
@@ -227,9 +233,9 @@ POST /app/v1/chat/answer
 of the fixed hours that nobody can take can only be left open that day. The owner chooses one per item:
 
 ```
-POST /app/v1/chat  {"text": "Mia is sick on Tuesday"}
+POST /app/v1/thread  {"text": "Mia is sick on Tuesday"}
 
-200 {"proposal_id": "8d5d11b2-...", "kind": "absence", "status": "ready",
+request: {"proposal_id": "8d5d11b2-...", "kind": "absence", "status": "ready",
      "words": "Mia is out Tuesday 3 Mar. Can't be covered: Ben Test's cleaning on Tue 3 Mar 13:00 (no hygienist free); new time: Cleaning with Hana, Tue 3 Mar 13:45-14:30, Chair 1 (Downtown) (Mia is out, booked with Hana). Emails: Ben Test <...> (update: new time); Hana <...> (shift update); Mia <...> (shift update).",
      "changes": [],
      "uncovered": [{"ref": "u1", "appointment_id": "64b04bff-...", "words": "Ben Test's cleaning on Tue 3 Mar 13:00",
@@ -244,11 +250,13 @@ A slot of the fixed hours appears as `{"ref": "u2", "shift": true, "slot_id": ".
 10:00-10:45 cleaning in Downtown 2 (from your hours)", "why": "no hygienist free", "options": []}`.
 
 ```
-POST /app/v1/chat/confirm  {"proposal_id": "8d5d11b2-..."}
-400 {"error": "choose", "message": "for each slot that can't be covered, choose a new time (0-2) or \"cancel\" (an appointment), or \"leave_open\" (a slot of your hours): u1 (Ben Test's cleaning on Tue 3 Mar 13:00)"}
+POST /app/v1/thread  {"text": "YES"}
+cognex: "Ben Test's cleaning on Tue 3 Mar 13:00 can't stay as it is (no hygienist free). Choose:
+1) Cleaning with Hana, Tue 3 Mar 13:45-14:30, Chair 1 (Downtown) 2) ... 3) ... 4) Cancel it"
 
-POST /app/v1/chat/confirm  {"proposal_id": "8d5d11b2-...", "choices": {"u1": 0}}
-201 {"scheduled": true, "job_id": "6a5f490b-...",
+POST /app/v1/thread  {"text": "1"}                (one such message per appointment; slots of your hours stay open)
+cognex: "Done. Mia is out Tuesday 3 Mar. ..."
+request: {"scheduled": true, "job_id": "6a5f490b-...",
      "changes": ["cleaning moved from Tue 3 Mar 13:00 to Tue 3 Mar 13:45 (Chair 1): Hana"],
      "words": "Mia is out Tuesday 3 Mar. ...", "emails": [...], "emails_words": "Emails: Ben Test <...> (update: new time); ..."}
 ```
@@ -260,9 +268,9 @@ times (pick + 2, never on that resource then), one choice per appointment as abo
 what they see changes: their time, or the place (another chair at the same time and place sends nothing).
 
 ```
-POST /app/v1/chat  {"text": "Chair 1 is broken on Tuesday"}
+POST /app/v1/thread  {"text": "Chair 1 is broken on Tuesday"}
 
-200 {"proposal_id": "5e0c2a7d-...", "kind": "absence", "status": "ready",
+request: {"proposal_id": "5e0c2a7d-...", "kind": "absence", "status": "ready",
      "words": "Chair 1 is unavailable Tuesday 3 Mar. Left open: Tue 3 Mar 09:00-09:45 exam (was Dr. Lee). Needs a new time: Anna Test's cleaning on Tue 3 Mar 13:00 (Chair 1 is unavailable); new time: Cleaning with Hana, Tue 3 Mar 13:45-14:30, Chair 2 (Downtown). Emails: Anna Test <...> (update: new time); Hana <...> (shift update).",
      "left_open": ["Tue 3 Mar 09:00-09:45 exam (was Dr. Lee)"],
      "changes": [],
@@ -271,8 +279,8 @@ POST /app/v1/chat  {"text": "Chair 1 is broken on Tuesday"}
                     "cancel_emails": [...]}],
      "emails": [...], "emails_words": "..."}
 
-POST /app/v1/chat/confirm  {"proposal_id": "5e0c2a7d-...", "choices": {"u1": 0}}
-201 {"scheduled": true, "job_id": "...", "changes": [...], "words": "Chair 1 is unavailable Tuesday 3 Mar.", "emails": [...], ...}
+POST /app/v1/thread  {"text": "YES"}, then {"text": "1"} (the first new time for Anna Test's cleaning)
+request: {"scheduled": true, "job_id": "...", "changes": [...], "words": "Chair 1 is unavailable Tuesday 3 Mar.", "emails": [...], ...}
 ```
 
 While it lasts, placing never offers that resource then, and booking on it by hand is refused:
@@ -282,7 +290,7 @@ Other `status` values: `nothing_fits` (with `why`: e.g. "Saturday 19 Dec is outs
 15:00-17:00)", "no 45-minute gap on Tuesday 3 Mar 15:00-17:00: Chair 1 is taken 15:00-15:45, 16:00-16:45"),
 `not_found` ("Carla Test has no upcoming appointment to cancel."), `cant` (with `words` or `message`) and
 `not_understood` (with `message`). A standing rule ("Hana never works Fridays") is a request like any other: see
-**Rules** below. Each `chat` and `chat/answer` counts as one plain-English request.
+**Rules** below. Each message the model reads counts as one plain-English request; `YES`, `NO` and numbers don't.
 
 ### Adding to the business in chat (no forms)
 
@@ -293,26 +301,26 @@ what it means. One preview, one Confirm: nothing is added before it, and if the 
 added. A new staff member can be given work at once (they join the weeks already published).
 
 ```
-POST /app/v1/chat  {"text": "book Anna Test (mpakaobed90+test10@gmail.com) with Jon for a cleaning on Tuesday afternoon"}
-200 {"proposal_id": "...", "kind": "add", "status": "needs_answers",
+POST /app/v1/thread  {"text": "book Anna Test (mpakaobed90+test10@gmail.com) with Jon for a cleaning on Tuesday afternoon"}
+request: {"proposal_id": "...", "kind": "add", "status": "needs_answers",
      "questions": [{"id": "q1", "about": "Jon", "question": "Who is Jon? Nobody on your staff has that name.",
                     "options": ["Add Jon as a new staff member", "Dr. Lee", "Hana"]}]}
 
-POST /app/v1/chat/answer  {"proposal_id": "...", "answers": [{"question_id": "q1", "answer": "Add Jon as a new staff member"}]}
-200 {..., "status": "needs_answers",
+POST /app/v1/thread  {"text": "Add Jon as a new staff member"}       (or the button with that label)
+request: {..., "status": "needs_answers",
      "questions": [{"id": "q1", "about": "Jon", "question": "What does Jon do?", "options": ["dentist", "hygienist"]},
                    {"id": "q2", "about": "Jon", "question": "What is Jon's email address? Their shifts go to their own calendar; with no email they get no calendar invites.",
                     "options": ["No email"]}]}
 
-POST /app/v1/chat/answer  {"proposal_id": "...", "answers": [{"question_id": "q1", "answer": "hygienist"},
-                                                             {"question_id": "q2", "answer": "mpakaobed90+test13@gmail.com"}]}
-200 {..., "kind": "add", "status": "ready",
+POST /app/v1/thread  {"text": "hygienist"}        (the questions come one at a time)
+POST /app/v1/thread  {"text": "mpakaobed90+test13@gmail.com"}
+request: {..., "kind": "add", "status": "ready",
      "setup": ["Add Jon to your staff: hygienist; email mpakaobed90+test13@gmail.com: their shifts go to their calendar."],
      "words": "Add Jon to your staff: hygienist; email mpakaobed90+test13@gmail.com: their shifts go to their calendar. Book Anna Test for a cleaning: Cleaning with Jon, Tue 3 Mar 13:00-13:45, Chair 2 (Downtown) (as asked). Emails: Anna Test <mpakaobed90+test10@gmail.com> (invite); Jon <mpakaobed90+test13@gmail.com> (shift update).",
      "options": [...], ...}
 
-POST /app/v1/chat/confirm  {"proposal_id": "...", "option": 0}
-201 {..., "created": [{"kind": "staff", "id": "...", "name": "Jon", "ref": "jon"}],
+POST /app/v1/thread  {"text": "YES"}
+request: {..., "created": [{"kind": "staff", "id": "...", "name": "Jon", "ref": "jon"}],
      "words": "Add Jon to your staff: hygienist; email mpakaobed90+test13@gmail.com: their shifts go to their calendar. Cleaning with Jon, Tue 3 Mar 13:00-13:45, Chair 2 (Downtown)", ...}
 ```
 
@@ -322,15 +330,15 @@ address? (Or "No email": then they get no calendar invites.)" (asked again), and
 "Jon is already on your staff. If this is someone else, use their full name." On its own:
 
 ```
-POST /app/v1/chat  {"text": "add Jon as a hygienist"}          (then the email question, answered "No email")
-200 {"kind": "setup", "status": "ready", "setup": ["Add Jon to your staff: hygienist; no email: they get no calendar invites."],
+POST /app/v1/thread  {"text": "add Jon as a hygienist"}          (then the email question, answered "No email")
+request: {"kind": "setup", "status": "ready", "setup": ["Add Jon to your staff: hygienist; no email: they get no calendar invites."],
      "words": "Add Jon to your staff: hygienist; no email: they get no calendar invites. Nobody is emailed.", "emails": [], ...}
-POST /app/v1/chat/confirm  {"proposal_id": "..."}
-201 {"scheduled": false, "created": [{"kind": "staff", "name": "Jon", ...}], "words": "Add Jon to your staff: ...", "emails": [], ...}
+POST /app/v1/thread  {"text": "YES"}
+request: {"scheduled": false, "created": [{"kind": "staff", "name": "Jon", ...}], "words": "Add Jon to your staff: ...", "emails": [], ...}
 ```
 
-A role no rule mentions yet is said so ("trainer (new role: no rule mentions it yet)"). 409 `changed` on confirm:
-the staff changed since the preview (nothing was done).
+A role no rule mentions yet is said so ("trainer (new role: no rule mentions it yet)"). On YES, "Nothing was done" when
+the staff changed since the preview.
 
 **Changing a staff member** (`kind: "setup"`): a new email, no email, a new name, or a role ("is now a
 dentist", "also does exams", "no longer a trainee"). Real previews:
@@ -342,8 +350,8 @@ dentist", "also does exams", "no longer a trainee"). Real previews:
 "Mia is now a dentist"       -> "Mia's role: hygienist -> dentist. Changes: Tue 3 Mar 13:00 cleaning (Chair 1): Hana instead of Mia. Emails: Hana <mpakaobed90+test2@gmail.com> (shift update); Mia <mpakaobed90+test3@gmail.com> (shift update)."
 "Hana also does exams"       -> "Hana's role: hygienist -> hygienist, exams (exams: a new role, no rule mentions it yet). Nobody's work changes. Nobody is emailed."
 
-POST /app/v1/chat/confirm {"proposal_id": "..."}
-201 {"scheduled": true, "job_ids": ["..."], "changes": ["Tue 3 Mar 13:00 cleaning (Chair 1): Hana instead of Mia"],
+POST /app/v1/thread  {"text": "YES"}
+request: {"scheduled": true, "job_ids": ["..."], "changes": ["Tue 3 Mar 13:00 cleaning (Chair 1): Hana instead of Mia"],
      "emails": [...], "emails_words": "Emails: Hana <mpakaobed90+test2@gmail.com> (shift update); Mia <mpakaobed90+test3@gmail.com> (shift update)."}
 ```
 
@@ -360,16 +368,18 @@ now 30 minutes", "we also take cleanings on Saturdays", "no more cleanings on Tu
 What a new service is missing is asked, each question with options (typed text works too):
 
 ```
-POST /app/v1/chat  {"text": "add a new service: whitening"}
-200 {"kind": "setup", "status": "needs_answers", "questions": [
+POST /app/v1/thread  {"text": "add a new service: whitening"}
+request: {"kind": "setup", "status": "needs_answers", "questions": [
       {"id": "q1", "about": "whitening", "question": "How long is one whitening?", "options": ["30 minutes", "45 minutes", "60 minutes"]},
       {"id": "q2", "about": "whitening", "question": "When can a whitening be booked? (days and hours, e.g. Mon-Fri 09:00-17:00)", "options": ["Mon-Fri 13:00-17:00"]},
       {"id": "q3", "about": "whitening", "question": "Where is a whitening done?", "options": ["Chair 1", "Chair 2", "Any of them"]},
       {"id": "q4", "about": "whitening", "question": "Who does a whitening?", "options": ["dentist", "hygienist", "Anyone"]}]}
 
-POST /app/v1/chat/answer  {"proposal_id": "...", "answers": [{"question_id": "q1", "answer": "an hour"},
-    {"question_id": "q2", "answer": "Tue-Thu 2pm-6pm"}, {"question_id": "q3", "answer": "Chair 2"}, {"question_id": "q4", "answer": "Anyone"}]}
-200 {"kind": "setup", "status": "ready",
+POST /app/v1/thread  {"text": "an hour"}          (one question at a time, each with its options as buttons)
+POST /app/v1/thread  {"text": "Tue-Thu 2pm-6pm"}
+POST /app/v1/thread  {"text": "Chair 2"}
+POST /app/v1/thread  {"text": "Anyone"}
+request: {"kind": "setup", "status": "ready",
      "setup": ["Add a new service: whitening, bookable Tue-Thu 14:00-18:00, 60 min, in Chair 2, done by anyone on your staff."],
      "words": "Add a new service: whitening, bookable Tue-Thu 14:00-18:00, 60 min, in Chair 2, done by anyone on your staff. Nobody is emailed.", "emails": []}
 ```
@@ -396,13 +406,13 @@ new hours: `cant`, "Exam's new hours can't work the week of Mon 9 Mar: <the fact
 Fixes: <each tested by the solver>." (as for rules below) Other `cant` replies: "Nothing to change: cleaning already has that.", "That would leave cleaning
 with no days: removing a service or its hours altogether isn't possible in chat yet." Rooms the words don't name
 clearly are asked ("Where is a cleaning done?"); with several hours for one service and a change of when or where,
-"Which cleaning hours?" lists them plus "All of them". 409 `changed` on confirm: the hours (or the rules) changed
-since the preview; nothing was done.
+"Which cleaning hours?" lists them plus "All of them". On YES, "Nothing was done" when the hours (or the rules) changed
+since the preview.
 
 **Rules** (`kind: "setup"`, a `rules` change): a standing rule, a change to one, or dropping one, in plain words
 ("Hana doesn't work Tuesdays", "Dr. Lee now works Fridays too", "nobody works more than 2 Saturdays a month",
 "drop the Saturday limit"). The rules translator (the same one as `POST /app/v1/rules/describe`) writes the rules
-against the current ones; its questions are asked in the chat (answer with `/chat/answer` as usual). Who does a
+against the current ones; its questions are asked in the thread and answered there as usual. Who does a
 service is said the same way as its hours: "cleanings are now done by dentists" replaces the service's own "needs a
 <role>" rules ("anyone can do cleanings": they are removed). The preview lists the rules added and removed in the
 rules screen's words, then what that does to the published weeks starting after today, exactly as for fixed hours
@@ -438,13 +448,13 @@ as it is now is worded "keep <rule> as it is (don't add this change)"):
 
 Other `cant` replies: "Nothing to change: your rules already say that.", "Nothing to change: cleaning is already
 done by a dentist.", and what the rule blocks can't express ("Nothing to change: Cognex can't keep this as a rule
-(...)"). 409 `changed` on confirm: the rules changed
-since the preview; nothing was done.
+(...)"). On YES, "Nothing was done" when the rules changed
+since the preview.
 
 ### Resources, customers and removals in chat
 
-Everything on the setup screens works in chat too, previewed the same way (one preview, YES or Confirm; 409
-`changed` when the item changed since the preview):
+Everything on the setup screens works in chat too, previewed the same way (one preview, then YES; "Nothing was done"
+when the item changed since the preview):
 
 | said | preview (real replies from the tests) |
 |---|---|
@@ -460,8 +470,8 @@ A customer isn't removed in chat (their bookings and history stay theirs).
 
 ### The thread (one conversation)
 
-The chat as one conversation, read the way a text thread is read. Everything above works through it, with the
-same checks, previews and confirms; `POST /app/v1/chat` and friends keep working.
+The chat as one conversation, read the way a text thread is read. It is the only chat: everything above works
+through it, with the same checks, previews and confirms.
 
 ```
 POST /app/v1/thread  {"text": "book Anna Test for a cleaning on Tuesday afternoon"}
@@ -470,9 +480,9 @@ POST /app/v1/thread  {"text": "book Anna Test for a cleaning on Tuesday afternoo
                    "text": "Book Anna Test for a cleaning: Cleaning with Hana, Tue 3 Mar 13:00-13:45, Chair 1 (Downtown). Emails: ...
 Other times: 2) ...; 3) ...",
                    "buttons": [{"label": "Yes", "reply": "YES"}, {"label": "Cleaning with Hana, Tue 3 Mar 13:45-14:30, ...", "reply": "2"}, ..., {"label": "No", "reply": "NO"}]}],
-     "request": {...the same view POST /chat returns...}}
+     "request": {...the request's view, as in the examples above...}}
 GET    /app/v1/thread?limit=50[&before=<seq>]   -> {"messages": [... oldest first], "next_before": <seq> | null}
-DELETE /app/v1/thread                           -> {"deleted": N}   (the requests stay in the chat history)
+DELETE /app/v1/thread                           -> {"deleted": N, "requests": M}   (the messages, and the requests behind them)
 ```
 
 A button sends its `reply` as the next message. Every Cognex message also has `sms`: the same message as a text
@@ -537,24 +547,12 @@ it is never applied to an older message; Cognex asks: "Yes to which? 1) Cara Tes
 declined Tue 3 Mar ...", and the number decides. A calendar update in progress keeps the item waiting ("reply YES
 again in a moment").
 
-### Chat history
+### Keeping and deleting the conversation
 
-Every request is kept (text, questions and answers, the latest reply) until the owner deletes it or their account.
-A request can be confirmed for a day after it was made (`open`). `source` is `owner` (typed in chat) or `calendar` (a staff member's
-declined shift, section 11). A 404 `not_found` on deleting one: no such conversation.
-
-```
-GET /app/v1/chat/history?limit=30            (newest first, limit 1-100; next page: &before=<next_before>)
-200 {"conversations": [
-  {"id": "...", "created_at": "2026-03-01T13:00:02+00:00", "text": "book Ben Test for a cleaning on Tuesday afternoon",
-   "source": "owner", "answers": [{"question": "What is Ben Test's email address? ...", "answer": "..."}],
-   "reply": {"status": "ready", "kind": "add", "words": "Book Ben Test for a cleaning: Cleaning with Hana, Tue 3 Mar 13:00-13:45, ..."},
-   "confirmed_at": "2026-03-01T13:00:09+00:00", "open": false}, ...],
- "next_before": null}
-
-DELETE /app/v1/chat/history/{id}   -> {"deleted": 1}      (it can't be confirmed any more)
-DELETE /app/v1/chat/history        -> {"deleted": 12}
-```
+The thread (its messages, and the requests behind them: text, questions and answers, the latest reply) is kept
+until the owner deletes it (`DELETE /app/v1/thread`) or their account; nothing is deleted by itself. A request can be
+confirmed for a day after it was made. `DELETE /app/v1/thread` deletes every message and every request behind them,
+so none can be confirmed any more; what needs the owner is posted again on the next `GET /thread`.
 
 What the model reads: the business's types, staff, resources, known customers by name (a customer's email only
 when the owner's own words contain it), upcoming appointments, and the text. Nothing else is sent anywhere.
@@ -854,7 +852,7 @@ POST /app/v1/actions/265bd853-.../confirm {"choices": {"u1": 0}}        (0-2: a 
        "words": "Hana is out Tuesday 3 Mar (13:00-13:45). Can't be covered: Anna Test's cleaning on Tue 3 Mar 13:00 (no hygienist free); new time: Cleaning with Hana, Tue 3 Mar 13:45-14:30, Chair 1 (Downtown). Anna Test's cleaning on Tue 3 Mar 13:00: moved to Cleaning with Hana, Tue 3 Mar 13:45-14:30, Chair 1 (Downtown). Emails: Anna Test <mpakaobed90+test10@gmail.com> (update: new time); Hana <mpakaobed90+test2@gmail.com> (shift update).", ...}]}
 ```
 
-Without a choice: 400 `choose`. The request also shows in the chat history with `"source": "calendar"`.
+Without a choice: 400 `choose`. It is also posted in the thread, where YES and the numbers work the same way (section 6).
 
 ### Edits the owner makes in Google Calendar
 
@@ -937,6 +935,6 @@ arriving in a real inbox. 409 `changed` when the booking changed since (nothing 
 
 ## Limits
 
-- Plain-English requests (rules describe/answer, chat/answer): 100 per business per day (its own date). `GET /me`
+- Plain-English requests (rules describe/answer, thread messages the model reads): 100 per business per day (its own date). `GET /me`
   -> `ai_today`. Over: 429 `ai_limit`.
 - Placing searches at most 31 days at once.

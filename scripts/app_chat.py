@@ -3,7 +3,9 @@
 
     python scripts/app_chat.py [BASE] [--cancel] [--week YYYY-MM-DD]
 
-Runs on the test clinic of scripts/app_acceptance.py (its published schedule for next week, cleanings bookable
+Everything is said in the thread (POST /app/v1/thread, the only chat) and confirmed by replying there: YES, a
+number for another time, a number per appointment that needs a new time. Runs on the test clinic of
+scripts/app_acceptance.py (its published schedule for next week, cleanings bookable
 Mon-Fri 15:00-17:00: run scripts/app_place.py once first), as APP_TEST_SESSION from .env (never printed).
 Customers are only the owner's own +test addresses, so every email lands in the owner's inbox. Every step happens
 Monday-Thursday of one week (--week, its Monday; default next Monday: pick one with no holiday then), and every
@@ -59,23 +61,35 @@ def main() -> int:
         results.append(bool(cond))
         print(f"[{'PASS' if cond else 'FAIL'}] {name}" + (f": {detail}" if detail else ""), flush=True)
 
+    def post(text):
+        st, out = api("POST", "/app/v1/thread", {"text": text})
+        m = (out.get("messages") or [{}])[-1]
+        print(f"\n> {text}\n  cognex: {m.get('text')}")
+        return st, m, out.get("request") or {}
+
     def say(text):
         t0 = time.monotonic()
-        st, out = api("POST", "/app/v1/chat", {"text": text})
-        print(f"\n> {text}\n  ({time.monotonic() - t0:.1f} s) {out.get('status')}: {out.get('words') or out.get('message')}")
+        st, m, out = post(text)
+        print(f"  ({time.monotonic() - t0:.1f} s) {out.get('status')}")
         for q in out.get("questions", []):
             print(f"  asked: {q['question']} {q.get('options') or ''}")
         for w in out.get("why", []) or []:
             print(f"  why: {w}")
-        for i, o in enumerate(out.get("options", [])[1:], 1):
-            print(f"  alt {i}: {o['words']}" + (f" ({o['note']})" if o.get("note") else ""))
         return st, out
 
-    def go(out, **body):
-        st, done = api("POST", "/app/v1/chat/confirm", {"proposal_id": out["proposal_id"], **body})
-        job = wait(api, done["job_id"]) if st == 201 and done.get("job_id") else {}
-        print(f"  confirmed: HTTP {st}; emails: {done.get('emails_words')}; notified: {job.get('notified')}")
-        return st, done, job
+    def go(out, option=0, choices=None):
+        """YES (or the option's number), then a number for each appointment that needs a new time."""
+        st, m, done = post("YES" if option == 0 else str(option + 1))
+        unc = {u["ref"]: u for u in out.get("uncovered") or [] if not u.get("shift")}
+        for ref in [r for r in (choices or {}) if r in unc][:10]:
+            if not m.get("open"):
+                break
+            c, n = choices[ref], len(unc[ref].get("options") or [])
+            st, m, done = post(str(c + 1 if isinstance(c, int) else n + 1))
+        ok_ = st == 200 and (m.get("text") or "").startswith("Done.")
+        job = wait(api, done["job_id"]) if ok_ and done.get("job_id") else {}
+        print(f"  confirmed: {'yes' if ok_ else 'NO'}; emails: {done.get('emails_words')}; notified: {job.get('notified')}")
+        return (201 if ok_ else 409), done, job
 
     rooms = api("GET", "/app/v1/rooms")[1]["rooms"]
     if not any(r["name"] == "Downtown 1" for r in rooms):

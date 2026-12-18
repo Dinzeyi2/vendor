@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from app.enduser import place as P
 from app.main import app
+import chat_calls as CC
 from test_enduser import FakeGoogle, auth, database_url, fake, sign_in  # noqa: F401  (fixtures)
 from test_enduser_m2 import WEEK, FakeCalendar, blocks, cal, model_says  # noqa: F401
 from test_enduser_appts import wait_job
@@ -105,8 +106,7 @@ def test_the_translators_questions_are_asked_in_the_chat(fake, cal, monkeypatch)
                                 "days": ["SA"], "quote": "limit Saturdays"})][len(seen) - 1]
     from app.scheduling import translate as T
     monkeypatch.setattr(T, "ask_claude", fake_model)
-    r = client.post("/app/v1/chat/answer", headers=h, json={
-        "proposal_id": out["proposal_id"], "answers": [{"question_id": out["questions"][0]["id"], "answer": "2"}]})
+    r = CC.answer(h, out["proposal_id"], [{"question_id": out["questions"][0]["id"], "answer": "2"}])
     assert r.status_code == 200, r.text
     out = r.json()
     assert out["status"] == "ready" and "How many Saturdays a month at most?" in seen[1] and "2" in seen[1], out

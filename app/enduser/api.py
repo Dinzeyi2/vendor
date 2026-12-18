@@ -228,7 +228,7 @@ def ai_today(business_id: uuid.UUID) -> Dict[str, Any]:
 
 
 def ai_call(business_id: uuid.UUID) -> None:
-    """Counts one plain-English request (rules describe/answer, chat/answer) before the model is asked; over the
+    """Counts one plain-English request (rules describe/answer, a thread message the model reads) before the model is asked; over the
     business's daily limit: 429 ai_limit, and nothing is asked."""
     t = ai_today(business_id)
     if _db(store.ai_take, business_id, t["day"], t["limit"]) is None:

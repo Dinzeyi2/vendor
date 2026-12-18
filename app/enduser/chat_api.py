@@ -1,8 +1,5 @@
-"""Appointments and absences in plain English (APP_PLAN.md section 7, step C): the endpoints.
-
-    POST /app/v1/chat {text}                      -> a proposal in words, questions, or why nothing fits
-    POST /app/v1/chat/answer {proposal_id, answers}
-    POST /app/v1/chat/confirm {proposal_id, option, choices}
+"""Appointments, absences and changes to the business in plain English (APP_PLAN.md section 7, step C): what the
+thread (thread.py, POST /app/v1/thread, the only chat) does with a request.
 
 chat.py reads the text into a request; this module works out exactly what would change, without changing
 anything, and the owner confirms:
@@ -25,8 +22,7 @@ import uuid
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
-from fastapi import Depends, Query
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi import Depends
 
 from app.enduser import absences as AB
 from app.enduser import appointments_api as A
@@ -1150,117 +1146,9 @@ def _propose(bid: uuid.UUID, setup, ctx: Dict[str, Any], interp: Dict[str, Any],
     return interp, prop
 
 
-class ChatIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    text: str = Field(min_length=1, max_length=2000)
-
-
-@router.post("/chat")
-def chat(body: ChatIn, who: Dict[str, Any] = Depends(signed_in)):
-    """Plain English -> what would change, in words, with who will be emailed (or questions, or why nothing fits).
-    Nothing changes until /chat/confirm."""
-    bid = who["business_id"]
-    ctx, interp, prop = _run(bid, body.text, [])
-    pid = _db(store.new_proposal, bid, "chat", {"text": body.text, "context": ctx, "answers": []},
-              {"interpret": interp, "proposal": prop})
-    return _view(pid, interp, prop)
-
-
-class ChatAnswer(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    question_id: str = Field(max_length=20)
-    answer: str = Field(min_length=1, max_length=500)
-
-
-class ChatAnswersIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    proposal_id: str
-    answers: List[ChatAnswer] = Field(min_length=1, max_length=10)
-
-
-@router.post("/chat/answer")
-def chat_answer(body: ChatAnswersIn, who: Dict[str, Any] = Depends(signed_in)):
-    """Answers to the proposal's questions; returns the updated proposal (same id)."""
-    bid = who["business_id"]
-    p = _db(store.proposal, bid, _id(body.proposal_id), "chat")
-    if p is None:
-        raise AppError(404, "not_found", "this request has expired; ask again")
-    asked = {q["id"]: q for q in p["result"]["interpret"].get("questions", [])}
-    unknown = [a.question_id for a in body.answers if a.question_id not in asked]
-    if unknown:
-        raise AppError(400, "invalid_input", f"no question {unknown[0]} in this request")
-    req = dict(p["request"])
-    req["answers"] = req.get("answers", []) + [{"question": asked[a.question_id]["question"], "answer": a.answer,
-                                                **({"about": asked[a.question_id]["about"]}
-                                                   if asked[a.question_id].get("about") else {})}
-                                               for a in body.answers]
-    _, interp, prop = _run(bid, req["text"], req["answers"], req["context"])
-    _db(store.update_proposal, p["id"], req, {"interpret": interp, "proposal": prop})
-    return _view(p["id"], interp, prop)
-
-
-def _conversation(p: Dict[str, Any], now: datetime) -> Dict[str, Any]:
-    """One request in the chat history: what the owner wrote, the questions and their answers, the latest reply."""
-    interp, prop = p["result"].get("interpret") or {}, p["result"].get("proposal")
-    view = _view(p["id"], interp, prop) if interp.get("request") is not None else {}
-    questions = view.get("questions") or []
-    return {"id": str(p["id"]), "created_at": p["created_at"].isoformat(), "text": p["request"].get("text", ""),
-            "source": p["request"].get("source", "owner"),
-            "answers": [{"question": a["question"], "answer": a["answer"]} for a in p["request"].get("answers", [])],
-            "reply": {"status": view.get("status"), "kind": view.get("kind"),
-                      "words": view.get("words") or view.get("message") or " ".join(q["question"] for q in questions),
-                      **({"questions": questions} if questions else {})},
-            "confirmed_at": p["used_at"].isoformat() if p["used_at"] else None,
-            "open": p["used_at"] is None and p["expires_at"] > now}
-
-
-@router.get("/chat/history")
-def chat_history(limit: int = Query(30, ge=1, le=100), before: Optional[str] = None,
-                 who: Dict[str, Any] = Depends(signed_in)):
-    """The owner's plain-English requests, newest first: the text, questions and answers, the latest reply, whether
-    it was confirmed, and whether it can still be confirmed (`open`). Kept until the owner deletes them. `before`:
-    the `next_before` of the previous page."""
-    try:
-        cut = datetime.fromisoformat(before) if before else None
-    except ValueError:
-        raise AppError(400, "invalid_input", "before must be a time from next_before") from None
-    rows = _db(store.proposals, who["business_id"], "chat", limit, cut)
-    now = datetime.now(rows[0]["expires_at"].tzinfo) if rows else datetime.now()
-    out = [_conversation(p, now) for p in rows]
-    return {"conversations": out, "next_before": out[-1]["created_at"] if len(out) == limit else None}
-
-
-@router.delete("/chat/history/{conversation_id}")
-def delete_conversation(conversation_id: str, who: Dict[str, Any] = Depends(signed_in)):
-    """Deletes one request from the history (it can no longer be confirmed)."""
-    if not _db(store.delete_proposals, who["business_id"], "chat", _id(conversation_id)):
-        raise AppError(404, "not_found", "no such conversation")
-    return {"deleted": 1}
-
-
-@router.delete("/chat/history")
-def delete_chat_history(who: Dict[str, Any] = Depends(signed_in)):
-    """Deletes the whole chat history."""
-    return {"deleted": _db(store.delete_proposals, who["business_id"], "chat")}
-
-
-class ChatConfirm(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    proposal_id: str
-    option: int = Field(0, ge=0, le=2)
-    choices: Dict[str, Union[int, str]] = Field(default_factory=dict)
-
-
-@router.post("/chat/confirm", status_code=201)
-def chat_confirm(body: ChatConfirm, who: Dict[str, Any] = Depends(signed_in)):
-    """Does what the proposal says. add/move: `option` (0 = the pick, 1-2 the alternatives). absence: `choices`,
-    one per appointment that can't be covered: {"u1": 0-2 (a new time) or "cancel"}."""
-    return confirm_proposal(who["business_id"], _id(body.proposal_id), body.option, body.choices)
-
-
 def confirm_proposal(bid: uuid.UUID, pid: uuid.UUID, option: int = 0,
                      choices: Optional[Dict[str, Union[int, str]]] = None) -> Dict[str, Any]:
-    """Confirms a chat proposal (the route, and the automations through the very same path). What it adds to the
+    """Confirms a chat proposal (a YES in the thread, and the automations through the very same path). What it adds to the
     business (a new staff member) is created first, exactly as previewed; if the request itself then fails,
     that is undone, so nothing is half done."""
     choices = choices or {}

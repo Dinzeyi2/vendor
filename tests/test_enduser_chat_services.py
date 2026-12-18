@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from app.enduser import chat as C
 from app.enduser import place as P
 from app.main import app
+import chat_calls as CC
 from test_enduser import FakeGoogle, auth, database_url, fake, sign_in  # noqa: F401  (fixtures)
 from test_enduser_m2 import WEEK, FakeCalendar, cal, model_says, publish  # noqa: F401
 from test_enduser_appts import wait_job
@@ -33,8 +34,7 @@ def svc(op, **kw):
 def answer(h, monkeypatch, out, model, **by_question):
     model_says(monkeypatch, model)
     qs = {q["question"]: q["id"] for q in out["questions"]}
-    r = client.post("/app/v1/chat/answer", headers=h, json={
-        "proposal_id": out["proposal_id"], "answers": [{"question_id": qs[q], "answer": a} for q, a in by_question.items()]})
+    r = CC.answer(h, out["proposal_id"], [{"question_id": qs[q], "answer": a} for q, a in by_question.items()])
     assert r.status_code == 200, r.text
     return r.json()
 

@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from app.enduser import place as P
 from app.enduser import store
 from app.main import app
+import chat_calls as CC
 from test_enduser import FakeGoogle, auth, database_url, fake, sign_in  # noqa: F401  (fixtures)
 from test_enduser_m2 import WEEK, FakeCalendar, cal, model_says, publish  # noqa: F401
 from test_enduser_appts import wait_job
@@ -30,8 +31,8 @@ def answer(h, monkeypatch, out, raw, *pairs):
     """Answers questions by their text (the ids are per reply)."""
     by_text = {q["question"]: q["id"] for q in out["questions"]}
     model_says(monkeypatch, raw)
-    r = client.post("/app/v1/chat/answer", headers=h, json={"proposal_id": out["proposal_id"], "answers": [
-        {"question_id": by_text[q], "answer": a} for q, a in pairs]})
+    r = CC.answer(h, out["proposal_id"], [
+        {"question_id": by_text[q], "answer": a} for q, a in pairs])
     assert r.status_code == 200, r.text
     return r.json()
 
