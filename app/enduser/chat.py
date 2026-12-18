@@ -1156,7 +1156,7 @@ def _edit_service(ctx: Dict[str, Any], t: str, raw: Dict[str, Any], answers: Lis
 def read(ctx: Dict[str, Any], text: str, answers: List[Dict[str, str]], history: Optional[List[str]] = None,
          ask: Optional[T.Ask] = None, kind: Optional[str] = None) -> Dict[str, Any]:
     """The model's reading of a request (its words and the answers so far, or a message after the conversation).
-    `kind`: what the request already is, when these are answers to Cognex's questions about it."""
+    `kind`: what the request already is, when these are answers to Cognex's questions about it (only then)."""
     system = SYSTEM.replace("{today}", datetime.fromisoformat(ctx["today"]).strftime("%A %d %B %Y"))
     messages = [{"role": "user", "content": user_message(ctx, text, answers, history)}]
     raw = (ask or T.ask_claude)(system, messages, schema(ctx, kind), TIMEOUT_S)
@@ -1175,10 +1175,10 @@ def interpret(ctx: Dict[str, Any], text: str, answers: Optional[List[Dict[str, s
     raw = read(ctx, text, [] if history else answers, history, ask, None if history else kind)
     if then is not None:
         said, said_answers = then(raw)
-        if (said, said_answers) != (text, []):    # it continues the open request: read again as a whole (its words
-            raw = read(ctx, said, said_answers, None, ask, kind)   # and every answer, as the same kind of request),
-        text, answers = said, said_answers        # so an answer such as "Add Zara as a new staff member" never
-                                                  # replaces what was asked for
+        if kind and (said, said_answers) != (text, []):   # it answers the open request's questions: read again as
+            raw = read(ctx, said, said_answers, None, ask, kind)   # a whole (its words and every answer), as the same
+        text, answers = said, said_answers        # kind, so "Add Zara as a new staff member" never replaces what was
+                                                  # asked for (a change to a ready proposal keeps the first reading)
     out = check(ctx, raw, text, answers)
     out["model"] = {k: v for k, v in raw.items() if v not in ("", [], None)}
     return out

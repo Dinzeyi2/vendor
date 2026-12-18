@@ -48,7 +48,7 @@ def test_a_correction_before_yes_and_her_afterwards(fake, cal, monkeypatch):  # 
     assert m["open"] and req["status"] == "ready" and "Tue 3 Mar 13:00" in m["text"], m
     # "actually make it 4pm": the same request, worked out again (the model reads the conversation)
     later = {**first, "earliest_time": "16:00", "continues": True}
-    m2, req2 = send(h, monkeypatch, "actually make it 4pm", later, later)   # read with the thread, then as a whole
+    m2, req2 = send(h, monkeypatch, "actually make it 4pm", later)   # a change to a ready proposal: one reading
     assert req2["proposal_id"] == req["proposal_id"] and "Tue 3 Mar 16:00" in m2["text"], m2
     m3, done = send(h, monkeypatch, "YES")                                         # no model call
     assert m3["text"].startswith("Done.") and not m3["open"], m3
@@ -77,7 +77,8 @@ def test_a_question_is_answered_in_the_thread_and_no_drops_it(fake, cal, monkeyp
                from_day="2026-03-03", to_day="2026-03-03", day_part="afternoon")
     m, req = send(h, monkeypatch, "book Ben Test for a cleaning on Tuesday afternoon", ask)
     assert m["text"] == "What is Ben Test's email address? (The invite goes there.)" and m["open"], m
-    m2, req2 = send(h, monkeypatch, BEN, {**ask, "continues": True}, {**ask, "new_customer_email": BEN})
+    m2, req2 = send(h, monkeypatch, BEN, {**ask, "continues": True},   # an answer: read with the thread, then
+                    {**ask, "new_customer_email": BEN})                    # as a whole
     assert req2["proposal_id"] == req["proposal_id"] and req2["status"] == "ready", m2
     m3, _ = send(h, monkeypatch, "no")
     assert m3["text"] == "OK, nothing changed." and appts(h, "2026-03-03") == set()
