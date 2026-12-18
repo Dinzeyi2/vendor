@@ -441,6 +441,44 @@ done by a dentist.", and what the rule blocks can't express ("Nothing to change:
 (...)"). 409 `changed` on confirm: the rules changed
 since the preview; nothing was done.
 
+### The thread (one conversation)
+
+The chat as one conversation, read the way a text thread is read. Everything above works through it, with the
+same checks, previews and confirms; `POST /app/v1/chat` and friends keep working.
+
+```
+POST /app/v1/thread  {"text": "book Anna Test for a cleaning on Tuesday afternoon"}
+200 {"messages": [{"id": "...", "seq": 41, "role": "owner", "text": "book Anna Test ...", "buttons": [], "open": false, ...},
+                  {"id": "...", "seq": 42, "role": "cognex", "open": true, "proposal_id": "...",
+                   "text": "Book Anna Test for a cleaning: Cleaning with Hana, Tue 3 Mar 13:00-13:45, Chair 1 (Downtown). Emails: ...
+Other times: 2) ...; 3) ...",
+                   "buttons": [{"label": "Yes", "reply": "YES"}, {"label": "Cleaning with Hana, Tue 3 Mar 13:45-14:30, ...", "reply": "2"}, ..., {"label": "No", "reply": "NO"}]}],
+     "request": {...the same view POST /chat returns...}}
+GET    /app/v1/thread?limit=50[&before=<seq>]   -> {"messages": [... oldest first], "next_before": <seq> | null}
+DELETE /app/v1/thread                           -> {"deleted": N}   (the requests stay in the chat history)
+```
+
+A button sends its `reply` as the next message. What the owner writes is one of:
+
+- **A short reply to the open message** (the one with `open: true`), read without the model and not counted toward
+  the daily limit: `YES` (also ok, sure, confirm...) does what it proposes, `NO` drops it ("OK, nothing changed."),
+  `2`/`3` takes that other time, a number answers a question with that option. An absence whose appointments need
+  a new time asks for each one: "Anna Test's cleaning on Tue 3 Mar 13:00 can't stay as it is (no hygienist free).
+  Choose: 1) ... 2) ... 3) ... 4) Cancel it".
+- **A continuation** of the open request: its question answered in words, or a change ("actually make it 4pm",
+  "no, Friday", "with Jon instead"). The same request is worked out again; nobody is emailed until YES.
+- **A new request**, read with the conversation so far (the last 10 messages of the last 24 hours, and what each
+  reply was about): "move her to Thursday" after Anna's booking moves Anna's appointment; "actually make it 4pm"
+  right after "Done." moves that booking (the customer gets one update); "book her again, same time next week".
+  "her", "it", "that one" point only at what the thread talked about; otherwise: "Who do you mean?".
+
+Real thread from the tests: "book Anna Test for a cleaning on Tuesday afternoon" -> "Book Anna Test for a cleaning:
+Cleaning with Hana, Tue 3 Mar 13:00-13:45 ..."; "actually make it 4pm" -> "... Tue 3 Mar 16:00-16:45 ..."; "YES" ->
+"Done. Cleaning with Hana, Tue 3 Mar 16:00-16:45, Chair 1 (Downtown) Emails: ..."; "move her to Thursday" -> "Move
+Anna Test's cleaning on Tue 3 Mar 16:00 to Cleaning with Hana, Thu 5 Mar 13:00-13:45 ..."; "2" -> "Done. ... Thu 5 Mar
+13:45-14:30 ...". The model sees a customer's email only when the owner wrote it (Cognex's own messages are shown
+to it with addresses removed).
+
 ### Chat history
 
 Every request is kept (text, questions and answers, the latest reply) until the owner deletes it or their account.
