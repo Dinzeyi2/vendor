@@ -475,7 +475,25 @@ GET    /app/v1/thread?limit=50[&before=<seq>]   -> {"messages": [... oldest firs
 DELETE /app/v1/thread                           -> {"deleted": N}   (the requests stay in the chat history)
 ```
 
-A button sends its `reply` as the next message. What the owner writes is one of:
+A button sends its `reply` as the next message. Every Cognex message also has `sms`: the same message as a text
+message (SMS comes later), at most 320 characters: who is emailed as a count ("2 emailed"), no addresses, a time
+without its end, the choices numbered and the replies named; the replies work exactly as typed. Real ones from the
+tests:
+
+```
+"Book Ben Test for a cleaning: Cleaning with Hana, Tue 3 Mar 13:00, Chair 1. 2 emailed.
+2) Cleaning with Hana, Tue 3 Mar 13:45, Chair 1
+3) Cleaning with Hana, Tue 3 Mar 14:30, Chair 1
+Reply YES, 2/3 or NO"
+"Anna Test declined Tue 3 Mar 13:00 cleaning. Free it (Anna Test isn't emailed) and offer it to Ben Test?
+Reply YES or NO"
+"Yes to which?
+1) Cara Test declined Wed 4 Mar
+2) Anna Test declined Tue 3 Mar
+Reply 1-2"
+```
+
+What the owner writes is one of:
 
 - **A short reply to the open message** (the one with `open: true`), read without the model and not counted toward
   the daily limit: `YES` (also ok, sure, confirm...) does what it proposes, `NO` drops it ("OK, nothing changed."),

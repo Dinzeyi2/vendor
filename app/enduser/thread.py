@@ -20,6 +20,9 @@ be scheduled with the solver's tested fixes [1] [2], published weeks following o
 by side; a short reply answers only the newest message, and only when nothing else arrived beside it since the
 owner last wrote, else Cognex asks "Yes to which? 1) ... 2) ...". A reply goes through the item's own action
 (/actions/{id}/confirm|dismiss, /future/apply, /appointments/{id}/staff); an item handled elsewhere is closed here.
+
+Every Cognex message also carries `sms`: the same message as a text message (at most SMS_MAX characters: who is
+emailed as a count, no addresses, the choices numbered, the replies said: "Reply YES, 2/3 or NO").
 """
 import hashlib
 import json
@@ -57,8 +60,62 @@ def _norm(t: str) -> str:
 
 def _public(m: Dict[str, Any]) -> Dict[str, Any]:
     return {"id": str(m["id"]), "seq": m["seq"], "role": m["role"], "text": m["text"], "buttons": m["buttons"],
+            **({"sms": sms(m["text"], m["buttons"])} if m["role"] == "cognex" else {}),
             "open": m["state"] == "open", "created_at": m["created_at"].isoformat(),
             **({"proposal_id": str(m["proposal_id"])} if m.get("proposal_id") else {})}
+
+
+# -- the short form (SMS) -----------------------------------------------------------------------------------------
+SMS_MAX = 320
+_EMAILS = re.compile(r"\s*Emails: [^\n]*?(?=\n|$)")
+_ADDR = re.compile(r"\s*<[^<>@\s]+@[^<>\s]+>")
+
+
+def _tight(s: str) -> str:
+    """Words a text message can do without: addresses, the room's place in brackets, a time's end."""
+    s = _ADDR.sub("", s)
+    s = re.sub(r" \([A-Z][\w'-]*(?: [A-Z][\w'-]*)*\)(?=[,.;\n]|$)", "", s)   # "Chair 1 (Downtown)" -> "Chair 1"
+    s = re.sub(r"(\d\d:\d\d)-\d\d:\d\d", r"\1", s)                      # "13:00-13:45" -> "13:00"
+    return " ".join(s.split(" ")).strip()
+
+
+def _cut(s: str, n: int) -> str:
+    if len(s) <= n:
+        return s
+    return s[:max(n - 1, 0)].rsplit(" ", 1)[0].rstrip(" ,.;:(") + "…"
+
+
+def sms(text: str, buttons: List[Dict[str, str]]) -> str:
+    """The message as a text message (SMS-ready, at most SMS_MAX characters): who is emailed as a count, no
+    addresses, the choices numbered and the replies said ("YES", "NO", "1-3"). What a reply means is the same as
+    in the thread: a short reply is read without the model."""
+    emails = _EMAILS.search(text)
+    n = len(re.findall(r"\(([a-z][^()]*)\)", emails.group(0))) if emails else 0
+    body = _EMAILS.sub("", text)
+    body = body.split("\nOther times:")[0]
+    lines = [ln for ln in body.split("\n") if not re.match(r"^\d+\) ", ln)]   # numbered lines come from buttons
+    main = _tight(" ".join(ln.strip() for ln in lines if ln.strip()))
+    if n:
+        main += f" ({n} emailed)" if not main.endswith(".") else f" {n} emailed."
+    replies = [b for b in buttons or [] if b.get("reply")]
+    nums = [b for b in replies if b["reply"].isdigit()]
+    yes = any(b["reply"] == "YES" for b in replies)
+    no = any(b["reply"] == "NO" for b in replies)
+    opts = [f"{b['reply']}) {_tight(b['label'])}" for b in nums]
+    said = (["YES"] if yes else []) + ([f"1-{len(nums)}" if len(nums) > 1 and nums[0]["reply"] == "1" else
+                                        "/".join(b["reply"] for b in nums)] if nums else []) + (["NO"] if no else [])
+    ask = ("Reply " + " or ".join([", ".join(said[:-1]), said[-1]] if len(said) > 1 else said)) if said else ""
+    links = [b for b in buttons or [] if b.get("link")]
+    if links and not said:
+        ask = "Open the app to " + links[0]["label"][:1].lower() + links[0]["label"][1:] + "."
+    out_opts = "\n".join(opts)
+    room = SMS_MAX - len(ask) - (len(out_opts) + 1 if out_opts else 0) - 1
+    if room < 60 and opts:                                                  # long choices: shortened first
+        per = max((SMS_MAX - len(ask) - 61) // len(opts) - 1, 12)
+        out_opts = "\n".join(_cut(o, per) for o in opts)
+        room = SMS_MAX - len(ask) - len(out_opts) - 2
+    parts = [_cut(main, room)] + ([out_opts] if out_opts else []) + ([ask] if ask else [])
+    return "\n".join(p for p in parts if p)[:SMS_MAX]
 
 
 # -- what a message was about, kept by stable refs (the model's ids are per request) ----------------------------
