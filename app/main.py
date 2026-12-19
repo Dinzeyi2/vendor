@@ -350,8 +350,10 @@ def admin_chat_interpret(body: Dict[str, Any] = Body(...)):
                     {"question": o.get("question") or "(the owner adds)", "answer": text}]
             return text, []
         return chat.interpret(ctx, text, [], history=history, then=then)
-    except T.TranslatorUnavailable as exc:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from None
+    except T.TranslatorUnavailable as exc:   # the operator sees the model's own error, when there was one
+        why = T.LAST_ERROR.get()
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
+                            detail=str(exc) + (f" ({why})" if why else "")) from None
     except (KeyError, TypeError, ValueError) as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=f"bad context: {exc}") from None
 
