@@ -149,3 +149,33 @@ def test_the_thread_lists_and_forgets(fake, cal, monkeypatch):  # noqa: F811
     for path in ("/app/v1/chat", "/app/v1/chat/answer", "/app/v1/chat/confirm"):
         assert client.post(path, headers=h, json={}).status_code in (404, 405), path
     assert client.get("/app/v1/chat/history", headers=h).status_code in (404, 405)
+
+
+def test_a_model_error_never_kills_the_thread(fake, cal, monkeypatch):  # noqa: F811
+    """The model refuses the conversation (a 400 because of something in it): the message is read again without
+    it; when even that fails, Cognex says sorry and the next message works. Each message counts once."""
+    from app.scheduling import translate as T
+    h, staff, rooms = clinic(fake, cal, monkeypatch)
+    send(h, monkeypatch, "hello", says(kind="other"))
+    used = client.get("/app/v1/me", headers=h).json()["ai_today"]["used"]
+    seen = []
+
+    def model(system, messages, schema, timeout):    # rejects any request that carries the conversation
+        with_history = "Owner: hello" in messages[0]["content"]
+        seen.append(with_history)
+        return None if with_history else says(type="cleaning", customer="new", customer_words="Ben Test",
+                                              new_customer_name="Ben Test", new_customer_email=BEN,
+                                              from_day="2026-03-03", to_day="2026-03-03", day_part="afternoon")
+    monkeypatch.setattr(T, "ask_claude", model)
+    r = client.post("/app/v1/thread", headers=h, json={"text": f"book Ben Test ({BEN}) for a cleaning on Tuesday "
+                                                               "afternoon"})
+    assert r.status_code == 200 and r.json()["request"]["status"] == "ready", r.text
+    assert seen == [True, False]
+    # the model fails every time: sorry, the thread lives on
+    monkeypatch.setattr(T, "ask_claude", lambda *a: None)
+    r = client.post("/app/v1/thread", headers=h, json={"text": "and another one on Wednesday"})
+    assert r.status_code == 200 and r.json()["messages"][-1]["text"] == "Something went wrong on our side, try again."
+    m, _ = send(h, monkeypatch, "hello again", says(kind="other"))
+    assert not m["open"] and m["text"] != "Something went wrong on our side, try again.", m
+    me = client.get("/app/v1/me", headers=h).json()
+    assert me["ai_today"]["used"] == used + 3, me    # the booking, the failed one, hello again: once each

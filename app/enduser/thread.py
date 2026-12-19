@@ -46,6 +46,7 @@ from app.enduser import store
 from app.enduser.api import AppError, _db, router, signed_in
 
 log = logging.getLogger("cognex.enduser.thread")
+SORRY = "Something went wrong on our side, try again."
 
 HISTORY = 10
 HISTORY_HOURS = 24
@@ -338,7 +339,23 @@ def _request(bid: uuid.UUID, text: str, open_, p, force: bool = False):
             return p["request"]["text"], answers
         return text, []
     seen: Dict[str, Any] = {}
-    _, interp, prop = CA._run(bid, text, [], ctx, history=history, then=then, seen=seen)
+    got = None
+    for h in ([history, []] if history else [history]):   # one bad message never kills the thread: on a model
+        state["continues"] = False                         # error it is read again without the conversation (what
+        seen.clear()                                       # the model rejected may be in it), then Cognex says sorry
+        try:
+            got = CA._run(bid, text, [], ctx, history=h, then=then, seen=seen, count=h is history)
+            break
+        except AppError as exc:
+            if exc.code != "translator_unavailable":
+                raise
+            log.warning("thread: the model couldn't read a message (%s)%s", exc.message,
+                        "; read again without the conversation" if h else "")
+        except Exception:
+            log.exception("thread: reading a message failed" + ("; read again without the conversation" if h else ""))
+    if got is None:
+        return _say(bid, SORRY), None
+    _, interp, prop = got
     said = (seen.get("text", text), seen.get("answers", []))
     if state["continues"]:
         pid = p["id"]
