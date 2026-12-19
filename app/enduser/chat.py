@@ -1035,7 +1035,11 @@ def interpret(ctx: Dict[str, Any], text: str, answers: Optional[List[Dict[str, s
     answers = answers or []
     system = SYSTEM.replace("{today}", datetime.fromisoformat(ctx["today"]).strftime("%A %d %B %Y"))
     messages = [{"role": "user", "content": user_message(ctx, text, [] if history else answers, history)}]
-    raw = (ask or T.ask_claude)(system, messages, schema(ctx), TIMEOUT_S)
+    purpose = T.PURPOSE.set("chat")
+    try:
+        raw = (ask or T.ask_claude)(system, messages, schema(ctx), TIMEOUT_S)
+    finally:
+        T.PURPOSE.reset(purpose)
     if raw is None:
         raise T.TranslatorUnavailable("the request couldn't be read just now; try again")
     if then is not None:

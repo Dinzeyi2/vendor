@@ -328,7 +328,15 @@ def admin_chat_interpret(body: Dict[str, Any] = Body(...)):
     {context, text, answers} -> what chat.interpret makes of them. Nothing is booked or stored. In a conversation
     (the thread): history (the messages so far, as the thread shows them to the model), recent (what they talked
     about: {customers, appointments} ids) and open ({text, answers, question?}: the request Cognex waits on, which
-    the message continues when the model says so)."""
+    the message continues when the model says so). `usage`: each model call's tokens and cost, and their sum."""
+    from app import ai_usage
+    calls = ai_usage.collect()       # every model call of this reading: tokens and cost (operator only)
+    out = _chat_interpret(body)
+    out["usage"] = {"calls": calls, "cost_usd": round(sum(c["cost_usd"] or 0 for c in calls), 6)}
+    return out
+
+
+def _chat_interpret(body: Dict[str, Any]) -> Dict[str, Any]:
     from app.enduser import chat
     from app.scheduling import translate as T
     if not T.enabled():

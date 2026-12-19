@@ -66,6 +66,8 @@ def _ask(system: str, prompt: str, schema: dict) -> Optional[dict]:
     except anthropic.APIConnectionError as exc:
         log.warning("synthesis call failed: %s", type(exc).__name__)
         return None
+    from app import ai_usage as AU
+    AU.record(resp, "import_synthesis")
     if resp.stop_reason in ("refusal", "max_tokens"):
         log.warning("synthesis stopped: %s", resp.stop_reason)
         return None

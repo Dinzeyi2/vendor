@@ -27,6 +27,7 @@ import re
 import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
+from app import ai_usage as AU
 from app.errors import OperationError, ServiceUnavailable
 from app.scheduling import problem as P
 from app.scheduling import rules as R
@@ -51,6 +52,7 @@ class TranslatorUnavailable(ServiceUnavailable):
     error_type = "translator_unavailable"
 
 
+PURPOSE: "contextvars.ContextVar[str]" = contextvars.ContextVar("translate_purpose", default="rules")
 LAST_ERROR: "contextvars.ContextVar[str]" = contextvars.ContextVar("translate_last_error", default="")
 
 
@@ -408,6 +410,7 @@ def ask_claude(system: str, messages: List[Dict[str, Any]], schema: Dict[str, An
                 timeout -= 5
                 continue
             return None
+        AU.record(resp, PURPOSE.get())
         if resp.stop_reason in ("refusal", "max_tokens"):
             log.warning("translate call stopped: %s", resp.stop_reason)
             return None

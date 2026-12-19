@@ -212,6 +212,24 @@ def main() -> int:
                "blocks_returned": blocks, "invalid_blocks": invalid, "must_ask": len(must_ask), "asked": asked,
                "by_category": {k: f"{ok_cat[k]}/{v}" for k, v in by_cat.items()},
                "median_seconds": secs[len(secs) // 2] if secs else None, "max_seconds": secs[-1] if secs else None}
+    calls = [u for r in rows for u in ((r.get("response") or {}).get("usage") or {}).get("calls", [])]
+    if calls:                                         # the chat cases: each message's model calls, tokens and cost
+        msgs = [r for r in rows if (r.get("response") or {}).get("usage")]
+        tot = lambda k: sum(u[k] for u in calls)  # noqa: E731
+        cost = sum(u["cost_usd"] or 0 for u in calls)
+        summary["usage"] = {"messages": len(msgs), "calls": len(calls),
+                            **{k: tot(k) for k in ("input_tokens", "cache_write_tokens", "cache_read_tokens",
+                                                   "output_tokens")},
+                            "cost_usd": round(cost, 4), "cost_per_message_usd": round(cost / len(msgs), 5)}
+        per = sorted((r["response"]["usage"]["cost_usd"], r["id"]) for r in msgs)
+        u = summary["usage"]
+        print(f"
+cost: {len(msgs)} messages, {len(calls)} model calls, ${cost:.4f} in all, "
+              f"${u['cost_per_message_usd']:.4f} per message (cheapest ${per[0][0]:.4f}, median "
+              f"${per[len(per) // 2][0]:.4f}, dearest ${per[-1][0]:.4f} {per[-1][1]})")
+        print(f"tokens per message: input {tot('input_tokens') // len(msgs)} + cache write "
+              f"{tot('cache_write_tokens') // len(msgs)} + cache read {tot('cache_read_tokens') // len(msgs)}, "
+              f"output {tot('output_tokens') // len(msgs)}")
     passed = n and exact / n >= 0.9 and invalid == 0 and asked == len(must_ask)
     print(f"\nexact {exact}/{n} ({summary['exact_percent']}%), invalid blocks {invalid} of {blocks}, "
           f"asked {asked}/{len(must_ask)}, median {summary['median_seconds']} s, max {summary['max_seconds']} s")
