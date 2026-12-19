@@ -223,8 +223,7 @@ def main() -> int:
                             "cost_usd": round(cost, 4), "cost_per_message_usd": round(cost / len(msgs), 5)}
         per = sorted((r["response"]["usage"]["cost_usd"], r["id"]) for r in msgs)
         u = summary["usage"]
-        print(f"
-cost: {len(msgs)} messages, {len(calls)} model calls, ${cost:.4f} in all, "
+        print(f"\ncost: {len(msgs)} messages, {len(calls)} model calls, ${cost:.4f} in all, "
               f"${u['cost_per_message_usd']:.4f} per message (cheapest ${per[0][0]:.4f}, median "
               f"${per[len(per) // 2][0]:.4f}, dearest ${per[-1][0]:.4f} {per[-1][1]})")
         print(f"tokens per message: input {tot('input_tokens') // len(msgs)} + cache write "
