@@ -877,6 +877,10 @@ def check(ctx: Dict[str, Any], raw: Dict[str, Any], text: str, answers: List[Dic
                 not words or set(_tokens(words)) <= set(_tokens(a["question"])))))
         known_by_email = [c for c in customers if c["email"].lower() in {e.lower() for e in emails}]
         found = _match(words, customers) if words else []
+        if words and not found:                  # "she is Amy Test": the name without the words around it
+            core = " ".join(t for t in words.split() if t.lower().strip("'’") not in FILLER | PRONOUNS)
+            if core and core != words and _match(core, customers):
+                words, found = core, _match(core, customers)
         if len(known_by_email) == 1:
             cust = {"id": known_by_email[0]["id"]}
         elif len(found) > 1:

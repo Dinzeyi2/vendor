@@ -198,7 +198,11 @@ def _reply(view: Dict[str, Any]) -> Tuple[str, List[Dict[str, str]], str]:
         return simple(view["questions"][0]), [], "open"
     if status == "ready":                    # what will be done; YES does it (its other times are not listed)
         return view.get("words") or "", [{"label": "Yes", "reply": "YES"}, {"label": "No", "reply": "NO"}], "open"
-    return view.get("words") or view.get("message") or "", [], "done"
+    text = view.get("words") or view.get("message") or ""
+    why = [w for w in view.get("why") or [] if isinstance(w, str) and w and w not in text]
+    if why and view.get("status") in ("nothing_fits", "cant"):   # never a dead end without the reason
+        text = text.rstrip(".") + ": " + "; ".join(why) + "."
+    return text, [], "done"
 
 
 def _say(bid: uuid.UUID, text: str, *, buttons=(), proposal_id=None, about=None, state="done", data=None):

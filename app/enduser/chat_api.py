@@ -911,11 +911,18 @@ def _absence_window(bid, req) -> Tuple[datetime, datetime, Optional[Dict[str, An
         w0 = datetime.combine(w0.date(), datetime.strptime(part["from"], "%H:%M").time())
         w1 = (datetime.combine(w1.date(), datetime.min.time()) if part["to"] == "24:00" else
               datetime.combine(w1.date() - timedelta(days=1), datetime.strptime(part["to"], "%H:%M").time()))
-    sched = _published(bid, req)(w0.date())     # with the staff this request adds, so they can be away too
+    find = _published(bid, req)                 # with the staff this request adds, so they can be away too
+    sched, notes = find(w0.date()), []
+    day = w0.date()
+    while sched is None and day < (w1 - timedelta(microseconds=1)).date():   # from its first published day on
+        day += timedelta(days=1)
+        sched = find(day)
     if sched is None:
         return w0, w1, None, [], f"no published schedule covers {P._day(w0.date())} yet: build and publish it first"
+    if day != w0.date():
+        notes.append(f"nothing is scheduled before {P._day(day)}")
+        w0 = datetime.combine(day, datetime.min.time())
     end_of = datetime.combine(_d(sched["to"]) + timedelta(days=1), datetime.min.time())
-    notes = []
     if w1 > end_of:
         notes.append(f"only up to {P._day(_d(sched['to']))} is published; later days aren't changed")
         w1 = end_of
