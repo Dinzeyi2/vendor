@@ -111,6 +111,10 @@ def judge_appt(case: dict, res: dict, context: dict) -> dict:
             ok = got == want
         if not ok:
             wrong.append(f"{k}: got {got!r}, want {want!r}")
+    if "also_rules" in exp:                  # how many rules the message states besides its request
+        lines = [x for x in (req.get("also_rules") or "").splitlines() if x.strip()]
+        if len(lines) != exp["also_rules"]:
+            wrong.append(f"also_rules: got {len(lines)} rules, want {exp['also_rules']}")
     if "continues" in exp and bool((res.get("model") or {}).get("continues")) != exp["continues"]:
         wrong.append(f"continues: got {bool((res.get('model') or {}).get('continues'))}, want {exp['continues']}")
     asked_ok = True

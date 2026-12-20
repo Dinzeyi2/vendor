@@ -139,7 +139,15 @@ a customer's email or name (`edit_customer`: every booking, the waiting list and
 address gets invitations, the old one cancellations, previewed) and removals (`remove_staff`: their work repaired
 away with `person_unavailable`, an absence record until the published weeks end, inactive; `remove_resource`:
 refused while booked; `remove_service`) are setup ops (`chat._add_resource` ..., `chat_api.propose_more`,
-`confirm_more`); a removal brings the hours and rules ops without it (`chat_api._removal_ops`, `_without`).
+`confirm_more`); a removal brings the hours and rules ops without it (`chat_api._removal_ops`, `_without`). One message with several changes: rules said along with a request ("Tom is sick tomorrow. Rules to
+respect: ...", the model's `also_rules`) are read by the rules translator (`chat_api._with_rules`; its questions
+asked with the request's) and become a rules op of the request: an absence or cancel is worked out with them
+(`_NEW_RULES`: `_rules` uses them) and one YES saves them as a new rules version with the repaired week following
+it (409 `changed` if the rules changed meanwhile); setup previews them with its own changes; with a booking or a move
+they are not kept and the proposal says so. A rule about who may staff a slot type replaces that type's requires
+rule (each requires rule adds a person). The rules translator groups bookings by customer (`schedule.group_word`).
+Absence previews name each booking ("Amy Test's lesson") and list what stays unchanged on those days
+(`_unchanged`). Tests `tests/test_enduser_chat_several.py`.
 `explain.reasons`/`staffing` count only people not away (`explain._out`). Tests `tests/test_enduser_chat_more.py`.
 Every Cognex thread message carries `sms` (`thread.sms`: at most 320 characters, emails as a count, no addresses,
 the choices numbered, "Reply YES, 2/3 or NO"). Tests `tests/test_enduser_thread_sms.py`. Solver words the owner sees (a conflict, a change, a held edit, a week that can't be built) go through `schedule.say`: a booking's slot id becomes "Test 26's cleaning", a slot of the hours "the cleaning from your hours", a staff or room ref its name (the raw `/v1/schedule` API keeps ids). Tests `tests/test_enduser_edits.py`; real Google: `scripts/app_edits_check.py`. Plain-English requests (rules describe/answer, thread messages the model reads) are limited per business per day (the business's date): `api.ai_call` counts each one atomically before the model is asked (`app_ai_usage`, migration 20); default 100 (`APP_AI_DAILY_LIMIT`, or the business's `ai_daily_limit`); over it: 429 `ai_limit`; `GET /app/v1/me` shows `ai_today`. The business name is set at sign-up (`business_name` on `/auth/google/start`) or by `PATCH /app/v1/business` (`name_set`); it is trimmed and must be 1-60 characters with no link, web address or email (`api.business_name`, 400 `bad_business_name`, also at sign-up before Google is asked); a rename renames our calendars and quietly re-publishes (an update notifies only when its guest-visible content changed, `guest_hash`; migration 16).

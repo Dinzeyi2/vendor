@@ -417,7 +417,7 @@ def rule_words(bid: uuid.UUID, was: List[Dict[str, Any]], now: List[Dict[str, An
     nothing booked yet says so)."""
     business, staff, rooms, hours = setup
     names = {s["ref"]: s["name"] for s in staff}
-    say = lambda r: R.words(r, lambda x: names.get(x, x), business.get("group_label") or "")  # noqa: E731
+    say = lambda r: R.words(r, lambda x: names.get(x, x), S.group_word(business, hours))  # noqa: E731
     gone = [r for r in was if r not in now]
     new = [r for r in now if r not in was]
     out = [f"Remove the rule \"{say(r)}\"." for r in gone] + [f"Add the rule \"{say(r)}\"." for r in new]
@@ -1264,7 +1264,8 @@ def _with_rules(bid: uuid.UUID, setup, interp: Dict[str, Any], answers: List[Dic
     if got["status"] == "needs_answers":
         return {**interp, "status": "needs_answers", "request": req, "questions": got["questions"]}
     if got["status"] != "ready":
-        req["_rules_note"] = "Rules: " + (got.get("message") or "none could be kept.")
+        why = (got.get("message") or "").removeprefix("Nothing to change: ")
+        req["_rules_note"] = "The rules in your message: " + (why[:1].lower() + why[1:] if why else "none could be kept.")
         return {**interp, "request": req}
     op = got["request"]["setup"][0]
     return {**interp, "request": {**req, "setup": list(req.get("setup") or []) + [op]}}

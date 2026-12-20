@@ -163,11 +163,11 @@ def _rules_view(rs: Optional[Dict[str, Any]], who: Dict[str, Any]) -> Dict[str, 
     from app.scheduling import rules as R
     if not rs:
         return {"version": 0, "rules": []}
-    business, staff, _, _ = _setup(_bid(who))
+    business, staff, _, hours = _setup(_bid(who))
     names = {s["ref"]: s["name"] for s in staff}
     notes = _inactive(_bid(who), rs["rules"])
     return {"version": rs["version"], "rules": [
-        {"id": r["id"], "words": R.words(r, lambda x: names.get(x, x), business.get("group_label") or ""),
+        {"id": r["id"], "words": R.words(r, lambda x: names.get(x, x), S.group_word(business, hours)),
          "active": r["id"] not in notes, **({"note": notes[r["id"]]} if r["id"] in notes else {}),
          "block": r} for r in rs["rules"]]}
 

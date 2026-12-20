@@ -4478,6 +4478,38 @@
      "a2"
     ]
    }
+  },
+  {
+   "id": "ap-absence-with-rules",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Dr. Patel is sick all day tomorrow. Find cover for his appointments and keep everyone else's plans unchanged.\nRules to respect:\n- Only Dr. Kim and Dr. Lee do exams.\n- Hana cannot work after 17:00.\n- Leave 15 minutes free after every appointment in the same chair.\n- At least 11 hours rest between anyone's last appointment today and their first tomorrow.\n- Dr. Kim and Dr. Lee must never be scheduled at the same time.\n- Prefer each patient keeps their own hygienist.\nShow me the proposed repair first: what moves, who covers, and what stays unchanged. Don't change anything until I say yes.",
+   "expect": {
+    "status": "ready",
+    "also_rules": 6,
+    "request": {
+     "kind": "absence",
+     "staff": "patel",
+     "from_day": "2026-12-11",
+     "to_day": "2026-12-11"
+    }
+   }
+  },
+  {
+   "id": "ap-absence-show-first",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Hana is off tomorrow. Show me who covers before you change anything, and keep everyone else's plans as they are.",
+   "expect": {
+    "status": "ready",
+    "also_rules": 0,
+    "request": {
+     "kind": "absence",
+     "staff": "hana",
+     "from_day": "2026-12-11",
+     "to_day": "2026-12-11"
+    }
+   }
   }
  ]
 }

@@ -149,9 +149,15 @@ def translate_context(business: Dict[str, Any], staff, rooms, hours) -> Dict[str
                            "resources": resources(rooms),
                            "slot_types": sorted({h["type"] for h in hours}),
                            "locations": sorted({r["location"] for r in rooms if r["location"]})}
-    if business.get("group_label") or any(h.get("kind") == "bookable" for h in hours):
-        ctx["group_label"] = business.get("group_label") or "customer"   # bookings are grouped by customer
+    if group_word(business, hours):
+        ctx["group_label"] = group_word(business, hours)
     return {k: v for k, v in ctx.items() if v != []}
+
+
+def group_word(business: Dict[str, Any], hours) -> str:
+    """What a slot group is called in rules: the business's own word, else "customer" when it takes bookings
+    (bookings are grouped by customer), else ""."""
+    return business.get("group_label") or ("customer" if any(h.get("kind") == "bookable" for h in hours or []) else "")
 
 
 def slot_id(appointment_id: str) -> str:
