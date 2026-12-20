@@ -552,6 +552,20 @@ def _named_in(q: str) -> List[str]:
     return [n.strip() for n in re.split(r",\s*|\s+and\s+", m.group(1)) if n.strip()]
 
 
+PARTICLES = {"de", "da", "van", "von", "der", "la", "le", "di", "du", "del", "bin", "al", "and", "&"}
+
+
+def name_like(words: str) -> bool:
+    """Whether words can be a name ("Zelda", "Car 4", "Dr. Ruiz", "zelda" typed in lower case), not a sentence the
+    model copied ("Actually make it 4pm"): at most four words, every one of several capitalized (or a number)."""
+    toks = [t for t in re.findall(r"[\w'’.&-]+", words or "") if t.lower().strip(".") not in ARTICLES]
+    if not toks or len(toks) > 4:
+        return False
+    if len(toks) == 1:
+        return not re.fullmatch(r"\d+(am|pm)?", toks[0].lower()) and toks[0].lower() not in FILLER | CALENDAR_WORDS
+    return all(t[:1].isupper() or t[:1].isdigit() or t.lower() in PARTICLES for t in toks)
+
+
 def _says(part: str, name: str) -> bool:
     want = set(_tokens(name))
     return bool(want) and want <= set(_tokens(part))
@@ -772,7 +786,7 @@ class Names:
             said = bare(" ".join(t for t in n.split() if t.lower() not in ARTICLES))
             n = _clean_name(said)
             key = " ".join(_tokens(n))
-            if not key or key in seen or not re.search(r"[A-Z0-9]", said) or self.known(n) or \
+            if not key or key in seen or not re.search(r"[A-Z0-9]", said) or self.known(n) or not name_like(said) or \
                     set(_tokens(n)) <= CALENDAR_WORDS | PRONOUNS or any(_tokens(n) == _tokens(s) for s in skip if s):
                 continue
             seen.add(key)
@@ -881,6 +895,8 @@ def check(ctx: Dict[str, Any], raw: Dict[str, Any], text: str, answers: List[Dic
             core = " ".join(t for t in words.split() if t.lower().strip("'’") not in FILLER | PRONOUNS)
             if core and core != words and _match(core, customers):
                 words, found = core, _match(core, customers)
+        if words and not found and not name_like(words):   # "Actually make it 4pm": not a name, so not asked
+            words = ""
         if len(known_by_email) == 1:
             cust = {"id": known_by_email[0]["id"]}
         elif len(found) > 1:
