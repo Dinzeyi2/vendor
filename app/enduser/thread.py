@@ -185,7 +185,9 @@ def simple(q: Dict[str, Any]) -> str:
     low = text.lower()
     if not opts or len(opts) > 3 or any(o.lower() in low for o in opts) or any(len(o) > 40 for o in opts):
         return text
-    said = opts[0] if len(opts) == 1 else ", ".join(opts[:-1]) + " or " + opts[-1]
+    if len(opts) == 1:                       # one known answer is an example, not a choice
+        return f"{text} (e.g. {opts[0]})"
+    said = ", ".join(opts[:-1]) + " or " + opts[-1]
     head, sep, tail = text.partition("?")
     return (f"{head}: {said}?{tail}" if sep and not tail.strip() else f"{text} ({said})")
 
