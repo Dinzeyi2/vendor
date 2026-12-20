@@ -1115,10 +1115,12 @@ def _run(bid: uuid.UUID, text: str, answers: List[Dict[str, str]], ctx: Optional
     seen = seen if seen is not None else {}
 
     def read(raw):
-        t, a = then(raw)
-        seen.update(text=t, answers=a)
-        return t, a
+        got = then(raw)
+        seen.update(text=got[0], answers=got[1], follow=got[2] if len(got) > 2 else {})
+        return got
     interp = _interpret(ctx, text, answers, bid if count else None, **({"history": history, "then": read} if then else {}))
+    if "answers" in (seen.get("follow") or {}):          # the thread's earlier answers that were used (chat.fill)
+        seen["answers"] = seen["follow"]["answers"]
     text, answers = seen.get("text", text), seen.get("answers", answers)
     interp, prop = _propose(bid, setup, ctx, interp, text, answers)
     return ctx, interp, prop
