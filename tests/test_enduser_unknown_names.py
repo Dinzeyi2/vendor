@@ -239,3 +239,27 @@ def test_yes_adds_them_all_and_their_details_are_asked_together(fake, cal, monke
     for who in ("Tom", "Lisa", "Sarah"):
         assert f"Add {who} to your staff: hygienist; no email" in m["text"], m
     assert "Tom is out Tuesday 3 Mar." in m["text"], m
+
+
+def test_the_owners_own_words_for_what_each_one_does_are_understood(fake, cal, monkeypatch):  # noqa: F811
+    """The owner's words, as typed: "tom is dentist , but lisa , sarah and mia are hygienist". The model reads what
+    each one is (`people`); Cognex asks nothing more about it, only the emails."""
+    h, staff, rooms = clinic(fake, cal, monkeypatch)
+    names = ["Tom", "Lisa", "Sarah", "Mia"]
+    raw = says(kind="absence", unavailable_words="Tom", from_day="2026-03-03", to_day="2026-03-03",
+               also_rules="Lisa and Sarah never work together.", unknown_names=names)
+    send(h, monkeypatch, "Tom is sick on Tuesday. Rules to respect: Lisa and Sarah never work together.", raw)
+    m, _ = send(h, monkeypatch, "YES", raw)
+    assert m["text"].startswith("What do Tom, Lisa, Sarah and Mia do"), m
+    person = lambda n, role: {"name": n, "is": "new_staff", "role": role, "email": "", "no_email": False,  # noqa: E731
+                              "same_as": "", "resource_type": ""}
+    read = {**raw, "people": [person("Tom", "dentist")] + [person(n, "hygienist") for n in names[1:]]}
+    m, _ = send(h, monkeypatch, "tom is dentist , but lisa , sarah and mia are hygienist", {**read, "continues": True},
+                read)
+    assert m["text"].startswith("What are the email addresses of Tom, Lisa, Sarah and Mia?"), m
+    m, req = send(h, monkeypatch, "none", {**read, "continues": True}, read,
+                  blocks({"rule": "never_together", "people": ["lisa", "sarah"], "quote": "Lisa and Sarah never work together"}))
+    assert req["status"] == "ready", m
+    assert "Add Tom to your staff: dentist; no email" in m["text"], m
+    for who in names[1:]:
+        assert f"Add {who} to your staff: hygienist; no email" in m["text"], m

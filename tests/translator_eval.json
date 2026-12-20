@@ -4593,6 +4593,126 @@
      "kind": "absence"
     }
    }
+  },
+  {
+   "id": "un-roles-owner-words",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Tom is sick tomorrow. Rules to respect: Lisa and Sarah never work together; Mia never works after 5pm.",
+   "answers": [
+    {
+     "question": "Tom, Lisa, Sarah and Mia aren't on your staff yet. Add them as new staff?",
+     "answer": "yes"
+    },
+    {
+     "question": "What do Tom, Lisa, Sarah and Mia do?",
+     "answer": "tom is dentist , but lisa , sarah and mia are hygienist"
+    },
+    {
+     "question": "What are the email addresses of Tom, Lisa, Sarah and Mia? Shifts go to their own calendars; say \"none\" for no calendar invites.",
+     "answer": "none"
+    }
+   ],
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "absence",
+     "setup": [
+      {
+       "op": "add_staff",
+       "name": "Tom",
+       "skills": [
+        "dentist"
+       ],
+       "email": null
+      },
+      {
+       "op": "add_staff",
+       "name": "Lisa",
+       "skills": [
+        "hygienist"
+       ],
+       "email": null
+      },
+      {
+       "op": "add_staff",
+       "name": "Sarah",
+       "skills": [
+        "hygienist"
+       ],
+       "email": null
+      },
+      {
+       "op": "add_staff",
+       "name": "Mia",
+       "skills": [
+        "hygienist"
+       ],
+       "email": null
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "un-roles-except",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Tom is sick tomorrow. Rules to respect: Lisa and Sarah never work together; Mia never works after 5pm.",
+   "answers": [
+    {
+     "question": "Tom, Lisa, Sarah and Mia aren't on your staff yet. Add them as new staff?",
+     "answer": "yes"
+    },
+    {
+     "question": "What do Tom, Lisa, Sarah and Mia do?",
+     "answer": "they're all dentists, except Mia who is a hygienist"
+    },
+    {
+     "question": "What are the email addresses of Tom, Lisa, Sarah and Mia? Shifts go to their own calendars; say \"none\" for no calendar invites.",
+     "answer": "none"
+    }
+   ],
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "absence",
+     "setup": [
+      {
+       "op": "add_staff",
+       "name": "Tom",
+       "skills": [
+        "dentist"
+       ],
+       "email": null
+      },
+      {
+       "op": "add_staff",
+       "name": "Lisa",
+       "skills": [
+        "dentist"
+       ],
+       "email": null
+      },
+      {
+       "op": "add_staff",
+       "name": "Sarah",
+       "skills": [
+        "dentist"
+       ],
+       "email": null
+      },
+      {
+       "op": "add_staff",
+       "name": "Mia",
+       "skills": [
+        "hygienist"
+       ],
+       "email": null
+      }
+     ]
+    }
+   }
   }
  ]
 }
