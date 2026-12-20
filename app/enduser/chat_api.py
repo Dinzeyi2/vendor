@@ -412,12 +412,40 @@ def _service_roles(bid: uuid.UUID, setup, o: Dict[str, Any]) -> Dict[str, Any]:
             "text": f"{t}: done by " + (" and ".join(roles) if roles else "anyone")}
 
 
+_PLAIN = [
+    (re.compile(r"\s*\((?:rules?\s+)?r\d+(?:\s*(?:,|and)\s*r\d+)*\)"), ""),           # "(r4, r7)"
+    (re.compile(r"\b[Rr]ules?\s+r\d+(?:\s*(?:,|and)\s*r\d+)*"), "Your rules"),        # "Rules r1, r2 set ..."
+    (re.compile(r"\b(?:[Rr]ule\s+)?r\d+\b"), "a rule"),
+    (re.compile(r"\s*\(weight \d+\)"), ""),
+    (re.compile(r"\b[Ss]lot[ _]types?\b"), "type"),
+    (re.compile(r"\b(?:rule\s+)?blocks?\b"), "rule"),
+    (re.compile(r"\bskills\b"), "roles"),
+    (re.compile(r"\bskill\b"), "role"),
+    (re.compile(r"\b(\w+)_(\w+)\b"), r"\1 \2"),
+]
+
+
+def plain(text: str) -> str:
+    """Words the owner sees, without Cognex's own terms: no rule ids ("r4"), weights, slot types or blocks."""
+    for rx, to in _PLAIN:
+        text = rx.sub(to, text)
+    return re.sub(r"\s{2,}", " ", text).strip()
+
+
+def _why(text: str) -> str:
+    """A reason as one short plain phrase: its first clause ("There is no 'advanced lesson' type, and ..." ->
+    "there is no 'advanced lesson' type")."""
+    w = re.split(r"[.;:]\s|,\s+(?:and|but|so)\s|\s+-\s", plain(text).rstrip(". "))[0].strip()
+    w = w[:1].lower() + w[1:] if w[:2] != w[:2].upper() else w
+    return w if len(w) <= 70 else w[:70].rsplit(" ", 1)[0] + "…"
+
+
 def rule_words(bid: uuid.UUID, was: List[Dict[str, Any]], now: List[Dict[str, Any]], setup) -> List[str]:
     """The rules a change adds and removes, in the words the rules screen uses (a new rule about something with
     nothing booked yet says so)."""
     business, staff, rooms, hours = setup
     names = {s["ref"]: s["name"] for s in staff}
-    say = lambda r: R.words(r, lambda x: names.get(x, x), S.group_word(business, hours))  # noqa: E731
+    say = lambda r: plain(R.words(r, lambda x: names.get(x, x), S.group_word(business, hours)))  # noqa: E731
     gone = [r for r in was if r not in now]
     new = [r for r in now if r not in was]
     out = [f"Remove the rule \"{say(r)}\"." for r in gone] + [f"Add the rule \"{say(r)}\"." for r in new]
@@ -449,16 +477,17 @@ def _rule_request(bid: uuid.UUID, setup, interp: Dict[str, Any], text: str, answ
         raise AppError(503, "translator_unavailable", str(exc)) from None
     if res["status"] == "needs_answers":
         return {**interp, "status": "needs_answers", "questions": [_named(q, staff, rooms) for q in res["questions"]]}
-    left = [f"\"{u['quote']}\": {u['why'].rstrip('.')}" for u in res["unsupported"] if u["quote"]]
+    left = [f"\"{u['quote']}\": {plain(u['why']).rstrip('.')}" for u in res["unsupported"] if u["quote"]]
     if res["status"] != "ready":
         return {**interp, "status": "cant", "message": "Nothing to change: " + (
             "Cognex can't keep this as a rule (" + "; ".join(left) + ")." if left else
             "your rules already say that." if not res["not_rules"] else
             "this doesn't read as a rule for every week (" + "; ".join(res["not_rules"]) + ").")}
     words = [f"Not kept (Cognex can't do it): {'; '.join(left)}."] if left else []
-    words += [w if w.endswith(".") else w + "." for w in res["warnings"]]
+    words += [w if w.endswith(".") else w + "." for w in (plain(x) for x in res["warnings"])]
+    cant = [{"quote": u["quote"], "why": _why(u["why"])} for u in res["unsupported"] if u["quote"]]
     return {**interp, "request": {"kind": "setup", "setup": [
-        {"op": "rules", "rules_was": have, "rules": res["rules"], "words": words, "text": text}]}}
+        {"op": "rules", "rules_was": have, "rules": res["rules"], "words": words, "text": text, "cant": cant}]}}
 
 
 def _named(q: Dict[str, Any], staff, rooms) -> Dict[str, Any]:
@@ -469,7 +498,7 @@ def _named(q: Dict[str, Any], staff, rooms) -> Dict[str, Any]:
     if name and not any(C._tokens(x["name"]) == C._tokens(name) for x in list(staff) + list(rooms)):
         return {**q, **C.who_new(name, staff)}
     names = {x["ref"]: x["name"] for x in list(staff) + list(rooms)}
-    return {**q, "options": [names.get(o, o) for o in q.get("options") or []]}
+    return {**q, "question": plain(q.get("question") or ""), "options": [names.get(o, o) for o in q.get("options") or []]}
 
 
 def setup_words(ops: List[Dict[str, Any]], staff) -> List[str]:
@@ -1070,6 +1099,8 @@ def propose_absence(bid, setup, ctx, req) -> Dict[str, Any]:
                                    away=person, note_away=name)
     emails = _item_emails(staff, rows0, rows_final, items, rooms)
     words = head + (f" ({'; '.join(notes)})" if notes else "")
+    brief = head + _cover_brief(person, name, [s for s in mine if s not in {u["id"] for u in uncovered}], rows0,
+                                rows_final, names, items, bool(mine))
     if not mine:
         words += f" {name} has no work then; nothing else changes."
     if changes:
@@ -1077,9 +1108,39 @@ def propose_absence(bid, setup, ctx, req) -> Dict[str, Any]:
     words += _items_words(items)
     if mine:
         words += _unchanged(bid, rows0, rows_final, names, w0, w1, rooms)
-    return {"status": "ready", "kind": "absence", "words": words, "changes": changes, "uncovered": items,
-            "emails": emails, "_base": {"request": request, "result": {**result, "schedule": rows}},
+    return {"status": "ready", "kind": "absence", "words": words, "brief": brief, "changes": changes,
+            "uncovered": items, "emails": emails, "_base": {"request": request, "result": {**result, "schedule": rows}},
             "_expect": str(sched["id"]), "_record": record, "_left": []}
+
+
+def _items_brief(items: List[Dict[str, Any]]) -> List[str]:
+    """What YES does with each appointment nobody can cover: its new time (the first), else cancelled."""
+    if len(items) > 2:
+        moved = sum(1 for it in items if not it.get("shift") and it["options"])
+        gone = sum(1 for it in items if not it.get("shift") and not it["options"])
+        open_ = sum(1 for it in items if it.get("shift"))
+        return [x for x in (f"{moved} booking{'s get' if moved > 1 else ' gets'} a new time" if moved else "",
+                            f"{gone} {'are' if gone > 1 else 'is'} cancelled (no time fits)" if gone else "",
+                            f"{open_} shift{'s stay' if open_ > 1 else ' stays'} open" if open_ else "") if x]
+    return [f"{it['words']} stays open" if it.get("shift") else
+            f"{it['words']} gets a new time: {it['options'][0]['words']}" if it["options"] else
+            f"{it['words']} is cancelled (no time fits)" for it in items]
+
+
+def _cover_brief(person, name, mine, rows0, rows_final, names, items, worked: bool) -> str:
+    """" Maria and John cover Tom's 3 lessons." (or "Tom has no work then."); `mine`: their slots covered."""
+    if not worked:
+        return f" {name} has no work then."
+    took = sorted({names.get(r["person"], r["person"]) for r in rows_final if r["slot"] in set(mine)
+                   and r["person"] != person})
+    kinds = {r.get("type") or "slot" for r in rows0 if r["slot"] in set(mine)}
+    n = len(mine)
+    what = (next(iter(kinds)) if len(kinds) == 1 else "slot") + ("s" if n > 1 else "")
+    out = [f"{C._and(took)} cover{'s' if len(took) == 1 else ''} {name}'s {f'{n} ' if n > 1 else ''}{what}"
+           if took and n else ""]
+    out += _items_brief(items)
+    out = [x for x in out if x]
+    return (" " + "; ".join(out) + ".") if out else ""
 
 
 def propose_closure(bid, setup, ctx, req) -> Dict[str, Any]:
@@ -1132,6 +1193,10 @@ def propose_closure(bid, setup, ctx, req) -> Dict[str, Any]:
                                    lambda _p, _s: f"{name} is unavailable", closed=(record,))
     emails = _item_emails(staff, rows0, rows_final, items, rooms)
     words = head + (f" ({'; '.join(notes)})" if notes else "")
+    said = _items_brief(items) + ([f"{len(left)} slot{'s' if len(left) > 1 else ''} of your hours left open"]
+                                  if left else [])
+    brief = head + (f" Nothing is booked on {name} then." if not hit else
+                    (" " + "; ".join(said) + "." if said else " The staff on it move to other work."))
     if not hit:
         words += f" Nothing is booked or scheduled on {name} then; nothing else changes."
     if left:
@@ -1139,8 +1204,8 @@ def propose_closure(bid, setup, ctx, req) -> Dict[str, Any]:
     if changes:
         words += " Changes: " + "; ".join(changes) + "."
     words += _items_words(items, "Needs a new time")
-    return {"status": "ready", "kind": "absence", "words": words, "changes": changes, "uncovered": items,
-            "left_open": left, "emails": emails, "_base": {"request": request, "result": {**result, "schedule": rows}},
+    return {"status": "ready", "kind": "absence", "words": words, "brief": brief, "changes": changes,
+            "uncovered": items, "left_open": left, "emails": emails, "_base": {"request": request, "result": {**result, "schedule": rows}},
             "_expect": str(sched["id"]), "_record": record, "_left": fixed}
 
 
@@ -1191,6 +1256,8 @@ def _view(pid: uuid.UUID, interp: Dict[str, Any], prop: Optional[Dict[str, Any]]
     if prop.get("emails") is not None:
         out["emails_words"] = email_words(prop["emails"])
         out["words"] = prop["words"] + " " + out["emails_words"]
+        if out.get("summary"):
+            out["summary"] += " " + emails_brief(prop["emails"])
     return out
 
 
@@ -1243,10 +1310,14 @@ def _propose(bid: uuid.UUID, setup, ctx: Dict[str, Any], interp: Dict[str, Any],
         finally:
             if token is not None:
                 _NEW_RULES.reset(token)
+        brief = [] if prop is None else [prop.get("brief") or _first(prop.get("words") or "")]
         if prop is not None and req.get("_rules_note"):
             prop = {**prop, "words": (prop.get("words") or "") + " " + req["_rules_note"]}
+            brief.append(req["_rules_note"])
         if new is not None and prop is not None and prop.get("status") == "ready":
-            prop = {**prop, "words": prop["words"] + _other_weeks(bid, prop)}
+            more = _other_weeks(bid, prop)
+            prop = {**prop, "words": prop["words"] + more, **({"_apply_future": True} if more else {})}
+            brief.append(more.strip())
         if ops and prop is not None and prop.get("status") == "cant" and (
                 all(o["op"] == "rules" for o in ops) or any(o["op"] in MORE for o in ops)):
             prop = {**prop, "setup": [], "_setup": ops}  # the refusal names the rules itself
@@ -1254,7 +1325,104 @@ def _propose(bid: uuid.UUID, setup, ctx: Dict[str, Any], interp: Dict[str, Any],
             said = setup_words(ops, setup[1])
             prop = {**prop, "setup": said, "_setup": ops, "words": " ".join(said + ([prop["words"]] if prop.get("words")
                                                                                        else []))}
+        if prop is not None and prop.get("status") == "ready":
+            prop = {**prop, "summary": summary(ops, setup[1], brief, req["kind"])}
     return interp, prop
+
+
+# -- the short summary a proposal is shown as (the owner asks for the details) ---------------------------------
+SUMMARY_MAX = 300           # with " Nobody is emailed." / "YES?" it stays a text message (thread.SMS_MAX 320)
+
+
+def _first(words: str, n: int = 200) -> str:
+    """The first sentences of a request's words, at most `n` characters."""
+    out = ""
+    for sent in re.split(r"(?<=[.!?])\s+", words.strip()):
+        if out and len(out) + len(sent) + 1 > n:
+            break
+        out = (out + " " + sent).strip()
+    return out if len(out) <= n else out[:n].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+
+
+def _plural(role: str) -> str:
+    return role if role.endswith("s") else role[:-1] + "ies" if re.search(r"[^aeiou]y$", role) else role + "s"
+
+
+def _staff_brief(ops: List[Dict[str, Any]]) -> str:
+    """"Add Tom (dentist), Lisa, Sarah and Mia (hygienists)": new staff grouped by what they do."""
+    groups: Dict[Tuple[str, ...], List[str]] = {}
+    for o in ops:
+        if o["op"] == "add_staff":
+            groups.setdefault(tuple(o.get("skills") or []), []).append(o["name"])
+    if not groups:
+        return ""
+    return "Add " + ", ".join(C._and(names) + (f" ({', '.join(_plural(r) if len(names) > 1 else r for r in roles)})"
+                                               if roles else "") for roles, names in groups.items()) + "."
+
+
+def _rules_brief(o: Dict[str, Any], short: bool) -> List[str]:
+    lines = [w for w in o["words"] if w.startswith(("Add the rule", "Remove the rule"))]
+    new = len([r for r in o["rules"] if r not in o["rules_was"]])
+    gone = len([r for r in o["rules_was"] if r not in o["rules"]])
+    if lines and not short and len(lines) <= 2 and sum(map(len, lines)) <= 140:
+        return lines
+    out = []
+    if new:
+        out.append(f"Add {new} rule{'s' if new > 1 else ''}")
+    if gone:
+        out.append(f"remove {gone}" if new else f"Remove {gone} rule{'s' if gone > 1 else ''}")
+    return [" and ".join(out) + "."] if out else []
+
+
+def _cant_brief(o: Dict[str, Any], short: bool) -> str:
+    """Rules that can't apply: one short line with the plain reason."""
+    cant = o.get("cant") or []
+    if not cant:
+        return ""
+    if short:
+        return f"{len(cant)} rule{'s' if len(cant) > 1 else ''} can't be kept."
+    q = lambda t: t.rstrip(". ") if len(t) <= 60 else t[:60].rsplit(" ", 1)[0] + "…"  # noqa: E731
+    return "Can't keep " + "; ".join(f"\"{q(c['quote'])}\"" + (f" ({c['why']})" if c["why"] else "")
+                                     for c in cant) + "."
+
+
+def summary(ops: List[Dict[str, Any]], staff, brief: List[str], kind: str) -> str:
+    """What a proposal does, in a few plain lines (2-4, under SUMMARY_MAX characters): what is added (grouped),
+    the rules as a count when there are several, the request itself, what can't be kept with its reason; the
+    full words are the details."""
+    known = {x for p in staff for x in p.get("skills") or []}
+    rules = [o for o in ops if o["op"] == "rules" and not o.get("same")]
+
+    def build(short: bool, counted: bool = False) -> str:
+        parts = [_staff_brief(ops)]
+        for o in ops:
+            if o["op"] == "edit_staff":
+                parts += _edit_words(o, known)
+            elif o["op"] in MORE:
+                parts.append(more_words(o) or "")
+            elif o["op"] == "hours":
+                parts += o["words"][:1]
+        for o in rules:
+            parts += _rules_brief(o, short or counted)
+        req = [b for b in brief if b]
+        if req and (kind != "setup" or not ops):
+            parts.append(_first(req[0], 90) if short else req[0])
+        parts += req[1:]
+        parts += [_cant_brief(o, short) for o in rules]
+        return " ".join(p.strip() for p in parts if p and p.strip())
+    out = build(False)
+    if len(out) > SUMMARY_MAX:                   # first the rules as a count, then everything shorter
+        out = build(False, True)
+    if len(out) > SUMMARY_MAX:
+        out = build(True)
+    if len(out) > SUMMARY_MAX:
+        out = out[:SUMMARY_MAX].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+    return out
+
+
+def emails_brief(emails: List[Dict[str, str]]) -> str:
+    n = len({e["email"] for e in emails})
+    return "Nobody is emailed." if not n else f"{n} {'person is' if n == 1 else 'people are'} emailed."
 
 
 def _with_rules(bid: uuid.UUID, setup, interp: Dict[str, Any], answers: List[Dict[str, str]]) -> Dict[str, Any]:
@@ -1290,16 +1458,14 @@ def _adds(req: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def _other_weeks(bid: uuid.UUID, prop: Dict[str, Any]) -> str:
-    """The published weeks a rules change with a request doesn't touch: they keep the old rules until the owner
-    updates them (needs-you then lists them)."""
+    """The published weeks a rules change with a request doesn't touch: YES brings them up to the new rules too
+    (`_apply_later`, after the request's own week; a week that can't take them is listed in needs-you)."""
     today = P.now_local(_db(store.business, bid)["time_zone"]).date()
     others = [w for w in _db(store.published_schedules, bid, today) if str(w) != prop.get("_expect")]
     if not others:
         return ""
     n = len(others)
-    weeks = f"{n} published week" + ("s" if n > 1 else "")
-    return (f" The new rules apply to this week now; your other {weeks} keep the old rules until you update "
-            "them (Cognex asks you next).")
+    return f" The new rules also apply to your {n} other week{'s' if n > 1 else ''}."
 
 
 def confirm_proposal(bid: uuid.UUID, pid: uuid.UUID, option: int = 0,
@@ -1338,6 +1504,8 @@ def confirm_proposal(bid: uuid.UUID, pid: uuid.UUID, option: int = 0,
     finally:
         if token is not None:
             _NEW_RULES.reset(token)
+    if prop.get("_apply_future"):                    # the other published weeks follow the new rules too
+        _apply_later(bid)
     if created:
         said = [w for w in prop.get("setup") or [] if w not in (out.get("words") or "")]   # said once
         out = {**out, "created": [{"kind": "resource" if s.get("_kind") == "rooms" else "staff", "id": str(s["id"]),

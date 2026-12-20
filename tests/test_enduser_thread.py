@@ -173,8 +173,7 @@ def test_an_answer_never_turns_the_request_into_another_one(fake, cal, monkeypat
     for reply in ("yes", "2", "1"):                  # YES: new staff; a number still works: hygienist, no email
         m = client.post("/app/v1/thread", headers=h, json={"text": reply}).json()["messages"][-1]
     assert kinds and all(k == ["add"] for k in kinds), kinds
-    assert m["text"].startswith("Add Zara to your staff: hygienist") and \
-        "Book Ben Test for a cleaning: Cleaning with Zara" in m["text"], m
+    assert m["text"].startswith("Add Zara (hygienist). Book Ben Test for a cleaning: Cleaning with Zara"), m
 
 
 def test_a_model_error_never_kills_the_thread(fake, cal, monkeypatch):  # noqa: F811
@@ -233,11 +232,12 @@ def test_after_a_model_error_the_request_resumes_with_what_was_said(fake, cal, m
     r = client.post("/app/v1/thread", headers=h, json={"text": "mpakaobed90+test5@gmail.com"})
     out = r.json()
     assert out["request"]["status"] == "ready", out
-    assert "dentist" in out["messages"][-1]["text"] and "mpakaobed90+test5@gmail.com" in out["messages"][-1]["text"]
+    assert out["messages"][-1]["text"].startswith("Add Tom (dentist).") and \
+        "mpakaobed90+test5@gmail.com" in out["request"]["words"], out
     # started over (a new request, not a continuation): what Tom does is known from the conversation
     model_says(monkeypatch, {**tom, "continues": False})
     m = client.post("/app/v1/thread", headers=h, json={"text": "add Tom to my staff"}).json()["messages"][-1]
-    assert m["text"].startswith("Add Tom to your staff: dentist; email mpakaobed90+test5@gmail.com"), m
+    assert m["text"].startswith("Add Tom (dentist)."), m
     # a choice within a request is never reused: only details of something new
     from app.enduser import chat as C
     assert C._fact("Tom", "What does Tom do?", [])["_fact"] and "_fact" not in C._q("van", "Which van?", [])

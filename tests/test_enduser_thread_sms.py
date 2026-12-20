@@ -15,9 +15,9 @@ def test_a_booking_reads_as_a_text_message_and_its_replies_work(fake, cal, monke
     m, _ = send(h, monkeypatch, f"book Ben Test ({BEN}) for a cleaning on Tuesday afternoon",
                 says(type="cleaning", customer="new", customer_words="Ben Test", new_customer_name="Ben Test",
                      new_customer_email=BEN, from_day="2026-03-03", to_day="2026-03-03", day_part="afternoon"))
-    assert m["sms"] == ("Book Ben Test for a cleaning: Cleaning with Hana, Tue 3 Mar 13:00, Chair 1. 2 emailed.\n"
+    assert m["sms"] == ("Book Ben Test for a cleaning: Cleaning with Hana, Tue 3 Mar 13:00, Chair 1. 2 people are emailed.\n"
                         "Reply YES or NO"), m["sms"]                      # no list of other times
-    assert "@" not in m["sms"] and "@" in m["text"]
+    assert "@" not in m["sms"] and "@" not in m["text"]                 # addresses only in "details"
     m, _ = send(h, monkeypatch, "2")                                   # a number still takes the 2nd time
     assert m["sms"].startswith("Done. ") and len(m["sms"]) <= TH.SMS_MAX and "@" not in m["sms"], m
     assert ("Ben Test", "2026-03-03T13:45") in appts(h, "2026-03-03")

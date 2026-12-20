@@ -52,6 +52,8 @@ HISTORY = 10
 HISTORY_HOURS = 24
 YES = {"yes", "y", "ok", "okay", "confirm", "sure", "yep", "yeah", "do it", "go ahead", "book it", "yes please"}
 NO = {"no", "n", "nope", "cancel", "stop", "never mind", "nevermind", "forget it", "dont", "don't", "no thanks"}
+DETAILS = {"details", "detail", "more details", "show details", "the details", "full details", "show me the details",
+           "details please", "more", "tell me more", "what exactly", "explain"}
 ADDED = "(the owner adds)"
 
 
@@ -99,6 +101,8 @@ def sms(text: str, buttons: List[Dict[str, str]]) -> str:
     if n:
         main += f" ({n} emailed)" if not main.endswith(".") else f" {n} emailed."
     replies = [b for b in buttons or [] if b.get("reply")]
+    if main.endswith(" YES?") and any(b["reply"] == "YES" for b in replies):   # "Reply YES or NO" says it
+        main = main[:-5]
     nums = [b for b in replies if b["reply"].isdigit()]
     yes = any(b["reply"] == "YES" for b in replies)
     no = any(b["reply"] == "NO" for b in replies)
@@ -200,8 +204,10 @@ def _reply(view: Dict[str, Any]) -> Tuple[str, List[Dict[str, str]], str]:
         q = view["questions"][0]                 # "Add them as new staff?": YES / NO answer it
         return simple(q), ([{"label": "Yes", "reply": "YES"}, {"label": "No", "reply": "NO"}] if q.get("yes_no")
                            else []), "open"
-    if status == "ready":                    # what will be done; YES does it (its other times are not listed)
-        return view.get("words") or "", [{"label": "Yes", "reply": "YES"}, {"label": "No", "reply": "NO"}], "open"
+    if status == "ready":                    # what will be done, in short; YES does it ("details": all of it)
+        text = view.get("summary") or view.get("words") or ""
+        return text + " YES?", [{"label": "Yes", "reply": "YES"}, {"label": "No", "reply": "NO"},
+                               {"label": "Details", "reply": "details"}], "open"
     text = view.get("words") or view.get("message") or ""
     why = [w for w in view.get("why") or [] if isinstance(w, str) and w and w not in text]
     if why and view.get("status") in ("nothing_fits", "cant"):   # never a dead end without the reason
@@ -254,6 +260,10 @@ def handle(bid: uuid.UUID, text: str, opens: List[Dict[str, Any]], before: List[
     t = _norm(text)
     short = t in YES or t in NO or t.isdigit()
     req_open = next((m for m in opens if _is_request(m)), None)
+    if t in DETAILS and req_open is not None and req_open.get("proposal_id"):   # the full words of the proposal
+        got = _details(bid, req_open)
+        if got is not None:
+            return got
     if short and req_open is not None:          # the request the owner is in the middle of: always first
         got = _answer(bid, req_open, t)
         if got is not None:
@@ -275,6 +285,17 @@ def handle(bid: uuid.UUID, text: str, opens: List[Dict[str, Any]], before: List[
             _close(bid, m)
     p = _db(store.proposal, bid, req_open["proposal_id"], "chat") if req_open and req_open.get("proposal_id") else None
     return _request(bid, text, req_open, p)
+
+
+def _details(bid: uuid.UUID, m: Dict[str, Any]):
+    """"details": everything the open proposal does, in full (who is emailed with their addresses), asked again."""
+    p = _db(store.proposal, bid, m["proposal_id"], "chat")
+    if p is None or p["result"]["interpret"]["status"] != "ready" or not p["result"]["proposal"]:
+        return None
+    view = CA._view(p["id"], p["result"]["interpret"], p["result"]["proposal"])
+    if view.get("status") != "ready":
+        return None
+    return _again(bid, m, (view.get("words") or "").strip() + " YES?")
 
 
 def _short(text: str, n: int = 70) -> str:
@@ -479,9 +500,13 @@ def _confirm(bid: uuid.UUID, open_, p, option: int, choices: Optional[Dict[str, 
         raise
     _db(store.update_message, bid, open_["id"], state="done")
     ref = [(out.get("appointment") or {}).get("id")] if (out.get("appointment") or {}).get("id") else []
-    done = out.get("words") or prop.get("words") or ""
-    tell = out.get("emails_words") or ""
-    text = "Done. " + done + ("" if not tell or tell in done else " " + tell)
+    view = CA._view(p["id"], p["result"]["interpret"], prop)
+    if view.get("summary"):                         # what was done, as short as it was proposed
+        text = "Done. " + view["summary"]
+    else:
+        done = out.get("words") or prop.get("words") or ""
+        tell = out.get("emails_words") or ""
+        text = "Done. " + done + ("" if not tell or tell in done else " " + tell)
     if p["request"].get("source") == "week_fix":
         text += " The weeks still missing are scheduled now."
         _schedule_weeks_now(bid)

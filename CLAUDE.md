@@ -174,6 +174,15 @@ are not posted while any Cognex message waits for a reply (`thread.sync`), so th
 request; they come one by one once it is answered (each reply triggers the next). A short reply (YES/NO/number)
 answers the owner's open request first, else the newest item; "Yes to which?" remains only for an old thread with
 several items already waiting side by side.
+Short previews (the owner's rule): a ready proposal is shown as its `summary` (`chat_api.summary`, 2-4 plain lines
+under 300 characters) then "YES?", with Yes / No / Details; "details" (`thread.DETAILS`) re-asks it with the full
+words (addresses included). New staff grouped by role ("Add Tom (dentist), Lisa, Sarah and Mia (hygienists)"),
+several rules as a count ("Add 4 rules"), an absence as who covers ("Maria covers Tom's 3 lessons") and what YES
+does with the rest, a rule that can't be kept as one line with its plain reason (`_why`; the rules translator is
+asked for one short plain phrase). Shortened in steps when too long (rules counted first). Nothing the owner sees
+carries internal terms (`chat_api.plain`: no rule ids, weights, slot types, blocks). Rules said with an absence or
+cancel apply to every published week on YES (`_apply_later` after the request's own week; the preview says so).
+"Done." repeats the summary.
 `explain.reasons`/`staffing` count only people not away (`explain._out`). Tests `tests/test_enduser_chat_more.py`.
 Every Cognex thread message carries `sms` (`thread.sms`: at most 320 characters, emails as a count, no addresses,
 the choices numbered, "Reply YES, 2/3 or NO"). Tests `tests/test_enduser_thread_sms.py`. Solver words the owner sees (a conflict, a change, a held edit, a week that can't be built) go through `schedule.say`: a booking's slot id becomes "Test 26's cleaning", a slot of the hours "the cleaning from your hours", a staff or room ref its name (the raw `/v1/schedule` API keeps ids). Tests `tests/test_enduser_edits.py`; real Google: `scripts/app_edits_check.py`. Plain-English requests (rules describe/answer, thread messages the model reads) are limited per business per day (the business's date): `api.ai_call` counts each one atomically before the model is asked (`app_ai_usage`, migration 20); default 100 (`APP_AI_DAILY_LIMIT`, or the business's `ai_daily_limit`); over it: 429 `ai_limit`; `GET /app/v1/me` shows `ai_today`. The business name is set at sign-up (`business_name` on `/auth/google/start`) or by `PATCH /app/v1/business` (`name_set`); it is trimmed and must be 1-60 characters with no link, web address or email (`api.business_name`, 400 `bad_business_name`, also at sign-up before Google is asked); a rename renames our calendars and quietly re-publishes (an update notifies only when its guest-visible content changed, `guest_hash`; migration 16).

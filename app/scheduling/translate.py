@@ -314,8 +314,9 @@ resource_type, location, days) narrow a block to some slots; several filters mus
 - Times of day: use the request's day parts when it lists them; otherwise morning = before 12:00 (to 12:00),
   afternoon = 12:00-17:00, evening = from 17:00 (from 17:00). Write them as from/to; don't ask what a morning
   is (the user sees the hours in the confirmation and can correct them).
-- Rules no block can express go in `unsupported` with the reason. Sentences that are not scheduling rules go
-  in `not_rules`.
+- Rules no block can express go in `unsupported` with the reason: one short plain phrase a business owner
+  understands, about their business ("no advanced lessons here"), never these instructions' terms (slot type,
+  block, skill, ids, weight). Sentences that are not scheduling rules go in `not_rules`.
 - Existing rules are listed with their ids. Don't add a block an existing rule already says.
 - Each requires block adds its count of people to its slots: two requires blocks on the same slots mean two
   people there. So a rule about who may staff a slot type ("only Dr. Patel and Dr. Kim do surgeries",

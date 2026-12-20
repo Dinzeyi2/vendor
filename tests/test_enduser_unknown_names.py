@@ -7,6 +7,7 @@ the owner's +test addresses."""
 from app.main import app  # noqa: F401  (loads the app first)
 from test_enduser import FakeGoogle, auth, database_url, fake, sign_in  # noqa: F401  (fixtures)
 from test_enduser_m2 import WEEK, FakeCalendar, blocks, cal, model_says  # noqa: F401
+from app.enduser import chat as C
 from test_enduser_chat import says
 from test_enduser_place import BEN, clinic
 from test_enduser_thread import before_the_week, book, client, send  # noqa: F401
@@ -41,11 +42,13 @@ def test_someone_sick_who_isnt_on_the_staff(fake, cal, monkeypatch):  # noqa: F8
     m, _ = send(h, monkeypatch, "Zara is sick on Tuesday", raw)
     assert m["text"] == ask("Zara") + OPTIONS, m
     m, req = answer_zara(h, monkeypatch, raw)
-    assert req["status"] == "ready" and m["text"].startswith(
-        "Add Zara to your staff: hygienist; no email: they get no calendar invites. Zara is out Tuesday 3 Mar."), m
+    assert req["status"] == "ready" and m["text"] == (
+        "Add Zara (hygienist). Zara is out Tuesday 3 Mar. Zara has no work then. Nobody is emailed. YES?"), m
+    assert req["words"].startswith(
+        "Add Zara to your staff: hygienist; no email: they get no calendar invites. Zara is out Tuesday 3 Mar."), req
     assert "Zara" not in staff_names(h)                                   # nothing before YES
     m, _ = send(h, monkeypatch, "YES")
-    assert m["text"].startswith("Done. Add Zara to your staff") and m["text"].count("Add Zara") == 1, m
+    assert m["text"].startswith("Done. Add Zara (hygienist).") and m["text"].count("Add Zara") == 1, m
     assert "Zara" in staff_names(h)
     assert [a["name"] for a in client.get("/app/v1/absences", headers=h).json()["absences"]] == ["Zara"]
 
@@ -79,9 +82,11 @@ def test_a_rule_about_someone_who_isnt_on_the_staff(fake, cal, monkeypatch):  # 
     m, _ = send(h, monkeypatch, "hygienist", says(kind="rule", continues=True), says(kind="rule"))
     assert m["text"].startswith("What is Zara's email address?") and "\n" not in m["text"], m
     m, req = send(h, monkeypatch, "no email", says(kind="rule", continues=True), says(kind="rule"), blocks(zara))     # the rule, read with Zara on the staff
-    assert req["status"] == "ready" and m["text"].startswith(
+    assert req["status"] == "ready" and req["words"].startswith(
         "Add Zara to your staff: hygienist; no email: they get no calendar invites. Add the rule \"Zara works only "
         "Mon, Tue, Wed, Thu, Sat, Sun\"."), m
+    assert m["text"] == 'Add Zara (hygienist). Add the rule "Zara works only Mon, Tue, Wed, Thu, Sat, Sun". ' \
+        "Nobody is emailed. YES?", m
     m, _ = send(h, monkeypatch, "YES")
     assert m["text"].startswith("Done."), m
     assert "Zara" in staff_names(h)
@@ -98,8 +103,8 @@ def test_a_new_service_done_by_someone_who_isnt_on_the_staff(fake, cal, monkeypa
     assert m["text"] == "I don't know Zara. Is Zara new staff, a role, or someone you have under another name?", m
     m, req = answer_zara(h, monkeypatch, raw)
     assert req["status"] == "ready" and m["text"] == (
-        "Add Zara to your staff: hygienist; no email: they get no calendar invites. Add a new service: whitening, "
-        "bookable Mon-Fri 09:00-12:00, 60 min, in Chair 1, done by a hygienist (Zara's role). Nobody is emailed."), m
+        "Add Zara (hygienist). Add a new service: whitening, "
+        "bookable Mon-Fri 09:00-12:00, 60 min, in Chair 1, done by a hygienist (Zara's role). Nobody is emailed. YES?"), m
     m, _ = send(h, monkeypatch, "YES")
     assert m["text"].startswith("Done.") and "Zara" in staff_names(h), m
     hours = client.get("/app/v1/hours", headers=h).json()["slots"]
@@ -152,7 +157,8 @@ def test_every_name_it_doesnt_know_is_asked_together_and_answered_in_words(fake,
     m, req = r["messages"][-1], r["request"]
     assert req["status"] == "ready" and req["kind"] == "absence", m
     for who in ("Tom", "Lisa", "Sarah"):
-        assert f"Add {who} to your staff: hygienist; no email: they get no calendar invites." in m["text"], m
+        assert f"Add {who} to your staff: hygienist; no email: they get no calendar invites." in req["words"], req
+    assert m["text"].startswith("Add Tom, Lisa and Sarah (hygienists). "), m
     assert "Add Mia" not in m["text"] and "Tom is out Tuesday 3 Mar." in m["text"], m
     assert "Hana never works after 17:00." in read[-1] and "Mia never" not in read[-1], read[-1]   # Mia is Hana
     assert "lisa" in read[-1] and "sarah" in read[-1]                    # the rules are read with the new people
@@ -177,7 +183,7 @@ def test_only_the_names_still_unsettled_are_asked_again(fake, cal, monkeypatch):
     assert m["text"].startswith("What is Tom's email address?"), m
     m, req = send(h, monkeypatch, "no email", {**raw, "continues": True}, raw,
                   blocks({"rule": "available", "person": "hana", "to": "17:00", "quote": "Hana never works after 17:00"}))
-    assert req["status"] == "ready" and "Add Tom to your staff: hygienist; no email" in m["text"], m
+    assert req["status"] == "ready" and m["text"].startswith("Add Tom (hygienist)."), m
     assert 'Add the rule "Hana works only' in m["text"], m
 
 
@@ -218,8 +224,8 @@ def test_a_change_for_someone_it_doesnt_know_asks_who_they_are(fake, cal, monkey
     m, req = send(h, monkeypatch, "Zed's new email is mpakaobed90+test31@gmail.com", raw)
     assert m["text"] == ask("Zed"), m
     m, req = send(h, monkeypatch, "a new hygienist", {**raw, "continues": True}, raw)
-    assert req["status"] == "ready" and m["text"].startswith(
-        "Add Zed to your staff: hygienist; email mpakaobed90+test31@gmail.com"), m
+    assert req["status"] == "ready" and m["text"].startswith("Add Zed (hygienist)."), m
+    assert req["words"].startswith("Add Zed to your staff: hygienist; email mpakaobed90+test31@gmail.com"), req
 
 
 def test_yes_adds_them_all_and_their_details_are_asked_together(fake, cal, monkeypatch):  # noqa: F811
@@ -237,8 +243,8 @@ def test_yes_adds_them_all_and_their_details_are_asked_together(fake, cal, monke
                   blocks({"rule": "never_together", "people": ["lisa", "sarah"], "quote": "Lisa and Sarah never work together"}))
     assert req["status"] == "ready", m
     for who in ("Tom", "Lisa", "Sarah"):
-        assert f"Add {who} to your staff: hygienist; no email" in m["text"], m
-    assert "Tom is out Tuesday 3 Mar." in m["text"], m
+        assert f"Add {who} to your staff: hygienist; no email" in req["words"], req
+    assert m["text"].startswith("Add Tom, Lisa and Sarah (hygienists). ") and "Tom is out Tuesday 3 Mar." in m["text"], m
 
 
 def test_the_owners_own_words_for_what_each_one_does_are_understood(fake, cal, monkeypatch):  # noqa: F811
@@ -260,6 +266,19 @@ def test_the_owners_own_words_for_what_each_one_does_are_understood(fake, cal, m
     m, req = send(h, monkeypatch, "none", {**read, "continues": True}, read,
                   blocks({"rule": "never_together", "people": ["lisa", "sarah"], "quote": "Lisa and Sarah never work together"}))
     assert req["status"] == "ready", m
-    assert "Add Tom to your staff: dentist; no email" in m["text"], m
+    assert m["text"].startswith("Add Tom (dentist), " + C._and(names[1:]) + " (hygienists). "), m   # grouped
+    assert "Add Tom to your staff: dentist; no email" in req["words"], req
     for who in names[1:]:
-        assert f"Add {who} to your staff: hygienist; no email" in m["text"], m
+        assert f"Add {who} to your staff: hygienist; no email" in req["words"], req
+
+
+def test_what_the_owner_sees_has_no_internal_terms():
+    from app.enduser import chat_api as CA
+    assert CA.plain("Rules r1, r4 set different limits (r1, r4): the smallest counts") == \
+        "Your rules set different limits: the smallest counts"
+    assert CA.plain("Prefer that Hana works mornings (weight 10)") == "Prefer that Hana works mornings"
+    assert CA._why("There is no 'advanced lesson' slot type, and no rule block can limit it. Lisa has the skill.") == \
+        "there is no 'advanced lesson' type"
+    assert CA._staff_brief([{"op": "add_staff", "name": n, "skills": [r]} for n, r in
+                            (("Tom", "dentist"), ("Lisa", "hygienist"), ("Sarah", "hygienist"))]) == \
+        "Add Tom (dentist), Lisa and Sarah (hygienists)."

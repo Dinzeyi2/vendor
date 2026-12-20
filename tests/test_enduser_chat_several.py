@@ -66,12 +66,16 @@ def test_a_sickness_and_rules_in_one_message_are_one_preview_and_one_yes(fake, c
     h, rooms, a, b, who, other, m, req = sick_with_rules(fake, cal, monkeypatch, [lee],
                                                          "Dr. Lee works at most 5 shifts a week.")
     assert req["status"] == "ready" and req["kind"] == "absence", req
-    assert m["text"].startswith(f'Add the rule "{LEE}". '
-                                f"{who} is out Tuesday 3 Mar. Changes: Tue 3 Mar 13:00 Anna Test's cleaning (Chair 1): "
-                                f"{other} instead of {who}"), m
+    assert m["text"].startswith(f'Add the rule "{LEE}". {who} is out Tuesday 3 Mar. {other} covers {who}\'s'), m
+    assert m["text"].endswith(" emailed. YES?") and len(m["text"]) <= 320, m          # short; the rest: "details"
+    assert req["words"].startswith(f'Add the rule "{LEE}". '
+                                   f"{who} is out Tuesday 3 Mar. Changes: Tue 3 Mar 13:00 Anna Test's cleaning (Chair 1): "
+                                   f"{other} instead of {who}"), req
     unchanged = [x for x in (staff_of(h, "2026-03-03", b["id"])["staff"],) if who not in x]
+    d, _ = say(h, "details")                         # the full words, asked again
+    assert d["text"] == req["words"] + " YES?" and d["open"], d
     if unchanged:                                    # Ben's cleaning stays with the other hygienist
-        assert f"Unchanged: Ben Test's cleaning 14:00 (Chair 1) with {other}." in m["text"], m
+        assert f"Unchanged: Ben Test's cleaning 14:00 (Chair 1) with {other}." in d["text"], d
     assert LEE not in rules(h)                                           # nothing before YES
     m, _ = say(h, "yes")
     assert m["text"].startswith(f'Done. Add the rule "{LEE}".'), m
