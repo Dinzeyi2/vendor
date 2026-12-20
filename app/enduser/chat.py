@@ -1081,6 +1081,28 @@ def _setup(ctx: Dict[str, Any], raw: Dict[str, Any], all_text: str, answers: Lis
     questions: List[Dict[str, Any]] = []
     q_name = "What is the new staff member's name?"
     name = _clean_name(_answer(answers, q_name) or raw.get("new_staff_name") or "")
+    unk = next((n for n in raw.get("unknown_names") or [] if isinstance(n, str) and n.strip()), "")
+    if not name and unk:                         # "Zed's new email is ...": who is Zed? (the one question)
+        nm = Names(ctx, answers, all_text)
+        got = nm.said(unk)
+        r = {"new": "staff"} if got and got["as"] == "staff" else nm.resolve(unk, ("staff", "customer"))
+        if got and got["as"] == "staff":         # new staff: their details from the message and the answer
+            raw = {**raw, "new_staff_role": raw.get("new_staff_role") or got.get("role") or "",
+                   "new_staff_email": raw.get("new_staff_email") or got.get("email") or "",
+                   "no_email": got.get("no_email")}
+        if r is None:
+            qs = nm.questions()
+            return {"status": "needs_answers", "request": req, "questions": [{**q, "id": f"q{i + 1}"}
+                                                                             for i, q in enumerate(qs)]}
+        if r.get("kind") == "staff":
+            return _edit_staff(ctx, {**raw, "setup_op": "edit_staff", "staff": r["id"], "staff_words": r["name"]},
+                               all_text, answers)
+        if r.get("kind") == "customer":
+            return _edit_customer(ctx, {**raw, "customer": r["id"], "customer_words": r["name"]}, all_text, answers)
+        if r.get("new") == "customer":
+            return _cant(req, f"No customer of yours is called {_clean_name(unk)}, so there is nothing of theirs to "
+                              "change.")
+        name = _clean_name(unk)
     if not name:
         questions.append(_q("name", q_name, []))
     elif _same_staff(ctx, name):

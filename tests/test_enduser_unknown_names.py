@@ -208,3 +208,14 @@ def test_cancelling_the_only_booking_of_a_week_and_booking_again(fake, cal, monk
     assert req["status"] == "ready" and "Lesson with Maria, Wed 4 Mar 08:00" in m["text"], m
     m, _ = send(h, monkeypatch, "YES")
     assert m["text"].startswith("Done."), m
+
+
+def test_a_change_for_someone_it_doesnt_know_asks_who_they_are(fake, cal, monkeypatch):  # noqa: F811
+    """"Zed's new email is ..." read as a setup with no name: the one question about Zed, then what was meant."""
+    h, staff, rooms = clinic(fake, cal, monkeypatch)
+    raw = says(kind="setup", new_staff_email="mpakaobed90+test31@gmail.com", unknown_names=["Zed"])
+    m, req = send(h, monkeypatch, "Zed's new email is mpakaobed90+test31@gmail.com", raw)
+    assert m["text"] == ask("Zed"), m
+    m, req = send(h, monkeypatch, "a new hygienist", {**raw, "continues": True}, raw)
+    assert req["status"] == "ready" and m["text"].startswith(
+        "Add Zed to your staff: hygienist; email mpakaobed90+test31@gmail.com"), m
