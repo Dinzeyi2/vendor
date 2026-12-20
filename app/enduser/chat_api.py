@@ -1040,8 +1040,13 @@ def propose_absence(bid, setup, ctx, req) -> Dict[str, Any]:
                          [{"add_rule": rule}] + [{"remove_slot": s} for s in mine], base_rules)
         if result.get("status") == "conflict":
             c = result.get("conflicts") or {}
+            clash = "; ".join(w for w in S.say(bid, c.get("words", []))
+                              if not w.startswith(f"{name} is away from"))      # the head says that
+            if _NEW_RULES.get() is not None:              # the rules said with it don't fit what is booked
+                return {"status": "cant", "kind": "absence", "words": f"{head} With the rules in your message, "
+                        f"what is booked that week can't all be covered: {clash}. Nothing was changed."}
             return {"status": "cant", "kind": "absence", "words": f"{head} Even without their work the schedule "
-                    "can't keep every rule: " + "; ".join(S.say(bid, c.get("words", []))) + "."}
+                    "can't keep every rule: " + clash + "."}
         slot_of = {x["id"]: x for x in expanded["slots"]}
         rows = result.get("schedule", [])
         request = {**expanded, "slots": [x for x in expanded["slots"] if x["id"] not in mine]}

@@ -312,6 +312,11 @@ resource_type, location, days) narrow a block to some slots; several filters mus
 - Rules no block can express go in `unsupported` with the reason. Sentences that are not scheduling rules go
   in `not_rules`.
 - Existing rules are listed with their ids. Don't add a block an existing rule already says.
+- Each requires block adds its count of people to its slots: two requires blocks on the same slots mean two
+  people there. So a rule about who may staff a slot type ("only Dr. Patel and Dr. Kim do surgeries",
+  "only dentists do exams") changes that type's existing requires rule instead of adding a second one: remove it and
+  add one with the skill those people have (the same count). When the people named share no skill that only
+  they have, ask.
 - Act on clear changes without asking. When the text drops an existing rule, list its id in `remove`. When it
   changes one ("Dr. Lee now works Fridays too", "make that 3 Saturdays", "10 minutes instead"), `remove` the
   old id and `add` the changed block: copy the old block's other fields unchanged and change only what the
@@ -324,6 +329,8 @@ resource_type, location, days) narrow a block to some slots; several filters mus
 - "Dr. Lee only works Monday to Thursday" -> available, person lee, days MO TU WE TH.
 - "Ann works 9 to 5" -> available, person ann, from 09:00, to 17:00.
 - "Every cleaning needs a hygienist" -> requires, slot_type cleaning, count 1, skill hygienist.
+- "Only Dr. Patel and Dr. Kim may do surgeries" (they are the only people with skill surgeon; existing r2:
+  requires surgery count 1 skill dentist) -> remove r2; add requires, slot_type surgery, count 1, skill surgeon.
 - "Nobody works more than 2 Saturdays a month" -> max_per_period, count 2, period month, unit days, days SA.
 - "At most 5 shifts a week for Bob" -> max_per_period, person bob, count 5, period week.
 - "Keep 15 minutes free after every appointment" -> buffer_after, minutes 15, plus slot_type appointment if

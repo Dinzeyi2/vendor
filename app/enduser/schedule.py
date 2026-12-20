@@ -149,8 +149,8 @@ def translate_context(business: Dict[str, Any], staff, rooms, hours) -> Dict[str
                            "resources": resources(rooms),
                            "slot_types": sorted({h["type"] for h in hours}),
                            "locations": sorted({r["location"] for r in rooms if r["location"]})}
-    if business.get("group_label"):
-        ctx["group_label"] = business["group_label"]
+    if business.get("group_label") or any(h.get("kind") == "bookable" for h in hours):
+        ctx["group_label"] = business.get("group_label") or "customer"   # bookings are grouped by customer
     return {k: v for k, v in ctx.items() if v != []}
 
 
