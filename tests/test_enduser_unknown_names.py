@@ -14,13 +14,14 @@ from test_enduser_thread import before_the_week, book, client, send  # noqa: F40
 OPTIONS = ""                     # one plain question, never a list to pick from (a number still works)
 
 
-def ask(*names):
-    if len(names) == 1:
-        return (f"I don't know {names[0]}. Is {names[0]} new staff, a customer, a room/car/machine, or someone you "
-                "have under another name?")
-    said = ", ".join(names[:-1]) + " and " + names[-1]
-    return (f"I don't know {said}. Is each new staff, a customer, a room/car/machine, or someone you have under "
-            f"another name? (e.g. \"{names[0]} and {names[1]} are new staff, ...\")")
+def ask(*names, guess="staff", kind=""):
+    x = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+    be = "is" if len(names) == 1 else "are"
+    if guess == "customer":
+        return f"{x} {be}n't one of your customers yet. Add them as a new customer?"
+    if guess == "resource":
+        return f"{x} {be}n't in your list yet. Add it as a new {kind}?"
+    return f"{x} {be}n't on your staff yet. Add them as new staff?"
 
 
 def answer_zara(h, monkeypatch, raw):
@@ -53,7 +54,7 @@ def test_something_closed_that_the_business_doesnt_have(fake, cal, monkeypatch):
     h, staff, rooms = clinic(fake, cal, monkeypatch, chairs=2)
     raw = says(kind="absence", unavailable_words="Chair 3", from_day="2026-03-04", to_day="2026-03-04")
     m, _ = send(h, monkeypatch, "Chair 3 is closed on Wednesday", raw)
-    assert m["text"] == ask("Chair 3") + OPTIONS, m
+    assert m["text"] == ask("Chair 3", guess="resource", kind="chair") + OPTIONS, m
     m, req = send(h, monkeypatch, "it's a chair", {**raw, "continues": True}, raw)
     assert req["status"] == "ready" and m["text"].startswith(
         "Add Chair 3 (chair, Downtown). Chair 3 is unavailable Wednesday 4 Mar."), m
@@ -114,13 +115,13 @@ def test_an_unknown_customer_cant_be_moved_or_cancelled_and_says_why(fake, cal, 
     book(h, rooms, "2026-03-03T13:00", "2026-03-03T13:45", BEN, "Ben Test")
     m, _ = send(h, monkeypatch, "cancel Maria Lopez's cleaning on Tuesday",
                 says(kind="cancel", customer_words="Maria Lopez"))
-    assert m["text"] == ask("Maria Lopez") + OPTIONS, m
+    assert m["text"] == ask("Maria Lopez", guess="customer") + OPTIONS, m
     m, req = send(h, monkeypatch, "she's Ben Test", says(kind="cancel", customer_words="Maria Lopez", continues=True),
                   says(kind="cancel", customer_words="Maria Lopez"))     # someone they have under another name
     assert req["status"] == "ready" and "Ben Test" in m["text"], m
     send(h, monkeypatch, "NO")
     m, _ = send(h, monkeypatch, "cancel Lisa Lopez's cleaning on Tuesday", says(kind="cancel", customer_words="Lisa Lopez"))
-    assert m["text"] == ask("Lisa Lopez") + OPTIONS, m
+    assert m["text"] == ask("Lisa Lopez", guess="customer") + OPTIONS, m
     m, _ = send(h, monkeypatch, "a customer", says(kind="cancel", customer_words="Lisa Lopez", continues=True),
                 says(kind="cancel", customer_words="Lisa Lopez"))
     assert m["text"] == "No customer of yours is called Lisa Lopez, so nothing of theirs is booked to cancel.", m
@@ -137,7 +138,7 @@ def test_every_name_it_doesnt_know_is_asked_together_and_answered_in_words(fake,
                also_rules=rules, unknown_names=["Tom", "Lisa", "Sarah", "Mia"])
     m, req = send(h, monkeypatch, f"Tom is sick on Tuesday. Rules to respect: {rules}", raw)
     assert req["status"] == "needs_answers" and m["text"] == ask("Tom", "Lisa", "Sarah", "Mia"), m
-    assert m["buttons"] == [] and m["open"], m                           # answered in words
+    assert m["buttons"] == [{"label": "Yes", "reply": "YES"}, {"label": "No", "reply": "NO"}] and m["open"], m   # YES, or words
     read = []
     queue = [{**raw, "continues": True}, raw, blocks({"rule": "available", "person": "hana", "to": "17:00",
                                                        "quote": "Hana never works after 17:00"})]
@@ -171,11 +172,11 @@ def test_only_the_names_still_unsettled_are_asked_again(fake, cal, monkeypatch):
     m, req = send(h, monkeypatch, "Tom is a hygienist", {**raw, "continues": True}, raw)
     assert m["text"] == ask("Mia") + OPTIONS, m                          # Tom is settled; Mia is asked alone
     m, req = send(h, monkeypatch, "someone I have under another name", {**raw, "continues": True}, raw)
-    assert m["text"].startswith("What is Tom's email address?"), m
-    m, req = send(h, monkeypatch, "no email", {**raw, "continues": True}, raw)                       # then: which one is Mia?
     assert m["text"] == "Which one is Mia: Dr. Lee, Hana or Chair 1?", m
-    m, req = send(h, monkeypatch, "Hana", {**raw, "continues": True}, raw, blocks({"rule": "available", "person": "hana", "to": "17:00",
-                                                     "quote": "Hana never works after 17:00"}))
+    m, req = send(h, monkeypatch, "Hana", {**raw, "continues": True}, raw)
+    assert m["text"].startswith("What is Tom's email address?"), m
+    m, req = send(h, monkeypatch, "no email", {**raw, "continues": True}, raw,
+                  blocks({"rule": "available", "person": "hana", "to": "17:00", "quote": "Hana never works after 17:00"}))
     assert req["status"] == "ready" and "Add Tom to your staff: hygienist; no email" in m["text"], m
     assert 'Add the rule "Hana works only' in m["text"], m
 
@@ -219,3 +220,22 @@ def test_a_change_for_someone_it_doesnt_know_asks_who_they_are(fake, cal, monkey
     m, req = send(h, monkeypatch, "a new hygienist", {**raw, "continues": True}, raw)
     assert req["status"] == "ready" and m["text"].startswith(
         "Add Zed to your staff: hygienist; email mpakaobed90+test31@gmail.com"), m
+
+
+def test_yes_adds_them_all_and_their_details_are_asked_together(fake, cal, monkeypatch):  # noqa: F811
+    """"Add them as new staff?" YES, then one question for what they do and one for their emails, for all of them."""
+    h, staff, rooms = clinic(fake, cal, monkeypatch)
+    raw = says(kind="absence", unavailable_words="Tom", from_day="2026-03-03", to_day="2026-03-03",
+               also_rules="Lisa and Sarah never work together.", unknown_names=["Tom", "Lisa", "Sarah"])
+    m, _ = send(h, monkeypatch, "Tom is sick on Tuesday. Rules to respect: Lisa and Sarah never work together.", raw)
+    assert m["text"] == ask("Tom", "Lisa", "Sarah"), m
+    m, _ = send(h, monkeypatch, "YES", raw)                              # no list, no model needed: YES answers it
+    assert m["text"] == "What do Tom, Lisa and Sarah do: dentist or hygienist?", m
+    m, _ = send(h, monkeypatch, "hygienists", {**raw, "continues": True}, raw)
+    assert m["text"].startswith("What are the email addresses of Tom, Lisa and Sarah?"), m
+    m, req = send(h, monkeypatch, "none", {**raw, "continues": True}, raw,
+                  blocks({"rule": "never_together", "people": ["lisa", "sarah"], "quote": "Lisa and Sarah never work together"}))
+    assert req["status"] == "ready", m
+    for who in ("Tom", "Lisa", "Sarah"):
+        assert f"Add {who} to your staff: hygienist; no email" in m["text"], m
+    assert "Tom is out Tuesday 3 Mar." in m["text"], m

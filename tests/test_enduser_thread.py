@@ -76,8 +76,8 @@ def test_a_question_is_answered_in_the_thread_and_no_drops_it(fake, cal, monkeyp
     ask = says(type="cleaning", customer="new", customer_words="Ben Test", new_customer_name="Ben Test",
                from_day="2026-03-03", to_day="2026-03-03", day_part="afternoon")
     m, req = send(h, monkeypatch, "book Ben Test for a cleaning on Tuesday afternoon", ask)
-    assert m["text"].startswith("I don't know Ben Test. Is Ben Test new staff, a customer, a room/car/machine, or someone you have under another name?" ), m
-    assert m["buttons"] == []                                                   # a plain question, no list
+    assert m["text"].startswith("Ben Test isn't one of your customers yet. Add them as a new customer?"), m
+    assert m["buttons"] == [{"label": "Yes", "reply": "YES"}, {"label": "No", "reply": "NO"}]        # a yes/no question
     m, req = send(h, monkeypatch, "a customer", {**ask, "continues": True}, ask)   # a customer: their email
     assert m["text"] == "What is Ben Test's email address? (The invite goes there.)" and m["open"], m
     m2, req2 = send(h, monkeypatch, BEN, {**ask, "continues": True},   # an answer: read with the thread, then
@@ -163,14 +163,14 @@ def test_an_answer_never_turns_the_request_into_another_one(fake, cal, monkeypat
                new_customer_email=BEN, staff_words="Zara", from_day="2026-03-03", to_day="2026-03-03",
                day_part="afternoon")
     m, req = send(h, monkeypatch, f"book Ben Test ({BEN}) with Zara for a cleaning on Tuesday afternoon", raw)
-    assert m["text"].startswith("I don't know Zara. Is Zara new staff, a customer, a room/car/machine, or someone you have under another name?" ), m
+    assert m["text"].startswith("Zara isn't on your staff yet. Add them as new staff?"), m
     kinds = []
 
     def model(system, messages, schema, timeout):    # the answers' reading: only "add" is allowed
         kinds.append(schema["properties"]["kind"]["enum"])
         return raw
     monkeypatch.setattr(T, "ask_claude", model)
-    for reply in ("1", "2", "1"):                    # by number still: new staff, hygienist, no email
+    for reply in ("yes", "2", "1"):                  # YES: new staff; a number still works: hygienist, no email
         m = client.post("/app/v1/thread", headers=h, json={"text": reply}).json()["messages"][-1]
     assert kinds and all(k == ["add"] for k in kinds), kinds
     assert m["text"].startswith("Add Zara to your staff: hygienist") and \

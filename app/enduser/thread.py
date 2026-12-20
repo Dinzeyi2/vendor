@@ -195,7 +195,9 @@ def _reply(view: Dict[str, Any]) -> Tuple[str, List[Dict[str, str]], str]:
     NO (a typed 2 or 3 still takes its other times), or a plain answer."""
     status = view.get("status")
     if status == "needs_answers" and view.get("questions"):
-        return simple(view["questions"][0]), [], "open"
+        q = view["questions"][0]                 # "Add them as new staff?": YES / NO answer it
+        return simple(q), ([{"label": "Yes", "reply": "YES"}, {"label": "No", "reply": "NO"}] if q.get("yes_no")
+                           else []), "open"
     if status == "ready":                    # what will be done; YES does it (its other times are not listed)
         return view.get("words") or "", [{"label": "Yes", "reply": "YES"}, {"label": "No", "reply": "NO"}], "open"
     text = view.get("words") or view.get("message") or ""
@@ -224,6 +226,8 @@ def post_message(body: ThreadIn, who: Dict[str, Any] = Depends(signed_in)):
     mine = _db(store.add_message, bid, "owner", body.text)
     reply, view = handle(bid, body.text, opens, before)
     out: Dict[str, Any] = {"messages": [_public(mine), _public(reply)]}
+    if reply.get("state") != "open":         # the owner's request is finished: Cognex's next item, if any, now
+        _db(sync_quietly, bid, True)
     if view is not None:
         out["request"] = view
     return out
@@ -242,13 +246,17 @@ def handle(bid: uuid.UUID, text: str, opens: List[Dict[str, Any]], before: List[
     """The owner's message -> (Cognex's reply message, the request's view or None). `opens`: the Cognex messages
     waiting for a reply, newest first; `before`: the thread before this message, newest first.
 
-    A short reply (YES, NO, a number) answers the newest Cognex message, and only when that message waits for a
-    reply and nothing else arrived beside it since the owner last wrote. Otherwise it is never applied to an older
-    message: Cognex asks "Yes to which? 1) ... 2) ..."."""
+    A short reply (YES, NO, a number) answers the owner's own open request first (Cognex's items wait while one is
+    open and come one at a time), else the newest waiting item; "Yes to which?" is only for an old thread that
+    still has several items waiting side by side."""
     t = _norm(text)
     short = t in YES or t in NO or t.isdigit()
     req_open = next((m for m in opens if _is_request(m)), None)
-    if short and opens:
+    if short and req_open is not None:          # the request the owner is in the middle of: always first
+        got = _answer(bid, req_open, t)
+        if got is not None:
+            return got
+    if short and opens and req_open is None:
         newest = next((m for m in before if m["role"] == "cognex"), None)
         if newest is not None and newest["state"] == "open" and (newest["data"] or {}).get("which"):
             return _which_reply(bid, newest, t, opens)
@@ -307,6 +315,11 @@ def _answer(bid: uuid.UUID, m: Dict[str, Any], t: str):
             return got
     if d.get("item"):
         return _item_reply(bid, m, t)
+    if p is not None and (t in YES or t in NO):     # a yes/no question of the open request: YES / NO answer it
+        interp = p["result"]["interpret"]
+        qs = interp.get("questions") or []
+        if interp["status"] == "needs_answers" and qs and qs[0].get("yes_no"):
+            return _request(bid, "yes" if t in YES else "no", m, p, force=True)
     if t in NO:
         _close(bid, m)
         if d.get("action_id"):                      # a staff rework's appointment choice: the proposal is dismissed
@@ -602,7 +615,8 @@ def sync(bid: uuid.UUID, force: bool = False) -> int:
         return 0
     _synced[bid] = now
     items = H.needs_you(bid)
-    asked = [i for i in items if i["kind"] == "automation_proposed"]          # listed newest first: posted oldest
+    waiting = any(m["state"] == "open" for m in store.thread(bid, 20) if m["role"] == "cognex")   # one thing at a
+    asked = [i for i in items if i["kind"] == "automation_proposed"]                    # time: none while open          # listed newest first: posted oldest
     items = [i for i in items if i["kind"] != "automation_proposed"] + asked[::-1]   # first, so the newest is last
     posted = store.item_messages(bid)
     have = {m["item_key"] for m in posted if m.get("item_key")}
@@ -610,12 +624,13 @@ def sync(bid: uuid.UUID, force: bool = False) -> int:
     for it in items:
         k = _key(it)
         keys.add(k)
-        if k in have:
+        if k in have or waiting:
             continue
         text, buttons, state, data, about = _item_message(bid, it)
         if store.add_message(bid, "cognex", text, buttons=buttons, state=state, item_key=k, about=about,
                              data={**data, "key": k}):
             n += 1
+            waiting = state == "open"           # the next one after this is answered
     for m in posted:
         k = m.get("item_key") or (m["data"] or {}).get("key")
         if k in keys:

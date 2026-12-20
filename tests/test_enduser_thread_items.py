@@ -45,21 +45,20 @@ def test_a_week_that_cant_be_scheduled_comes_with_its_tested_fixes(fake, cal, mo
     bid = bid_of(h)
     add_exam(h, rooms[1]["id"], "09:00", "09:45")                      # two exams at 09:00, one dentist
     H.extend(bid, weeks_per_tick=2)
-    week, old = thread(h)                                              # Cognex writes first: two items
+    msgs = thread(h)                                                   # Cognex writes first: one at a time
+    assert len(msgs) == 1 and msgs[0]["open"], msgs
+    if msgs[0]["text"].startswith("1 published week still follows"):  # the other item first: answered, then the week
+        m, _ = send(h, monkeypatch, "no")
+        assert m["text"] == "OK, they stay as they are for now.", m
+        msgs = [x for x in thread(h) if x["open"]]
+    [week] = [x for x in msgs if x["open"]]
     assert week["text"] == ("The week of Monday 9 Mar couldn't be scheduled: Every exam needs 1 dentist (Mon 9 Mar "
                             "09:00 has 2 exams at once, needing 2 dentists; there is only 1). Add a dentist? "
                             "(Or: drop \"Every exam needs 1 dentist\".)"), week
-    assert [b["reply"] for b in week["buttons"]] == ["YES", "NO"] and week["open"]
-    assert old["text"].startswith("1 published week still follows your old hours. Bring it up to date?") and old["open"]
-    assert len(thread(h)) == 2                                         # posted once
-    # both arrived since the owner last wrote: "2" isn't applied to either silently
-    m, _ = send(h, monkeypatch, "2")
-    lines = m["text"].split("\n")
-    assert lines[0] == '"2" to which?' and lines[1].startswith("1) 1 published week still follows") and \
-        lines[2].startswith("2) The week of Monday 9 Mar couldn't") and m["open"], m
+    assert [b["reply"] for b in week["buttons"]] == ["YES", "NO"]
     ran = []
     monkeypatch.setattr(TH, "_schedule_weeks_now", lambda b: ran.append(b))
-    m, req = send(h, monkeypatch, "2")                                 # the week: its other fix, previewed
+    m, req = send(h, monkeypatch, "2")                                 # the week: its other fix (a number works)
     assert m["open"] and m["text"].startswith('Remove the rule "Every exam needs 1 dentist".'), m
     assert req["kind"] == "setup" and req["status"] == "ready"
     m, _ = send(h, monkeypatch, "yes")                                 # the newest, and nothing else came since
@@ -87,7 +86,7 @@ def test_published_weeks_on_old_hours_are_brought_up_to_date_by_yes(fake, cal, m
     assert all(w["up_to_date"] for w in client.get("/app/v1/future", headers=h).json()["weeks"] if w["starts_after_today"])
 
 
-def test_offers_are_asked_in_the_thread_and_yes_never_goes_to_an_older_one(fake, cal, monkeypatch):  # noqa: F811
+def test_offers_come_one_at_a_time_and_a_reply_answers_the_one_shown(fake, cal, monkeypatch):  # noqa: F811
     h, bid, rooms = setup(fake, cal, monkeypatch, mode="ask", batch=1)
     anna = book(h, rooms, "2026-03-03T13:00", ANNA, "Anna Test")
     cara = book(h, rooms, "2026-03-04T13:00", CARA, "Cara Test")
@@ -96,30 +95,24 @@ def test_offers_are_asked_in_the_thread_and_yes_never_goes_to_an_older_one(fake,
     respond(cal, ANNA, "declined", offer=False)
     respond(cal, CARA, "declined", offer=False)
     react(bid)
-    first, second = thread(h)
+    [first] = [m for m in thread(h) if m["open"]]                      # one at a time: the oldest first
     assert first["text"] == ("Anna Test declined Tue 3 Mar 13:00-13:45 cleaning. Free it (Anna Test isn't emailed) "
-                             "and offer it to Ben Test?") and first["open"], first
-    assert [(b["label"], b["reply"]) for b in second["buttons"]] == [("Yes", "YES"), ("No", "NO")]
-    assert second["text"].startswith("Cara Test declined Wed 4 Mar 13:00-13:45 cleaning.")
+                             "and offer it to Ben Test?"), first
+    assert [(b["label"], b["reply"]) for b in first["buttons"]] == [("Yes", "YES"), ("No", "NO")]
     m, _ = send(h, monkeypatch, "yes")
-    lines = m["text"].split("\n")
-    assert lines[0] == "Yes to which?" and lines[1].startswith("1) Cara Test declined Wed 4 Mar") and \
-        lines[2].startswith("2) Anna Test declined Tue 3 Mar") and len(lines) == 3, m
-    assert appt(bid, anna["id"])["status"] == appt(bid, cara["id"])["status"] == "booked"     # nothing done yet
-    m, _ = send(h, monkeypatch, "2")
     assert m["text"].startswith("Done. Freed Tue 3 Mar 13:00-13:45 cleaning (Anna Test declined; not emailed). "
                                 "Offered Tue 3 Mar 13:00-13:45 cleaning to Ben Test"), m
     assert appt(bid, anna["id"])["status"] == "declined" and len(offers_sent(cal, BEN)) == 1
     assert appt(bid, cara["id"])["status"] == "booked"
-    m, _ = send(h, monkeypatch, "no")                                  # Cara's is older than "Done.": asked which
-    assert m["text"].startswith("No to which?\n1) Cara Test declined"), m
-    m, _ = send(h, monkeypatch, "1")
+    [second] = [m for m in thread(h) if m["open"]]                     # then the next one
+    assert second["text"].startswith("Cara Test declined Wed 4 Mar 13:00-13:45 cleaning."), second
+    m, _ = send(h, monkeypatch, "no")
     assert m["text"] == "OK, nothing changed." and appt(bid, cara["id"])["status"] == "booked"
-    assert waiting(h) == [] and [a["status"] for a in client.get("/app/v1/actions", headers=h).json()["actions"]
-                                 if a["kind"] == "declined"] == ["dismissed", "done"]
+    assert waiting(h) == [] and sorted(a["status"] for a in client.get("/app/v1/actions", headers=h).json()["actions"]
+                                       if a["kind"] == "declined") == ["dismissed", "done"]
 
 
-def test_yes_goes_to_the_request_just_made_unless_an_item_arrived_beside_it(fake, cal, monkeypatch):  # noqa: F811
+def test_yes_goes_to_the_owners_request_and_items_wait_until_it_is_done(fake, cal, monkeypatch):  # noqa: F811
     h, bid, rooms = setup(fake, cal, monkeypatch, mode="ask", batch=1)
     book(h, rooms, "2026-03-03T13:00", ANNA, "Anna Test")
     book(h, rooms, "2026-03-05T13:00", DAN, "Dan Test")
@@ -139,14 +132,10 @@ def test_yes_goes_to_the_request_just_made_unless_an_item_arrived_beside_it(fake
                   says(type="cleaning", customer="c2", customer_words="Cara Test", from_day="2026-03-06",
                        to_day="2026-03-06", day_part="afternoon"))
     assert req["status"] == "ready", m
-    respond(cal, DAN, "declined", offer=False)                         # Dan's arrives beside the request
+    respond(cal, DAN, "declined", offer=False)                         # Dan's arrives while the request is open
     react(bid)
-    thread(h)
-    m, _ = send(h, monkeypatch, "YES")
-    lines = m["text"].split("\n")
-    assert lines[0] == "Yes to which?" and lines[1].startswith("1) Dan Test declined") and \
-        lines[2].startswith("2) Book Cara Test for a cleaning") and lines[3].startswith("3) Anna Test declined"), m
-    m, _ = send(h, monkeypatch, "2")
+    assert not any(m["text"].startswith("Dan Test declined") for m in thread(h)), "held while a request is open"
+    m, _ = send(h, monkeypatch, "YES")                                 # the request, never "Yes to which?"
     assert m["text"].startswith("Done."), m
     got = client.get("/app/v1/appointments", headers=h, params={"from": "2026-03-06", "to": "2026-03-06"}).json()
     assert [a["customers"][0]["name"] for a in got["appointments"] if a["status"] == "booked"] == ["Cara Test"]

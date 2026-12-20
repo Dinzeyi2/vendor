@@ -88,8 +88,8 @@ def test_a_new_customer_without_an_email_is_asked_for_it(fake, cal, monkeypatch)
     out = chat(h, monkeypatch, "book Zoe for a cleaning on Wednesday", raw)
     assert out["status"] == "needs_answers"
     q = out["questions"][0]
-    assert q["question"] == "I don't know Zoe. Is Zoe new staff, a customer, a room/car/machine, or someone you have under another name?", q
-    assert q["options"] == ["New staff", "A customer", "A room, car or machine", "Someone I have under another name"]
+    assert q["question"] == "Zoe isn't one of your customers yet. Add them as a new customer?", q
+    assert q["options"] == [] and q["yes_no"]
     model_says(monkeypatch, raw)
     out = CC.answer(h, out["proposal_id"], [{"question_id": q["id"], "answer": "A customer"}]).json()
     q = out["questions"][0]

@@ -530,26 +530,65 @@ NO_EMAIL_SAID = re.compile(r"\bno e-?mails?\b|\bwithout (an )?e-?mails?\b|\bno a
 _CLAUSE = re.compile(r"\.(?=\s|$)|[;\n]+|,\s*|\s+\band\b\s+|\s+\bbut\b\s+|\s+\bwhile\b\s+", re.I)
 
 
-def unknown_question(names: List[str], notes: List[str] = ()) -> Dict[str, Any]:
-    """The one question about every name Cognex doesn't know (its answer is a fact: the thread reuses it)."""
-    if len(names) == 1:
-        x = names[0]
-        text = (f"I don't know {x}. Is {x} new staff, a customer, a room/car/machine, or someone you have under "
-                "another name?")
-        options = ONE_OPTIONS
+NEW_Q = re.compile(r"^(.+?) (?:is|are)n't (on your staff|one of your customers|in your list) yet\.")
+THEN_Q = re.compile(r"^Who (?:is|are) (.+?) then\?")
+AS_KIND = re.compile(r"Add it as a new (.+?)\?")
+YES_SAID = {"yes", "y", "yeah", "yep", "yup", "ok", "okay", "sure", "add", "add them", "add him", "add her", "add it",
+            "yes please", "please", "correct", "right", "do it", "go ahead", "yes add them", "yes add it"}
+NO_SAID = {"no", "n", "nope", "nah", "no thanks", "not"}
+GUESS_KIND = {"on your staff": "staff", "one of your customers": "customer", "in your list": "resource"}
+
+
+def _and(names: List[str]) -> str:
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def unknown_question(names: List[str], guess: str = "staff", kind: Optional[str] = None) -> Dict[str, Any]:
+    """The one question about names Cognex doesn't know, as the likely action to say yes to: "Tom, Lisa and Sarah
+    aren't on your staff yet. Add them as new staff?" (NO: "Who are they then?"; words work too: "Mia is Maria").
+    Its answer is a fact: the thread reuses it."""
+    x, one = _and(names), len(names) == 1
+    be = "is" if one else "are"
+    if guess == "customer":
+        text = f"{x} {be}n't one of your customers yet. Add {'them as a new customer' if one else 'them as new customers'}?"
+    elif guess == "resource":
+        what = (f"a new {kind}" if kind else "something new you have (a room, car or machine)") if one else \
+            (f"new {kind}s" if kind else "new things you have (rooms, cars or machines)")
+        text = f"{x} {be}n't in your list yet. Add {'it' if one else 'them'} as {what}?"
     else:
-        said = ", ".join(names[:-1]) + " and " + names[-1]
-        text = (f"I don't know {said}. Is each new staff, a customer, a room/car/machine, or someone you have under "
-                f"another name? (e.g. \"{names[0]} and {names[1]} are new staff, ...\")")
-        options = []
-    return _fact(", ".join(names), " ".join(list(notes) + [text]), options)
+        text = f"{x} {be}n't on your staff yet. Add them as new staff?"
+    return {**_fact(x, text, []), "yes_no": True}
+
+
+def then_question(names: List[str], note: str = "") -> Dict[str, Any]:
+    """After a NO (or an answer that doesn't fit): who they are, in words."""
+    x = _and(names)
+    text = (f"Who {'is' if len(names) == 1 else 'are'} {x} then? (e.g. \"{names[0]} is Maria\", \"{names[0]} is a "
+            "customer\", \"a car\")") + (f" {note}" if note else "")
+    return _fact(x, text, [])
+
+
+def _split_names(said: str) -> List[str]:
+    return [n.strip() for n in re.split(r",\s*|\s+and\s+", said) if n.strip()]
+
+
+def _asked(q: str) -> Tuple[str, List[str]]:
+    """(what the question guessed: staff | customer | resource | then | words, the names it asks about)."""
+    q = q or ""
+    m = NEW_Q.match(q)
+    if m:
+        return GUESS_KIND[m.group(2)], _split_names(m.group(1))
+    m = THEN_Q.match(q)
+    if m:
+        return "then", _split_names(m.group(1))
+    m = UNKNOWN_Q.search(q)
+    if m:
+        return "words", _split_names(m.group(1))
+    return "", []
 
 
 def _named_in(q: str) -> List[str]:
-    m = UNKNOWN_Q.search(q or "")
-    if not m:
-        return []
-    return [n.strip() for n in re.split(r",\s*|\s+and\s+", m.group(1)) if n.strip()]
+    return _asked(q)[1]
 
 
 PARTICLES = {"de", "da", "van", "von", "der", "la", "le", "di", "du", "del", "bin", "al", "and", "&"}
@@ -576,8 +615,10 @@ class Names:
 
     def __init__(self, ctx: Dict[str, Any], answers: List[Dict[str, str]], all_text: str):
         self.ctx, self.answers, self.all_text = ctx, answers, all_text
-        self.pending: List[str] = []           # asked together (one question)
-        self.notes: List[str] = []
+        self.pending: Dict[str, Tuple[str, Optional[str]]] = {}   # name -> (likely: staff/customer/resource, kind)
+        self.refused: Dict[str, str] = {}      # said NO (or didn't fit): "Who is X then?" (with a note)
+        self.staff_new: List[Tuple[str, Dict[str, Any]]] = []   # new staff, their details asked together
+        self.finished = False
         self.details: List[Dict[str, Any]] = []   # a new staff member's role and email, a resource's kind...
         self.ops: List[Dict[str, Any]] = []       # what is created on confirm (add_staff, add_resource)
         self.alias: Dict[str, str] = {}           # a name -> the name the business has it under
@@ -658,12 +699,21 @@ class Names:
         return None
 
     def said(self, name: str) -> Optional[Dict[str, Any]]:
-        """The owner's latest answer about `name` (to the question naming it), read for that name."""
+        """The owner's latest answer about `name` (to the question naming it), read for that name: YES takes what
+        the question offered, NO asks who they are, words say it ("Tom and Lisa are instructors, Mia is Maria")."""
         for a in reversed(self.answers):
-            names = _named_in(a["question"])
+            guess, names = _asked(a["question"])
             if not any(_tokens(n) == _tokens(name) for n in names):
                 continue
             answer = a["answer"].strip()
+            low = " ".join(re.findall(r"[a-z]+", answer.lower()))
+            if guess in GUESS_KIND.values():
+                if low in YES_SAID:
+                    k = AS_KIND.search(a["question"])
+                    return {"as": guess, "type": k.group(1) if k else "", "role": "", "email": "", "part": ""}
+                if low in NO_SAID:
+                    return {"as": "refused"}
+                answer = re.sub(r"^\s*no\b[\s,.:;-]*", "", answer, flags=re.I) or answer   # "no, Mia is Maria"
             if len(names) == 1:
                 got = self._classify(name, answer)
                 if got is not None:
@@ -720,16 +770,32 @@ class Names:
         self.done[key] = out
         return out
 
-    def _ask(self, name: str, note: str = "") -> None:
-        if name not in self.pending:
-            self.pending.append(name)
-        if note and note not in self.notes:
-            self.notes.append(note)
+    def _guess(self, name: str, fits) -> Tuple[str, Optional[str]]:
+        """What a name most likely is where it stands: a customer for whom a booking is; a resource when its name
+        says a kind ("Car 3"); else staff."""
+        toks = {_one(t) for t in _tokens(name)}
+        kind = _kind_of(self.ctx, "", name) or next((w for w in sorted(THING_WORDS) if w in toks), None)
+        if tuple(fits) == ("customer",):
+            return "customer", None
+        if "resource" in fits and kind:
+            return "resource", kind
+        if "staff" in fits:
+            return "staff", None
+        return ("resource", kind) if "resource" in fits else ("customer", None)
+
+    def _ask(self, name: str, fits=("staff", "customer", "resource"), note: str = "") -> None:
+        if note or name in self.refused:
+            self.refused[name] = note or self.refused[name]
+        elif name not in self.pending:
+            self.pending[name] = self._guess(name, fits)
 
     def _resolve(self, name: str, fits) -> Optional[Dict[str, Any]]:
         got = self.said(name)
         if got is None:
-            self._ask(name)
+            self._ask(name, fits)
+            return None
+        if got["as"] == "refused":
+            self.refused.setdefault(name, "")
             return None
         what = {"staff": "a staff member", "customer": "a customer", "resource": "something you have"}
         if got["as"] == "existing":
@@ -750,21 +816,14 @@ class Names:
             return None
         if got["as"] not in fits:
             can = " or ".join(what[f] for f in fits)
-            self._ask(name, f"{name} has to be {can} here, not {what[got['as']]}.")
+            self._ask(name, fits, f"({name} has to be {can} here, not {what[got['as']]}.)")
             return None
         if got["as"] == "customer":
             return {"new": "customer", "email": got.get("email") or ""}
-        if got["as"] == "staff":
-            raw = {"new_staff_role": got.get("role") or "", "new_staff_email": got.get("email") or "",
-                   "no_email": got.get("no_email")}
-            d = _staff_details(self.ctx, name, raw, self.all_text, self.answers, self.details)
-            if d is None:
-                return None
-            have = next((i for i, o in enumerate(self.ops) if o["op"] == "add_staff" and o["name"] == name), None)
-            if have is None:
-                self.ops.append(d)
-            staff_ops = [o for o in self.ops if o["op"] == "add_staff"]
-            return {"new": "staff", "index": next(i for i, o in enumerate(staff_ops) if o["name"] == name)}
+        if got["as"] == "staff":                 # their role and email: asked together for all new staff (finish)
+            if name not in [n for n, _ in self.staff_new]:
+                self.staff_new.append((name, got))
+            return {"new": "staff", "index": [n for n, _ in self.staff_new].index(name)}
         kind = _kind_of(self.ctx, got.get("type") or "", name)
         out = _add_resource(self.ctx, {"new_resource_name": name, "new_resource_type": kind or ""}, self.answers)
         if out["status"] != "ready":
@@ -792,11 +851,94 @@ class Names:
             seen.add(key)
             self.resolve(n)
 
+    def _finish(self) -> None:
+        """The new staff members' roles and emails: from the answer that named them, else one question for all of
+        them ("What do Tom, Lisa and Sarah do?", "Their email addresses?"); then one add_staff op each, in order."""
+        if self.finished or not self.staff_new:
+            self.finished = True
+            return
+        self.finished = True
+        if len(self.staff_new) == 1:              # one person: the usual two questions
+            name, got = self.staff_new[0]
+            d = _staff_details(self.ctx, name, {"new_staff_role": got.get("role") or "",
+                                                "new_staff_email": got.get("email") or "",
+                                                "no_email": got.get("no_email")}, self.all_text, self.answers,
+                               self.details)
+            if d is not None:
+                self.ops = [o for o in self.ops if o["op"] != "add_staff"] + [d]
+            return
+        names = [n for n, _ in self.staff_new]
+        roles = {n: _roles(g.get("role") or "", self.skills) if g.get("role") else [] for n, g in self.staff_new}
+        unsaid = [n for n in names if not roles[n]]
+        said = _answer(self.answers, f"What do{'es' if len(unsaid) == 1 else ''} {_and(unsaid)} do?") if unsaid \
+            else ""
+        if said:
+            parts = [x for x in _CLAUSE.split(said) if x and x.strip()]
+            mentioned = [(x, [n for n in names if _says(x, n)]) for x in parts]
+            for n in names:
+                if roles[n]:
+                    continue
+                own = next((x for x, ns in mentioned if n in ns), None)
+                text = own if own is not None else " ".join(x for x, ns in mentioned if not ns)   # unnamed: the rest
+                for m in names:
+                    text = re.sub(r"(?i)\b" + re.escape(m) + r"\b", " ", text)
+                words = " ".join(t for t in re.findall(r"[a-z][a-z-]*", text.lower()) if t not in FILLER and
+                                 t not in STAFF_WORDS and t not in {"do", "does", "both", "all"})
+                roles[n] = _roles(words, self.skills) if words else []
+        missing = [n for n in names if not roles[n]]
+        if missing:
+            self.details.append(_fact(_and(missing), f"What do{'es' if len(missing) == 1 else ''} {_and(missing)} "
+                                      "do?", self.skills))
+        emails: Dict[str, Any] = {}
+        for n, g in self.staff_new:
+            if g.get("email"):
+                emails[n] = g["email"]
+            elif g.get("no_email"):
+                emails[n] = None
+        undecided = [n for n in names if n not in emails]
+        q_mail = (f"What are the email addresses of {_and(undecided)}? Shifts go to their own calendars; say "
+                  "\"none\" for no calendar invites.") if undecided else ""
+        said = _answer(self.answers, q_mail) if undecided else ""
+        if said:
+            found = EMAIL.findall(said)
+            for e in list(found):                 # an address with their name in it is theirs
+                n = next((n for n in undecided if n not in emails and _tokens(n) and
+                          _tokens(n)[0] in e.split("@")[0].lower()), None)
+                if n:
+                    emails[n] = e
+                    found.remove(e)
+            for n in undecided:
+                if n not in emails and found:
+                    emails[n] = found.pop(0)
+            none = bool(NO_EMAIL_SAID.search(said) or re.search(r"\b(none|no|nope|nobody)\b", said.lower()))
+            for n in undecided:
+                if n not in emails and none:
+                    emails[n] = None
+        left = [n for n in names if n not in emails]
+        if left and not missing:
+            self.details.append(_fact(_and(left), f"What are the email addresses of {_and(left)}? Shifts go to their "
+                                      "own calendars; say \"none\" for no calendar invites." if len(left) > 1 else
+                                      staff_questions(left[0])[1], ["No email"] if len(left) == 1 else []))
+        if missing or left:
+            return
+        self.ops = [o for o in self.ops if o["op"] != "add_staff"] + \
+            [{"op": "add_staff", "name": n, "skills": roles[n], "email": emails[n]} for n in names]
+
     def questions(self) -> List[Dict[str, Any]]:
-        return ([unknown_question(self.pending, self.notes)] if self.pending else []) + self.details
+        self._finish()
+        out: List[Dict[str, Any]] = []
+        if self.refused:
+            notes = " ".join(dict.fromkeys(x for x in self.refused.values() if x))
+            out.append(then_question(list(self.refused), notes))
+        groups: Dict[Tuple[str, Optional[str]], List[str]] = {}
+        for n, g in self.pending.items():
+            groups.setdefault(g, []).append(n)
+        out += [unknown_question(ns, g[0], g[1]) for g, ns in groups.items()]
+        return out + self.details
 
     def setup(self, req: Dict[str, Any]) -> None:
         """The new staff and resources go on the request (created on confirm), the other names it was told."""
+        self._finish()
         if self.ops:
             req["setup"] = self.ops + [o for o in req.get("setup") or [] if o not in self.ops]
         if self.alias:
@@ -815,7 +957,7 @@ WHO_NEW = re.compile(r"^Who is (.+?)\? Nobody on your staff has that name\.$")
 
 def who_new(name: str, staff: List[Dict[str, Any]]) -> Dict[str, Any]:
     """The question about a name the business doesn't have (the rules translator's "Who is Zara?")."""
-    return {k: v for k, v in unknown_question([name]).items() if k != "_fact"}
+    return {k: v for k, v in unknown_question([name], "staff").items() if k != "_fact"}
 
 
 def _rule(ctx: Dict[str, Any], raw: Dict[str, Any], text: str, answers: List[Dict[str, str]]) -> Dict[str, Any]:

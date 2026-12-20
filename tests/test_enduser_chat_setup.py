@@ -90,10 +90,8 @@ def test_a_booking_with_someone_unknown_adds_them_and_books_with_them(fake, cal,
     out = chat(h, monkeypatch, text, raw)
     assert out["status"] == "needs_answers", out
     who = out["questions"][0]
-    assert (who["question"], who["options"]) == ("I don't know Jon. Is Jon new staff, a customer, a room/car/machine, or someone you have under another name?",
-                                                 ["New staff", "A customer", "A room, car or machine",
-                                                  "Someone I have under another name"])
-    out = answer(h, monkeypatch, out, raw, (who["question"], "New staff"))
+    assert (who["question"], who["options"]) == ("Jon isn't on your staff yet. Add them as new staff?", [])
+    out = answer(h, monkeypatch, out, raw, (who["question"], "yes"))
     assert [(q["question"], q["options"]) for q in out["questions"]] == [(ROLE_Q, ["dentist", "hygienist"]),
                                                                          (EMAIL_Q, ["No email"])]
     ready = answer(h, monkeypatch, out, raw, (ROLE_Q, "hygienist"), (EMAIL_Q, JON))
