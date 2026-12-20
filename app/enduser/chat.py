@@ -703,9 +703,19 @@ class Names:
         the question offered, NO asks who they are, words say it ("Tom and Lisa are instructors, Mia is Maria")."""
         for a in reversed(self.answers):
             guess, names = _asked(a["question"])
-            if not any(_tokens(n) == _tokens(name) for n in names):
-                continue
             answer = a["answer"].strip()
+            subject = re.match(r"^\s*(?:no\b[\s,.:;-]*)?([A-Z][\w'’-]*(?: [A-Z][\w'’-]*)*) (?:is|are)\b", answer)
+            if names and not any(_tokens(n) == _tokens(name) for n in names):
+                if _says(answer, name):          # asked about someone else, said about this one: "Quentin is Maria"
+                    got = self._for_each([name] + names, answer).get(name)
+                    if got is not None:
+                        return got
+                continue
+            if not names:
+                continue
+            if subject and len(names) == 1 and not _says(subject.group(1), name) and \
+                    not self.known(subject.group(1)):    # the answer is about another name: not this one
+                continue
             low = " ".join(re.findall(r"[a-z]+", answer.lower()))
             if guess in GUESS_KIND.values():
                 if low in YES_SAID:
