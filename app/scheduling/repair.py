@@ -46,7 +46,7 @@ def apply_changes(inputs: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str], Se
                              f"with one key: {', '.join(CHANGES)}")
     req = {k: copy.deepcopy(inputs.get(k)) for k in ("people", "resources", "rules")}
     from app.scheduling.problem import with_templates
-    req["slots"] = copy.deepcopy(with_templates(inputs))   # templates become slots, so changes can name them
+    req["slots"] = copy.deepcopy(with_templates(inputs, allow_empty=True))   # templates become slots, so changes can name them
     req["rules"] = [dict(r) if isinstance(r, dict) else r for r in (req["rules"] or [])]
     for i, r in enumerate(req["rules"]):
         if isinstance(r, dict) and not r.get("id"):

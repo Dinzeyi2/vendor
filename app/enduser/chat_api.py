@@ -534,7 +534,7 @@ def _role_change(bid: uuid.UUID, setup, ref: str, skills: List[str]):
         if not any(r["person"] == ref and r["start"] >= now for r in rows):
             continue                                 # nothing of theirs ahead that week: their record is enough
         started = {r["slot"] for r in rows if r["start"] < now}
-        slots = [s for s in with_templates(sched["request"]) if s["start"] >= now and s["id"] not in started]
+        slots = [s for s in with_templates(sched["request"], allow_empty=True) if s["start"] >= now and s["id"] not in started]
         req = {k: v for k, v in sched["request"].items() if k != "slot_templates"}
         req["slots"] = slots
         rules = _rules(bid, sched, req, hours, rooms)
@@ -1042,7 +1042,7 @@ def propose_absence(bid, setup, ctx, req) -> Dict[str, Any]:
             return {"status": "cant", "kind": "absence", "words": f"{head} More than {MAX_MOVED} of their slots "
                     "would have to be checked one by one: change fewer days at once."}
         expanded = {k: v for k, v in request.items() if k != "slot_templates"}
-        expanded["slots"] = [dict(x) for x in with_templates(request)]
+        expanded["slots"] = [dict(x) for x in with_templates(request, allow_empty=True)]
         result = _repair({**expanded, "rules": base_rules}, rows0,
                          [{"add_rule": rule}] + [{"remove_slot": s} for s in mine], base_rules)
         if result.get("status") == "conflict":
@@ -1100,7 +1100,7 @@ def propose_closure(bid, setup, ctx, req) -> Dict[str, Any]:
     rows0 = sched["result"].get("schedule", [])
     expanded = {k: v for k, v in sched["request"].items() if k != "slot_templates"}
     try:
-        expanded["slots"] = [dict(x) for x in with_templates(sched["request"])]
+        expanded["slots"] = [dict(x) for x in with_templates(sched["request"], allow_empty=True)]
     except OperationError:                              # an empty schedule (no slot on these days)
         expanded["slots"] = [dict(x) for x in sched["request"].get("slots", [])]
     hit = [x for x in expanded["slots"] if AB.overlaps(record, x.get("resource"), x["start"], x["end"])]
@@ -1572,9 +1572,12 @@ def commit(bid: uuid.UUID, setup, pid: Optional[uuid.UUID], *, day: str, base: O
         slots.append(slot)
         assign[slot["id"]] = list(people)
         new_slots.append(slot)
-    p = parse({"people": breq["people"], "resources": breq.get("resources", []), "slots": slots, "rules": rules,
-               **({"group_label": breq["group_label"]} if breq.get("group_label") else {})}, internal=True)
-    rep = checker.check(p, assign)
+    if slots:
+        p = parse({"people": breq["people"], "resources": breq.get("resources", []), "slots": slots, "rules": rules,
+                   **({"group_label": breq["group_label"]} if breq.get("group_label") else {})}, internal=True)
+        rep = checker.check(p, assign)
+    else:                                     # no slot left (the week's only booking cancelled): nothing to check
+        rep = {"violations": [], "rules_met": [], "soft_score": 0}
     if rep["violations"]:
         raise AppError(409, "taken", "that no longer keeps every rule with the schedule as it is now; ask again")
     if pid is not None and not _db(store.use_proposal, bid, pid):
@@ -1653,7 +1656,7 @@ def remove_absence(bid: uuid.UUID, absence_id: str) -> Dict[str, Any]:
     if found["left_open"] and req0.get("slot_templates"):   # dated slots, so that day's slot can come back alone
         from app.scheduling.problem import with_templates
         req0 = {k: v for k, v in req0.items() if k != "slot_templates"}
-        req0["slots"] = [dict(x) for x in with_templates(sched["request"])]
+        req0["slots"] = [dict(x) for x in with_templates(sched["request"], allow_empty=True)]
     have = {AB.slot_key(x) for x in req0.get("slots", [])}
     back = [x for x in found["left_open"] if AB.slot_key(x) not in have]
     changes = ([{"remove_rule": absence_id}] if found["kind"] == AB.STAFF else []) + [{"add_slot": x} for x in back]
@@ -1757,7 +1760,7 @@ def _leaves(bid: uuid.UUID, setup, ref: str, rules: Optional[List[Dict[str, Any]
         if not any(r["person"] == ref and r["start"] >= now for r in rows):
             continue
         started = {r["slot"] for r in rows if r["start"] < now}
-        slots = [s for s in with_templates(sched["request"]) if s["start"] >= now and s["id"] not in started]
+        slots = [s for s in with_templates(sched["request"], allow_empty=True) if s["start"] >= now and s["id"] not in started]
         req = {k: v for k, v in sched["request"].items() if k != "slot_templates"}
         req["slots"] = slots
         own = sched if rules is None else {**sched, "rule_set_id": None, "request": {**sched["request"], "rules": rules}}

@@ -83,7 +83,7 @@ def without_left_open(request: Dict[str, Any], absences: List[Dict[str, Any]]) -
     if not any(a.get("left_open") or a.get("kind") == RESOURCE for a in absences):
         return request
     try:
-        every = [dict(x) for x in with_templates(request)]
+        every = [dict(x) for x in with_templates(request, allow_empty=True)]
     except OperationError:                                    # the templates make no slot on these days
         every = [dict(x) for x in request.get("slots", [])]
     gone = {slot_key(y) for a in absences for y in a.get("left_open", [])}

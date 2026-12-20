@@ -99,7 +99,7 @@ def build_range(bid: uuid.UUID, first: date, last: date, setup=None, out: Option
         return "built", sid, []
     from app.scheduling.problem import with_templates
     try:
-        empty = not with_templates(inputs)
+        empty = not with_templates(inputs, allow_empty=True)
     except OperationError:                            # "the slot templates make no slots"
         empty = True
     if empty:                                         # no fixed hours on these days and nothing booked: empty
@@ -215,7 +215,7 @@ def _slots(request: Dict[str, Any]) -> List[Dict[str, Any]]:
     """with_templates, but [] when the templates make no slot on these days (e.g. a Sunday with no hours)."""
     from app.scheduling.problem import with_templates
     try:
-        return [dict(x) for x in with_templates(request)]
+        return [dict(x) for x in with_templates(request, allow_empty=True)]
     except OperationError:
         return [dict(x) for x in request.get("slots", [])]
 

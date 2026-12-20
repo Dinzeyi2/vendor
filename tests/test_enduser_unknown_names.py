@@ -178,3 +178,33 @@ def test_only_the_names_still_unsettled_are_asked_again(fake, cal, monkeypatch):
                                                      "quote": "Hana never works after 17:00"}))
     assert req["status"] == "ready" and "Add Tom to your staff: hygienist; no email" in m["text"], m
     assert 'Add the rule "Hana works only' in m["text"], m
+
+
+def test_cancelling_the_only_booking_of_a_week_and_booking_again(fake, cal, monkeypatch):  # noqa: F811
+    """A business with bookable hours only: the week's one booking cancelled leaves the week with no slot (not an
+    error), and the next booking goes into it."""
+    from test_enduser_m2 import publish
+    token, _ = sign_in(fake)
+    h = auth(token)
+    client.patch("/app/v1/business", headers=h, json={"name": "Test Driving School", "time_zone": "America/New_York"})
+    client.post("/app/v1/staff", headers=h, json={"name": "Maria", "skills": ["instructor"],
+                                                   "email": "mpakaobed90+test21@gmail.com"})
+    car = client.post("/app/v1/rooms", headers=h, json={"name": "Car 1", "type": "car", "location": "School"}).json()
+    assert client.put("/app/v1/hours", headers=h, json={"slots": [
+        {"type": "lesson", "kind": "bookable", "room_ids": [car["id"]], "days": ["MO", "TU", "WE", "TH", "FR"],
+         "from": "08:00", "to": "19:00", "length_minutes": 60}]}).status_code == 200
+    assert client.post("/app/v1/appointments", headers=h, json={
+        "type": "lesson", "start": "2026-03-03T08:00", "end": "2026-03-03T09:00", "room_id": car["id"],
+        "customers": [{"email": BEN, "name": "Ben Test"}]}).status_code == 201
+    b = client.post("/app/v1/schedule/build", headers=h, json={"from": WEEK[0], "to": WEEK[1]}).json()
+    assert publish(h, b["schedule_id"])["status"] == "done"
+    m, req = send(h, monkeypatch, "cancel Ben Test's lesson on Tuesday", says(kind="cancel", customer_words="Ben Test"))
+    assert req["status"] == "ready", m
+    m, _ = send(h, monkeypatch, "YES")
+    assert m["text"].startswith("Done. Cancel Ben Test's lesson"), m
+    m, req = send(h, monkeypatch, "book Ben Test with Maria on Wednesday morning",
+                  says(type="lesson", customer="c1", customer_words="Ben Test", staff="maria", staff_words="Maria",
+                       from_day="2026-03-04", to_day="2026-03-04", day_part="morning"))
+    assert req["status"] == "ready" and "Lesson with Maria, Wed 4 Mar 08:00" in m["text"], m
+    m, _ = send(h, monkeypatch, "YES")
+    assert m["text"].startswith("Done."), m

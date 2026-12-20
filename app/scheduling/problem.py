@@ -231,10 +231,11 @@ def options(inputs: Dict[str, Any]) -> Tuple[float, bool]:
 
 
 
-def with_templates(inputs: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """The listed slots plus those the slot templates make (closed days left out)."""
+def with_templates(inputs: Dict[str, Any], allow_empty: bool = False) -> List[Dict[str, Any]]:
+    """The listed slots plus those the slot templates make (closed days left out). `allow_empty`: a stored week
+    with no slot left (its only booking cancelled) is no slots, not an error."""
     from app.scheduling import calendar
-    listed = _list(inputs, "slots", MAX_SLOTS, required=not inputs.get("slot_templates"))
+    listed = _list(inputs, "slots", MAX_SLOTS, required=not inputs.get("slot_templates") and not allow_empty)
     if not inputs.get("slot_templates"):
         return listed
     made = calendar.expand(inputs["slot_templates"], calendar.closed_days(inputs, calendar.template_years(inputs)))
