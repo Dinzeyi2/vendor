@@ -147,7 +147,27 @@ it (409 `changed` if the rules changed meanwhile); setup previews them with its 
 they are not kept and the proposal says so. A rule about who may staff a slot type replaces that type's requires
 rule (each requires rule adds a person). The rules translator groups bookings by customer (`schedule.group_word`).
 Absence previews name each booking ("Amy Test's lesson") and list what stays unchanged on those days
-(`_unchanged`). Tests `tests/test_enduser_chat_several.py`.
+(`_unchanged`). Tests `tests/test_enduser_chat_several.py`. Names Cognex doesn't know (`chat.Names`): every person,
+place or thing a booking, move, cancel, absence or rule names that the business doesn't have (the slot's words, and
+the model's `unknown_names`, also from rules said with the request) is asked in ONE question, "I don't know Tom,
+Lisa and Mia. Is each new staff, a customer, a room/car/machine, or someone you have under another name?" (one name:
+with those four as options), answered in words ("Tom and Lisa are new instructors, no emails. Mia is Maria",
+`Names._for_each`); only the names still unsettled are asked again, then each new one's details (role, email; a
+resource's kind). New staff and resources become setup ops created on YES; another name is that one (`aliases`:
+the rules translator reads the rules with it, `chat.with_aliases`); the rules are read with the new people
+(`chat_api._adds`). A customer for a move or cancel: nothing of theirs to change. The answer is a fact (`_fact`):
+the thread reuses it. Edit/remove of a staff member or resource and a new service's "done by X" keep their own
+questions (with the choices). Tests `tests/test_enduser_unknown_names.py`; eval: the `un-*` cases.
+Act, don't converse (the owner's rule): a thread question is ONE plain question (`thread.simple`): never a numbered
+or lettered list; two or three short choices are said inline ("What does Tom do: dentist or hygienist?"), longer
+lists are left out (answered in words; a typed number still works). A proposal shows only what will be done (no
+"Other times" list) with YES/NO; YES does exactly that: an appointment nobody can cover goes to the new time the
+preview showed (cancelled when none fits), with no choosing step (`thread._confirm`, also a staff rework). A week
+that can't be built asks "Add a dentist?" (its first tested fix; the others said after "Or:"), an edit in Google
+Calendar that breaks a rule asks "Keep it there?" (NO puts it back). The model prompts ask for one short question
+only when the request can't be done, and the rules translator asks "Remove Amit from Wednesdays?" instead of
+listing choices when a new rule clashes with an existing one. Left as lists for now: "Yes to which?" when two
+items wait side by side.
 `explain.reasons`/`staffing` count only people not away (`explain._out`). Tests `tests/test_enduser_chat_more.py`.
 Every Cognex thread message carries `sms` (`thread.sms`: at most 320 characters, emails as a count, no addresses,
 the choices numbered, "Reply YES, 2/3 or NO"). Tests `tests/test_enduser_thread_sms.py`. Solver words the owner sees (a conflict, a change, a held edit, a week that can't be built) go through `schedule.say`: a booking's slot id becomes "Test 26's cleaning", a slot of the hours "the cleaning from your hours", a staff or room ref its name (the raw `/v1/schedule` API keeps ids). Tests `tests/test_enduser_edits.py`; real Google: `scripts/app_edits_check.py`. Plain-English requests (rules describe/answer, thread messages the model reads) are limited per business per day (the business's date): `api.ai_call` counts each one atomically before the model is asked (`app_ai_usage`, migration 20); default 100 (`APP_AI_DAILY_LIMIT`, or the business's `ai_daily_limit`); over it: 429 `ai_limit`; `GET /app/v1/me` shows `ai_today`. The business name is set at sign-up (`business_name` on `/auth/google/start`) or by `PATCH /app/v1/business` (`name_set`); it is trimmed and must be 1-60 characters with no link, web address or email (`api.business_name`, 400 `bad_business_name`, also at sign-up before Google is asked); a rename renames our calendars and quietly re-publishes (an update notifies only when its guest-visible content changed, `guest_hash`; migration 16).

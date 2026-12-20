@@ -76,6 +76,9 @@ def test_a_question_is_answered_in_the_thread_and_no_drops_it(fake, cal, monkeyp
     ask = says(type="cleaning", customer="new", customer_words="Ben Test", new_customer_name="Ben Test",
                from_day="2026-03-03", to_day="2026-03-03", day_part="afternoon")
     m, req = send(h, monkeypatch, "book Ben Test for a cleaning on Tuesday afternoon", ask)
+    assert m["text"].startswith("I don't know Ben Test. Is Ben Test new staff, a customer, a room/car/machine, or someone you have under another name?" ), m
+    assert m["buttons"] == []                                                   # a plain question, no list
+    m, req = send(h, monkeypatch, "a customer", {**ask, "continues": True}, ask)   # a customer: their email
     assert m["text"] == "What is Ben Test's email address? (The invite goes there.)" and m["open"], m
     m2, req2 = send(h, monkeypatch, BEN, {**ask, "continues": True},   # an answer: read with the thread, then
                     {**ask, "new_customer_email": BEN})                    # as a whole
@@ -100,7 +103,7 @@ def test_actually_after_it_is_booked_moves_that_appointment(fake, cal, monkeypat
     assert appts(h, "2026-03-03") == {("Anna Test", "2026-03-03T16:00")}
 
 
-def test_an_absence_asks_for_each_appointment_by_number(fake, cal, monkeypatch):  # noqa: F811
+def test_yes_does_what_the_absence_said_without_asking_again(fake, cal, monkeypatch):  # noqa: F811
     h, staff, rooms = two_hygienists(fake, cal, monkeypatch)
     anna = book(h, rooms, "2026-03-03T13:00", "2026-03-03T13:45", ANNA, "Anna Test", room=0)
     book(h, rooms, "2026-03-03T13:00", "2026-03-03T13:45", BEN, "Ben Test", room=1)
@@ -109,10 +112,9 @@ def test_an_absence_asks_for_each_appointment_by_number(fake, cal, monkeypatch):
                   says(kind="absence", staff=absent.lower(), staff_words=absent, from_day="2026-03-03",
                        to_day="2026-03-03"))
     assert req["status"] == "ready", m
-    m2, _ = send(h, monkeypatch, "yes")
-    assert m2["open"] and m2["text"].startswith("Anna Test's cleaning on Tue 3 Mar 13:00 can't stay as it is"), m2
-    m3, done = send(h, monkeypatch, "1")
-    assert m3["text"].startswith("Done."), m3
+    assert "new time: Cleaning with" in m["text"] and "\n" not in m["text"], m     # the new time it will take
+    m3, done = send(h, monkeypatch, "yes")                                         # done: nothing asked again
+    assert m3["text"].startswith("Done.") and not m3["open"], m3
     if done and done.get("job_id"):
         wait_job(h, done["job_id"])
     assert staff_of(h, "2026-03-03", anna["id"])["start"] == "2026-03-03T13:45"
@@ -161,15 +163,14 @@ def test_an_answer_never_turns_the_request_into_another_one(fake, cal, monkeypat
                new_customer_email=BEN, staff_words="Zara", from_day="2026-03-03", to_day="2026-03-03",
                day_part="afternoon")
     m, req = send(h, monkeypatch, f"book Ben Test ({BEN}) with Zara for a cleaning on Tuesday afternoon", raw)
-    assert m["text"].startswith("Who is Zara? Nobody on your staff has that name.\n1) Add Zara as a new staff "
-                                "member"), m
+    assert m["text"].startswith("I don't know Zara. Is Zara new staff, a customer, a room/car/machine, or someone you have under another name?" ), m
     kinds = []
 
     def model(system, messages, schema, timeout):    # the answers' reading: only "add" is allowed
         kinds.append(schema["properties"]["kind"]["enum"])
         return raw
     monkeypatch.setattr(T, "ask_claude", model)
-    for reply in ("1", "2", "1"):                    # add her, hygienist (dentist, hygienist), no email
+    for reply in ("1", "2", "1"):                    # by number still: new staff, hygienist, no email
         m = client.post("/app/v1/thread", headers=h, json={"text": reply}).json()["messages"][-1]
     assert kinds and all(k == ["add"] for k in kinds), kinds
     assert m["text"].startswith("Add Zara to your staff: hygienist") and \
@@ -214,7 +215,7 @@ def test_after_a_model_error_the_request_resumes_with_what_was_said(fake, cal, m
     h, staff, rooms = clinic(fake, cal, monkeypatch)
     tom = says(kind="setup", new_staff_name="Tom")
     m, _ = send(h, monkeypatch, "Tom is new in my staff", tom)
-    assert m["text"].startswith("What does Tom do?"), m
+    assert m["text"].startswith("What does Tom do"), m
     monkeypatch.setattr(T, "ask_claude", lambda *a: None)            # the outage
     for text in ("dentist", "dentist", "Tom is new in my staff"):
         r = client.post("/app/v1/thread", headers=h, json={"text": text})

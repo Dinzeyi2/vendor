@@ -47,9 +47,9 @@ def test_a_week_that_cant_be_scheduled_comes_with_its_tested_fixes(fake, cal, mo
     H.extend(bid, weeks_per_tick=2)
     week, old = thread(h)                                              # Cognex writes first: two items
     assert week["text"] == ("The week of Monday 9 Mar couldn't be scheduled: Every exam needs 1 dentist (Mon 9 Mar "
-                            "09:00 has 2 exams at once, needing 2 dentists; there is only 1). Fixes:\n"
-                            "1) add a dentist\n2) drop \"Every exam needs 1 dentist\""), week
-    assert [b["reply"] for b in week["buttons"]] == ["1", "2", "NO"] and week["open"]
+                            "09:00 has 2 exams at once, needing 2 dentists; there is only 1). Add a dentist? "
+                            "(Or: drop \"Every exam needs 1 dentist\".)"), week
+    assert [b["reply"] for b in week["buttons"]] == ["YES", "NO"] and week["open"]
     assert old["text"].startswith("1 published week still follows your old hours. Bring it up to date?") and old["open"]
     assert len(thread(h)) == 2                                         # posted once
     # both arrived since the owner last wrote: "2" isn't applied to either silently
@@ -59,7 +59,7 @@ def test_a_week_that_cant_be_scheduled_comes_with_its_tested_fixes(fake, cal, mo
         lines[2].startswith("2) The week of Monday 9 Mar couldn't") and m["open"], m
     ran = []
     monkeypatch.setattr(TH, "_schedule_weeks_now", lambda b: ran.append(b))
-    m, req = send(h, monkeypatch, "2")                                 # the week: its fix 2, previewed like chat
+    m, req = send(h, monkeypatch, "2")                                 # the week: its other fix, previewed
     assert m["open"] and m["text"].startswith('Remove the rule "Every exam needs 1 dentist".'), m
     assert req["kind"] == "setup" and req["status"] == "ready"
     m, _ = send(h, monkeypatch, "yes")                                 # the newest, and nothing else came since
@@ -180,10 +180,7 @@ def test_a_staff_rework_asks_each_appointments_new_time_by_number(fake, cal, mon
     react(bid)
     [m] = thread(h)
     assert m["text"].startswith("Hana declined their Tue 3 Mar 13:00-13:45 shift in their calendar.") and m["open"], m
-    m, _ = send(h, monkeypatch, "YES")
-    assert m["open"] and m["text"].startswith("Anna Test's cleaning on Tue 3 Mar 13:00 can't stay as it is"), m
-    assert "\n1) " in m["text"] and m["buttons"][-1]["label"] == "Cancel it"
-    m, _ = send(h, monkeypatch, "1")
+    m, _ = send(h, monkeypatch, "YES")                                 # done at the new time it showed
     assert m["text"].startswith("Done."), m
     react(bid)
     assert appt(bid, anna["id"])["start"] > "2026-03-03T13:00"          # moved to its first new time

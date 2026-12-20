@@ -2220,6 +2220,10 @@
    },
    "answers": [
     {
+     "question": "I don't know Eva Test. Is Eva Test new staff, a customer, a room/car/machine, or someone you have under another name?",
+     "answer": "A customer"
+    },
+    {
      "question": "What is Eva Test's email address? (The invite goes there.)",
      "answer": "mpakaobed90+test15@gmail.com"
     }
@@ -2576,8 +2580,8 @@
    "text": "Book Carla Test with Max for a cleaning next Tuesday afternoon",
    "answers": [
     {
-     "question": "Who is Max? Nobody on your staff has that name.",
-     "answer": "Add Max as a new staff member"
+     "question": "I don't know Max. Is Max new staff, a customer, a room/car/machine, or someone you have under another name?",
+     "answer": "New staff"
     },
     {
      "question": "What does Max do?",
@@ -4095,11 +4099,18 @@
    },
    "history": [
     "Owner: Book Max Test for a cleaning Friday afternoon",
+    "Cognex: I don't know Max Test. Is Max Test new staff, a customer, a room/car/machine, or someone you have under another name?",
+    "Owner: A customer",
     "Cognex: What is Max Test's email address? (The invite goes there.)"
    ],
    "open": {
     "text": "Book Max Test for a cleaning Friday afternoon",
-    "answers": [],
+    "answers": [
+     {
+      "question": "I don't know Max Test. Is Max Test new staff, a customer, a room/car/machine, or someone you have under another name?",
+      "answer": "A customer"
+     }
+    ],
     "question": "What is Max Test's email address? (The invite goes there.)"
    }
   },
@@ -4508,6 +4519,78 @@
      "staff": "hana",
      "from_day": "2026-12-11",
      "to_day": "2026-12-11"
+    }
+   }
+  },
+  {
+   "id": "un-sick-and-rules-strangers",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Tom is sick all day tomorrow. Find cover for his cleanings. Rules to respect: only Lisa and Sarah do cleanings; Mia cannot work after 17:00.",
+   "expect": {
+    "status": "needs_answers",
+    "asks_about": "i don't know tom, lisa, sarah and mia"
+   }
+  },
+  {
+   "id": "un-cancel-stranger",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Cancel Zelda's cleaning on Friday",
+   "expect": {
+    "status": "needs_answers",
+    "asks_about": "i don't know zelda"
+   }
+  },
+  {
+   "id": "un-book-with-stranger",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Book Anna Test with Quentin for a cleaning next Tuesday",
+   "expect": {
+    "status": "needs_answers",
+    "asks_about": "i don't know quentin"
+   }
+  },
+  {
+   "id": "un-rule-stranger",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Bruno never works on Fridays",
+   "expect": {
+    "status": "needs_answers",
+    "asks_about": "i don't know bruno"
+   }
+  },
+  {
+   "id": "un-thing-closed",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "The Laser Room is closed on Thursday",
+   "expect": {
+    "status": "needs_answers",
+    "asks_about": "i don't know laser room"
+   }
+  },
+  {
+   "id": "un-answer-in-words",
+   "category": "appointments",
+   "context": "clinic_appts",
+   "text": "Tom and Lisa are new hygienists, no emails. Mia is Ivy",
+   "history": [
+    "Owner: Tom is sick tomorrow. Rules to respect: only Lisa does cleanings; Mia never works after 5pm",
+    "Cognex: I don't know Tom, Lisa and Mia. Is each new staff, a customer, a room/car/machine, or someone you have under another name? (e.g. \"Tom and Lisa are new staff, ...\")"
+   ],
+   "open": {
+    "text": "Tom is sick tomorrow. Rules to respect: only Lisa does cleanings; Mia never works after 5pm",
+    "answers": [],
+    "question": "I don't know Tom, Lisa and Mia. Is each new staff, a customer, a room/car/machine, or someone you have under another name? (e.g. \"Tom and Lisa are new staff, ...\")"
+   },
+   "expect": {
+    "status": "ready",
+    "continues": true,
+    "request": {
+     "kind": "absence"
     }
    }
   }

@@ -68,9 +68,10 @@ def test_a_name_that_fits_several_is_asked_and_the_answer_settles_it():
 
 def test_nothing_called_that_or_nothing_named_is_asked():
     out = read("the boat")
-    assert out["status"] == "needs_answers" and "Nobody on your staff and nothing you have is called that" in \
-        out["questions"][0]["question"], out
-    assert "Room 2" in out["questions"][0]["options"] and "Hana" in out["questions"][0]["options"]
+    assert out["status"] == "needs_answers" and out["questions"][0]["question"] == "I don't know Boat. Is Boat new staff, a customer, a room/car/machine, or someone you have under another name?", out
+    out = read("the boat", "the boat is in the shop on Tuesday",
+               [{"question": out["questions"][0]["question"], "answer": "that's Van 2"}])   # another name for it
+    assert out["status"] == "ready" and out["request"]["resource"] == "van-2", out
     out = read("")
     assert out["questions"][0]["question"] == "Who or what is unavailable?", out
 

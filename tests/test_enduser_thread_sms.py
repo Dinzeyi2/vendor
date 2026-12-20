@@ -16,15 +16,14 @@ def test_a_booking_reads_as_a_text_message_and_its_replies_work(fake, cal, monke
                 says(type="cleaning", customer="new", customer_words="Ben Test", new_customer_name="Ben Test",
                      new_customer_email=BEN, from_day="2026-03-03", to_day="2026-03-03", day_part="afternoon"))
     assert m["sms"] == ("Book Ben Test for a cleaning: Cleaning with Hana, Tue 3 Mar 13:00, Chair 1. 2 emailed.\n"
-                        "2) Cleaning with Hana, Tue 3 Mar 13:45, Chair 1\n3) Cleaning with Hana, Tue 3 Mar 14:30, "
-                        "Chair 1\nReply YES, 2/3 or NO"), m["sms"]
+                        "Reply YES or NO"), m["sms"]                      # no list of other times
     assert "@" not in m["sms"] and "@" in m["text"]
-    m, _ = send(h, monkeypatch, "2")                                   # as the text message says
+    m, _ = send(h, monkeypatch, "2")                                   # a number still takes the 2nd time
     assert m["sms"].startswith("Done. ") and len(m["sms"]) <= TH.SMS_MAX and "@" not in m["sms"], m
     assert ("Ben Test", "2026-03-03T13:45") in appts(h, "2026-03-03")
 
 
-def test_a_choice_and_which_read_as_numbers(fake, cal, monkeypatch):  # noqa: F811
+def test_a_question_reads_as_one_plain_question(fake, cal, monkeypatch):  # noqa: F811
     h, staff, rooms = two_hygienists(fake, cal, monkeypatch)
     anna = book(h, rooms, "2026-03-03T13:00", "2026-03-03T13:45", ANNA, "Anna Test", room=0)
     book(h, rooms, "2026-03-03T13:00", "2026-03-03T13:45", BEN, "Ben Test", room=1)
@@ -32,10 +31,10 @@ def test_a_choice_and_which_read_as_numbers(fake, cal, monkeypatch):  # noqa: F8
     send(h, monkeypatch, f"{absent} is sick on Tuesday",
          says(kind="absence", staff=absent.lower(), staff_words=absent, from_day="2026-03-03", to_day="2026-03-03"))
     m, _ = send(h, monkeypatch, "yes")
-    lines = m["sms"].split("\n")
-    assert lines[0].startswith("Anna Test's cleaning on Tue 3 Mar 13:00 can't stay as it is") and \
-        lines[1].startswith("1) ") and lines[-2].endswith(") Cancel it") and \
-        lines[-1] == f"Reply 1-{len(lines) - 2}", m["sms"]
+    assert m["sms"].startswith("Done.") and "1) " not in m["sms"], m["sms"]
+    m, _ = send(h, monkeypatch, "Zoe is off on Wednesday",
+                says(kind="absence", unavailable_words="Zoe", from_day="2026-03-04", to_day="2026-03-04"))
+    assert m["sms"] == m["text"] and "\n" not in m["sms"] and m["text"].startswith("I don't know Zoe."), m
 
 
 def test_a_long_message_is_cut_to_fit_and_keeps_its_replies():

@@ -305,7 +305,12 @@ resource_type, location, days) narrow a block to some slots; several filters mus
     "never", "can't", "doesn't work" make it hard; "prefers", "would like", "would rather", "if possible",
     "ideally", "when possible" make it a preference (prefer). Don't ask when the words already say which.
   Each question names what it is `about` (the words of the text) and offers `options` when the answer is one
-  of a few ids or values.
+  of a few ids or values. A question is one short plain question the user answers with a word or yes/no, never
+  a list to choose from.
+- Remember what the existing rules say. When the text puts someone where an existing rule puts or keeps another
+  person (existing "only Amit works Wednesdays", text "Lucy works Wednesdays"), don't list choices: ask one
+  yes/no question, "Remove Amit from Wednesdays?" (about: the text's words); a yes answer means remove or
+  change that existing rule and add the new one, a no answer means add the new one alongside if it can hold.
 - Times of day: use the request's day parts when it lists them; otherwise morning = before 12:00 (to 12:00),
   afternoon = 12:00-17:00, evening = from 17:00 (from 17:00). Write them as from/to; don't ask what a morning
   is (the user sees the hours in the confirmation and can correct them).

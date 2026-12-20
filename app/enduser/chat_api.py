@@ -368,7 +368,7 @@ def _pending(bid: uuid.UUID, setup, req: Dict[str, Any]):
             "skills": o["skills"], "active": True} for o in ops if o["op"] == "add_staff"]
     req = {**req, "_people": S.people(new)}
     if req.get("new_staff") is not None:
-        req["staff"] = ops[req["new_staff"]]["ref"]
+        req["staff"] = [o for o in ops if o["op"] == "add_staff"][req["new_staff"]]["ref"]
     return ops, (business, list(staff) + new, rooms, hours), req
 
 
@@ -1219,8 +1219,9 @@ def _propose(bid: uuid.UUID, setup, ctx: Dict[str, Any], interp: Dict[str, Any],
     if interp["status"] == "ready" and interp["request"].get("also_rules"):
         interp = _with_rules(bid, setup, interp, answers)
     if interp["status"] == "ready" and interp["request"].get("kind") == "rule":
-        adds = [o for o in interp["request"].get("setup") or [] if o["op"] == "add_staff"]
-        interp = _rule_request(bid, _pending(bid, setup, {"setup": adds})[1] if adds else setup, interp, text, answers)
+        adds = _adds(interp["request"])
+        interp = _rule_request(bid, _pending(bid, setup, {"setup": adds})[1] if adds else setup, interp,
+                               C.with_aliases(text, interp["request"].get("aliases")), answers)
         if adds and interp["status"] == "ready":        # the people added for it come first
             interp = {**interp, "request": {**interp["request"], "setup": adds + interp["request"]["setup"]}}
     if interp["status"] == "ready":
@@ -1260,7 +1261,9 @@ def _with_rules(bid: uuid.UUID, setup, interp: Dict[str, Any], answers: List[Dic
         req["_rules_note"] = (f"The rules in your message weren't added with this "
                               f"{_KIND_WORD.get(req['kind'], 'request')}: send them as a message of their own.")
         return {**interp, "request": req}
-    got = _rule_request(bid, setup, {**interp, "request": {"kind": "rule"}}, said, answers)
+    adds = _adds(req)                       # the people and things added with the request: the rules may name them
+    got = _rule_request(bid, _pending(bid, setup, {"setup": adds})[1] if adds else setup,
+                        {**interp, "request": {"kind": "rule"}}, C.with_aliases(said, req.get("aliases")), answers)
     if got["status"] == "needs_answers":
         return {**interp, "status": "needs_answers", "request": req, "questions": got["questions"]}
     if got["status"] != "ready":
@@ -1272,6 +1275,11 @@ def _with_rules(bid: uuid.UUID, setup, interp: Dict[str, Any], answers: List[Dic
 
 
 _KIND_WORD = {"add": "booking", "move": "move"}
+
+
+def _adds(req: Dict[str, Any]) -> List[Dict[str, Any]]:
+    return [o for o in req.get("setup") or [] if o["op"] == "add_staff" or
+            (o["op"] == "add_resource" and o.get("with_request"))]
 
 
 def _other_weeks(bid: uuid.UUID, prop: Dict[str, Any]) -> str:

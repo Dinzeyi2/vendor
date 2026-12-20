@@ -90,9 +90,10 @@ def test_a_booking_with_someone_unknown_adds_them_and_books_with_them(fake, cal,
     out = chat(h, monkeypatch, text, raw)
     assert out["status"] == "needs_answers", out
     who = out["questions"][0]
-    assert (who["question"], who["options"]) == ("Who is Jon? Nobody on your staff has that name.",
-                                                 ["Add Jon as a new staff member", "Dr. Lee", "Hana"])
-    out = answer(h, monkeypatch, out, raw, (who["question"], "Add Jon as a new staff member"))
+    assert (who["question"], who["options"]) == ("I don't know Jon. Is Jon new staff, a customer, a room/car/machine, or someone you have under another name?",
+                                                 ["New staff", "A customer", "A room, car or machine",
+                                                  "Someone I have under another name"])
+    out = answer(h, monkeypatch, out, raw, (who["question"], "New staff"))
     assert [(q["question"], q["options"]) for q in out["questions"]] == [(ROLE_Q, ["dentist", "hygienist"]),
                                                                          (EMAIL_Q, ["No email"])]
     ready = answer(h, monkeypatch, out, raw, (ROLE_Q, "hygienist"), (EMAIL_Q, JON))
@@ -118,7 +119,7 @@ def test_a_new_person_is_not_added_when_the_booking_then_fails(fake, cal, monkey
                new_customer_email=ANNA, from_day="2026-03-03", to_day="2026-03-03", day_part="afternoon",
                staff_words="Jon")
     out = chat(h, monkeypatch, f"book Anna Test ({ANNA}) with Jon for a cleaning on Tuesday afternoon", raw)
-    out = answer(h, monkeypatch, out, raw, (out["questions"][0]["question"], "Add Jon as a new staff member"))
+    out = answer(h, monkeypatch, out, raw, (out["questions"][0]["question"], "New staff"))
     ready = answer(h, monkeypatch, out, raw, (ROLE_Q, "a hygienist"), (EMAIL_Q, "no email"))
     assert ready["status"] == "ready" and ready["options"][0]["start"] == "2026-03-03T13:00", ready
     book(h, rooms, "2026-03-03T13:00", "2026-03-03T13:45", BEN, "Ben Test")       # the time is taken meanwhile

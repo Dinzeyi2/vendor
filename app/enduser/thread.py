@@ -176,23 +176,28 @@ def _history(ctx: Dict[str, Any], msgs: List[Dict[str, Any]]) -> List[str]:
 
 
 # -- Cognex's reply -------------------------------------------------------------------------------------------
+def simple(q: Dict[str, Any]) -> str:
+    """One plain question, never a list to pick from: two or three short choices are said in it ("What does Tom
+    do: dentist or hygienist?"), choices the question already says or longer lists are left out (the owner
+    answers in words; a number still works)."""
+    text = q["question"]
+    opts = [re.sub(r"\s*<[^<>]*>", "", o).strip() for o in q.get("options") or []]
+    low = text.lower()
+    if not opts or len(opts) > 3 or any(o.lower() in low for o in opts) or any(len(o) > 40 for o in opts):
+        return text
+    said = opts[0] if len(opts) == 1 else ", ".join(opts[:-1]) + " or " + opts[-1]
+    head, sep, tail = text.partition("?")
+    return (f"{head}: {said}?{tail}" if sep and not tail.strip() else f"{text} ({said})")
+
+
 def _reply(view: Dict[str, Any]) -> Tuple[str, List[Dict[str, str]], str]:
-    """(text, buttons, state) for a request's view: one question at a time with numbered options, a proposal
-    with YES / NO (and its other times as 2 and 3), or a plain answer."""
+    """(text, buttons, state) for a request's view: one plain question at a time (`simple`), a proposal with YES /
+    NO (a typed 2 or 3 still takes its other times), or a plain answer."""
     status = view.get("status")
     if status == "needs_answers" and view.get("questions"):
-        q = view["questions"][0]
-        opts = q.get("options") or []
-        text = q["question"] + ("".join(f"\n{i + 1}) {o}" for i, o in enumerate(opts)))
-        return text, [{"label": o, "reply": str(i + 1)} for i, o in enumerate(opts)], "open"
-    if status == "ready":
-        opts = view.get("options") or []
-        text = view.get("words") or ""
-        if len(opts) > 1:
-            text += "\nOther times: " + "; ".join(f"{i + 1}) {o['words']}" for i, o in enumerate(opts) if i)
-        buttons = [{"label": "Yes", "reply": "YES"}] + [{"label": opts[i]["words"], "reply": str(i + 1)}
-                                                        for i in range(1, len(opts))] + [{"label": "No", "reply": "NO"}]
-        return text, buttons, "open"
+        return simple(view["questions"][0]), [], "open"
+    if status == "ready":                    # what will be done; YES does it (its other times are not listed)
+        return view.get("words") or "", [{"label": "Yes", "reply": "YES"}, {"label": "No", "reply": "NO"}], "open"
     return view.get("words") or view.get("message") or "", [], "done"
 
 
@@ -432,13 +437,13 @@ def _earlier(bid: uuid.UUID, msgs: List[Dict[str, Any]], open_) -> Tuple[List[Di
 
 
 def _confirm(bid: uuid.UUID, open_, p, option: int, choices: Optional[Dict[str, Any]] = None):
-    """YES (or a number): what the open message proposes is done, through chat_api.confirm_proposal.
-    An absence whose appointments need a new time asks for each one first."""
+    """YES (or a number): what the open message proposes is done, through chat_api.confirm_proposal: exactly what
+    it said, an appointment nobody can cover at its new time shown there (the first one), or cancelled when no time
+    fits (the proposal says so); nothing is asked again."""
     prop = p["result"]["proposal"]
     items = [it for it in prop.get("uncovered") or [] if not it.get("shift")]
     if choices is None and items:
-        choices = {it["ref"]: "leave_open" for it in prop.get("uncovered") or [] if it.get("shift")}
-        return _ask_choice(bid, open_, p, choices, items[0]), None
+        choices = {it["ref"]: 0 if it.get("options") else "cancel" for it in items}
     choices = {**{it["ref"]: "leave_open" for it in prop.get("uncovered") or [] if it.get("shift")},
                **(choices or {})}
     aid = (open_.get("data") or {}).get("action_id")
@@ -543,9 +548,9 @@ def _item_message(bid: uuid.UUID, it: Dict[str, Any]):
         if not fixes:
             return (words.rstrip(".") + ". Tell me what to change (a rule, your hours or your staff); the week is "
                     "tried again every hour.", [], "done", data, about)
-        text = words.rstrip(".") + ". Fixes:" + "".join(f"\n{i + 1}) {f['words']}" for i, f in enumerate(fixes))
-        buttons = [{"label": _cap(f["words"]), "reply": str(i + 1)} for i, f in enumerate(fixes)] + \
-            [{"label": "No", "reply": "NO"}]
+        text = words.rstrip(".") + f". {_cap(fixes[0]['words'])}?" + (    # one question: the first tested fix
+            " (Or: " + "; ".join(f["words"] for f in fixes[1:]) + ".)" if len(fixes) > 1 else "")
+        buttons = YES_NO
         return text, buttons, "open", {**data, "item": "week", "from": it["from"], "fixes": fixes}, about
     if k == "future_weeks_outdated":
         one = len(it.get("weeks") or []) == 1
@@ -564,9 +569,8 @@ def _item_message(bid: uuid.UUID, it: Dict[str, Any]):
                 about = {"appointments": [str(appt["id"])],
                          "customers": [c["email"].lower() for c in appt.get("customers") or []]}
         if it.get("choices"):                       # an edit in Google Calendar that breaks a rule
-            return (words + "\n1) Keep it there\n2) Put it back",
-                    [{"label": "Keep it there", "reply": "1"}, {"label": "Put it back", "reply": "2"}], "open",
-                    {**data, "choices": {"1": "keep", "2": "put_back"}}, about)
+            return (words + " Keep it there? (No puts it back.)", YES_NO, "open",
+                    {**data, "choices": {"1": "keep", "2": "put_back", "YES": "keep", "NO": "put_back"}}, about)
         if a.get("kind") == "tell":
             return words, [{"label": "Send", "reply": "YES"}, {"label": "They know", "reply": "NO"}], "open", data, about
         if a.get("kind") == "hand_shift":
@@ -649,11 +653,14 @@ def _item_reply(bid: uuid.UUID, m: Dict[str, Any], t: str):
             fx = d["fixes"]
             if no:
                 return done("OK, nothing changed; the week is tried again every hour.")
-            if yes and len(fx) == 1:
+            said = " ".join(t.lower().split())
+            if yes:
                 n = 1
+            elif n is None:                           # the other fix, said in words
+                n = next((i + 1 for i, f in enumerate(fx) if f["words"].lower() in said or said in f["words"].lower()),
+                         None)
             if n is None or not 1 <= n <= len(fx):
-                return _again(bid, m, f"Reply with a fix's number (1-{len(fx)}), or NO." if len(fx) > 1 else
-                              "Reply 1 for the fix, or NO.")
+                return _again(bid, m, f"{_cap(fx[0]['words'])}? YES or NO.")
             f = fx[n - 1]
             if f.get("add"):
                 return done(f"Who? Tell me their name and email, e.g. \"add Jo as a {f['add']['skill']}\"; the week "
@@ -669,23 +676,22 @@ def _item_reply(bid: uuid.UUID, m: Dict[str, Any], t: str):
             return _again(bid, m, "Reply YES to bring them up to date, or NO.")
         if kind == "action":
             aid = uuid.UUID(d["action_id"])
+            if d.get("choices"):                       # an edit that breaks a rule: YES keeps it, NO puts it back
+                c = d["choices"].get("YES" if yes else "NO" if no else t)
+                if c is None:
+                    return _again(bid, m, "Keep it where you put it? YES, or NO to put it back.")
+                return done(_did(AU.confirm(bid, aid, choice=c)))
             if no:
                 AU.dismiss(bid, aid)
                 return done("OK, nothing was sent." if d.get("kind") == "tell" else "OK, nothing changed.")
-            if d.get("choices"):
-                c = d["choices"].get(t)
-                if c is None:
-                    return _again(bid, m, "Reply 1 to keep it where you put it, or 2 to put it back.")
-                return done(_did(AU.confirm(bid, aid, choice=c)))
             if not yes:
                 return _again(bid, m, "Reply YES or NO.")
             if d.get("proposal_id"):                  # a staff rework: each appointment needing a new time first
                 p = _db(store.proposal, bid, uuid.UUID(d["proposal_id"]), "chat")
                 items = [x for x in ((p or {}).get("result", {}).get("proposal") or {}).get("uncovered") or []
                          if not x.get("shift")]
-                if p is not None and items:
-                    _close(bid, m)
-                    return _ask_choice(bid, m, p, {}, items[0], extra={"action_id": d["action_id"]}), None
+                if p is not None and items:          # each at the new time its proposal said (or cancelled)
+                    return _confirm(bid, m, p, 0)
             return done(_did(AU.confirm(bid, aid)))
         if kind == "unstaffed":
             if no:
