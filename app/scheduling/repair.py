@@ -180,6 +180,11 @@ def _changes(p: Problem, before: Set[Tuple[str, int]], after: Dict[str, List[str
 def repair(inputs: Dict[str, Any]) -> Dict[str, Any]:
     started = time.monotonic()
     req, applied, removed = apply_changes(inputs)
+    if not req.get("slots"):          # every slot removed (the week's only booking cancelled): nothing left to staff
+        return {"status": "optimal", "applied": applied, "schedule": [], "changes": [], "changed_assignments": 0,
+                "fewest_changes_proven": True, "rules_met": [], "soft_score": 0, "unstaffed": [],
+                "solve_ms": round((time.monotonic() - started) * 1000),
+                "size": {"people": len(req.get("people") or []), "slots": 0, "rules": len(req.get("rules") or [])}}
     p = parse(req, internal=True)
     applied += [p.words(r) for r in p.rules if r["rule"] == "unavailable"]
     before = current_assignments(p, inputs.get("current_schedule"), removed)

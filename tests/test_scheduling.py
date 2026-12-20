@@ -401,6 +401,14 @@ def test_the_fewest_changes_match_brute_force():
     assert out["changed_assignments"] == best, (out["changes"], best)
 
 
+def test_removing_the_only_slot_leaves_an_empty_schedule():
+    req = samples.dental_group(days=1)
+    one = {**req, "slots": req["slots"][:1], "slot_templates": [], "rules": []}
+    first = build({**one, "deterministic": True})
+    out = repair({**one, "current_schedule": first["schedule"], "change": {"remove_slot": one["slots"][0]["id"]}})
+    assert out["status"] == "optimal" and out["schedule"] == [] and out["applied"] == [f"Removed slot {one['slots'][0]['id']}"]
+
+
 def test_removing_a_slot_changes_nothing_else_and_adding_one_staffs_only_it():
     req = samples.dental_group(days=2)
     first = build({**req, "deterministic": True})

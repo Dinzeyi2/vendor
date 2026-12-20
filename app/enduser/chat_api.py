@@ -449,7 +449,7 @@ def _rule_request(bid: uuid.UUID, setup, interp: Dict[str, Any], text: str, answ
         raise AppError(503, "translator_unavailable", str(exc)) from None
     if res["status"] == "needs_answers":
         return {**interp, "status": "needs_answers", "questions": [_named(q, staff, rooms) for q in res["questions"]]}
-    left = [f"\"{u['quote']}\": {u['why']}" for u in res["unsupported"] if u["quote"]]
+    left = [f"\"{u['quote']}\": {u['why'].rstrip('.')}" for u in res["unsupported"] if u["quote"]]
     if res["status"] != "ready":
         return {**interp, "status": "cant", "message": "Nothing to change: " + (
             "Cognex can't keep this as a rule (" + "; ".join(left) + ")." if left else

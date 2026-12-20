@@ -449,6 +449,9 @@ def _who_is_away(ctx: Dict[str, Any], raw: Dict[str, Any], answers: List[Dict[st
     add_staff = f"Add {name} as a new staff member" if unknown and not kind else ""
     add_res = (f"Add {name} as a new {kind}" if kind else f"Add {name} as something you have (a room, car, "
                "machine...)") if unknown else ""
+    if unknown and words.strip().lower() in PRONOUNS:      # "it's broken": not a name; what is it?
+        questions.append(_q("who", "Who or what is unavailable?", []))
+        return
     if unknown and nm is not None:           # asked with every other name it doesn't know
         r = nm.resolve(name, ("staff", "resource"))
         if r is None:
@@ -517,7 +520,8 @@ OTHER_WORDS = {"another", "other", "same", "called", "alias", "nickname", "short
 FILLER = ARTICLES | {"is", "are", "was", "it", "they", "he", "she", "new", "all", "both", "each", "of", "them",
                      "yes", "as", "and", "who", "also", "just", "for", "this", "that", "those", "these", "one", "ones",
                      "s", "re", "our", "in", "on", "at", "with", "to", "be", "please", "i", "we", "has", "have", "name",
-                     "under", "like", "an", "someone", "something", "sick", "today", "tomorrow"}
+                     "under", "like", "an", "someone", "something", "sick", "today", "tomorrow", "email", "mail", "address",
+                     "their", "his", "her", "e"}
 CALENDAR_WORDS = set(WEEKDAYS) | {"mon", "tue", "wed", "thu", "fri", "sat", "sun", "january", "february", "march",
                                    "april", "may", "june", "july", "august", "september", "october", "november",
                                    "december", "today", "tomorrow", "christmas", "easter", "i", "cognex", "ok", "yes",
@@ -665,6 +669,14 @@ class Names:
         last: List[str] = []
         for part in [p for p in _CLAUSE.split(answer) if p and p.strip()]:
             here = [n for n in names if _says(part, n)]
+            if (EMAIL.search(part) or NO_EMAIL_SAID.search(part)) and (here or last) and \
+                    all(n in out for n in here):           # "Quentin's email is q@x": goes with who is settled
+                e = EMAIL.findall(part)
+                for n in (here or last):
+                    if out[n]["as"] in ("staff", "customer"):
+                        out[n] = {**out[n], **({"email": e[0]} if len(e) == 1 and len(here or last) == 1 else {}),
+                                  "no_email": out[n].get("no_email") or bool(NO_EMAIL_SAID.search(part))}
+                continue
             probe = here[0] if here else (waiting[0] if waiting else next((n for n in names if n not in out), ""))
             got = self._classify(probe, part) if probe else None
             if got is None:
@@ -761,7 +773,7 @@ class Names:
             n = _clean_name(said)
             key = " ".join(_tokens(n))
             if not key or key in seen or not re.search(r"[A-Z0-9]", said) or self.known(n) or \
-                    set(_tokens(n)) <= CALENDAR_WORDS or any(_tokens(n) == _tokens(s) for s in skip if s):
+                    set(_tokens(n)) <= CALENDAR_WORDS | PRONOUNS or any(_tokens(n) == _tokens(s) for s in skip if s):
                 continue
             seen.add(key)
             self.resolve(n)
@@ -860,7 +872,9 @@ def check(ctx: Dict[str, Any], raw: Dict[str, Any], text: str, answers: List[Dic
             if not talked:
                 questions.append(_q("customer", "Who do you mean?", []))
                 raw = {**raw, "customer": "", "appointment": ""}       # the model's guess isn't taken
-        emails = [e for e in EMAIL.findall(all_text)]
+        emails = EMAIL.findall(text + "\n" + "\n".join(       # the request's, and answers about this customer
+            a["answer"] for a in answers if not _named_in(a["question"]) and (
+                not words or set(_tokens(words)) <= set(_tokens(a["question"])))))
         known_by_email = [c for c in customers if c["email"].lower() in {e.lower() for e in emails}]
         found = _match(words, customers) if words else []
         if len(known_by_email) == 1:
@@ -950,6 +964,9 @@ def check(ctx: Dict[str, Any], raw: Dict[str, Any], text: str, answers: List[Dic
             req["staff"] = hit[0]["id"]
         elif len(hit) > 1:
             questions.append(_q(sw, f"Which {sw}?", [p["name"] for p in hit]))
+        elif sw and sw.lower() in PRONOUNS:            # "with her": the model's pick when the thread talked of them
+            if raw.get("staff") in {p["id"] for p in staff}:
+                req["staff"] = raw["staff"]
         elif sw and not raw.get("same_as_last"):
             r = nm.resolve(" ".join(t for t in sw.split() if t.lower() not in ARTICLES), ("staff",))
             if r is not None and r.get("kind") == "staff":
@@ -1714,10 +1731,20 @@ def _edit_customer(ctx: Dict[str, Any], raw: Dict[str, Any], all_text: str, answ
         named = [c for c in hit if any(c["email"].lower() in a["answer"].lower() or
                                        set(_tokens(c.get("name") or "")) <= set(_tokens(a["answer"])) for a in answers)]
         hit = named if len(named) == 1 else hit
+    said = words or next((n for n in raw.get("unknown_names") or [] if isinstance(n, str)), "")
+    if not hit and said and words.lower() not in PRONOUNS:     # a name no customer has: the one question about it
+        nm = Names(ctx, answers, all_text)
+        r = nm.resolve(said, ("customer",))
+        if r is None:
+            return {"status": "needs_answers", "request": req,
+                    "questions": [{**q, "id": f"q{i + 1}"} for i, q in enumerate(nm.questions())]}
+        if r.get("kind") != "customer":
+            return _cant(req, f"No customer of yours is called {_clean_name(said)}, so there is nothing of theirs to "
+                              "change.")
+        hit = [c for c in customers if c["id"] == r["id"]]
     if len(hit) != 1:
         return _ask(req, _q(words, f"Which {words}?", [f"{c.get('name') or c['email']} <{c['email']}>" for c in hit])
-                    if hit else _q(words or "customer", f"Who is {words}? No customer has that name." if words else
-                                   "Which customer?", []))
+                    if hit else _q(words or "customer", "Which customer?", []))
     c = hit[0]
     change: Dict[str, Any] = {}
     email = (raw.get("new_customer_email") or "").strip()
