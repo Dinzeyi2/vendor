@@ -86,7 +86,7 @@ def test_automatic_when_others_can_cover_and_undo(fake, cal, monkeypatch):  # no
     assert kinds == [("staff_out", "done"), ("rework", "done")]
     assert log(h)[0][2] == f"{hyg} declined their Tue 3 Mar 13:00-13:45 shift in their calendar."
     assert f"{hyg} is out Tuesday 3 Mar (13:00-13:45)." in log(h)[1][2] and "(shift update)" in log(h)[1][2]
-    assert f"Changes: Tue 3 Mar 13:00 cleaning (Chair " in log(h)[1][2] and f"{other} instead of {hyg}" in log(h)[1][2]
+    assert f"Changes: Tue 3 Mar 13:00 Anna Test's cleaning (Chair " in log(h)[1][2] and f"{other} instead of {hyg}" in log(h)[1][2]
     assert not [1 for what, _, send, b in cal.sent if send == "all" and any(
         a["email"] == ANNA for a in b.get("attendees") or [])]     # the customer isn't emailed: nothing she sees changed
     hist = store.proposals(bid, "chat", 1)[0]

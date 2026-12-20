@@ -17,6 +17,7 @@ schedule the confirm saves. Cancel and absence proposals hold the repaired sched
 that, or refuses (409 changed) if the published schedule changed meanwhile. Add and move are checked again
 against the schedule as it is at confirm time.
 """
+import contextvars
 import logging
 import re
 import uuid
@@ -166,8 +167,10 @@ def email_words(emails: List[Dict[str, str]]) -> str:
 
 
 def _diff_words(old: List[Dict[str, Any]], new: List[Dict[str, Any]], names: Dict[str, str], skip: Set[str],
-                rooms=()) -> List[str]:
+                rooms=(), named: bool = False) -> List[str]:
+    """Each changed slot in words. `named`: a booking by its slot id (schedule.say makes it "Amy Test's lesson")."""
     place = {r["ref"]: r["name"] for r in rooms}
+    kind = lambda r: r["slot"] if named and S.APPT_ID.fullmatch(r["slot"]) else r.get("type") or "slot"  # noqa: E731
     def by(rows):
         out: Dict[str, Tuple[Dict[str, Any], Set[str]]] = {}
         for r in rows:
@@ -182,7 +185,7 @@ def _diff_words(old: List[Dict[str, Any]], new: List[Dict[str, Any]], names: Dic
         o, n = a.get(slot, (None, set()))[1], b.get(slot, (None, set()))[1]
         if slot in a and slot in b and a[slot][0]["start"] != b[slot][0]["start"]:     # the same appointment, moved
             r0, r1 = a[slot][0], b[slot][0]
-            words.append(f"{r1.get('type') or 'slot'} moved from {P._fmt(datetime.fromisoformat(r0['start']))} to "
+            words.append(f"{kind(r1)} moved from {P._fmt(datetime.fromisoformat(r0['start']))} to "
                          f"{P._fmt(datetime.fromisoformat(r1['start']))}" +
                          (f" ({place.get(r1['resource'], r1['resource'])})" if r1.get("resource") else "") +
                          f": {who(n)}")
@@ -190,7 +193,7 @@ def _diff_words(old: List[Dict[str, Any]], new: List[Dict[str, Any]], names: Dic
         if o == n:
             continue
         row = (b.get(slot) or a.get(slot))[0]
-        what = f"{P._fmt(datetime.fromisoformat(row['start']))} {row.get('type') or 'slot'}" + \
+        what = f"{P._fmt(datetime.fromisoformat(row['start']))} {kind(row)}" + \
                (f" ({place.get(row['resource'], row['resource'])})" if row.get("resource") else "")
         if not n:
             words.append(f"{what}: nobody now (was {who(o)})")
@@ -201,11 +204,50 @@ def _diff_words(old: List[Dict[str, Any]], new: List[Dict[str, Any]], names: Dic
     return words
 
 
+# The rules a request changes along with itself ("Tom is sick tomorrow. Rules to respect: ..."): its proposal is
+# worked out with them and its confirm saves them as a new rules version, the schedule with that version
+# (`_with_rules`; {"op": the rules op, "saved": its rule set once saved}).
+_NEW_RULES: contextvars.ContextVar[Optional[Dict[str, Any]]] = contextvars.ContextVar("new_rules", default=None)
+WITH_RULES = ("absence", "cancel")   # the requests worked out with the rules said with them (setup: its own preview)
+
+
+def _unchanged(bid: uuid.UUID, old: List[Dict[str, Any]], new: List[Dict[str, Any]], names: Dict[str, str],
+               w0: datetime, w1: datetime, rooms=(), most: int = 12) -> str:
+    """What stays as it was on the days a change touches: the bookings there with the same time, place and people
+    (" Unchanged: Amy Test's lesson 08:00 with Mia; ...")."""
+    place = {r["ref"]: r["name"] for r in rooms}
+    def by(rows):
+        out: Dict[str, Tuple[Dict[str, Any], Set[str]]] = {}
+        for r in rows:
+            out.setdefault(r["slot"], (r, set()))[1].add(r["person"])
+        return out
+    a, b = by(old), by(new)
+    d0 = datetime.combine(w0.date(), datetime.min.time())
+    d1 = datetime.combine((w1 - timedelta(microseconds=1)).date() + timedelta(days=1), datetime.min.time())
+    same = []
+    for slot, (r, ps) in sorted(a.items(), key=lambda kv: (kv[1][0]["start"], kv[0])):
+        start = datetime.fromisoformat(r["start"])
+        if not S.APPT_ID.fullmatch(slot) or not d0 <= start < d1 or slot not in b:
+            continue
+        r1, ps1 = b[slot]
+        if (r1["start"], r1.get("resource"), ps1) == (r["start"], r.get("resource"), ps):
+            same.append(f"{slot} {start:%H:%M}" + (f" ({place.get(r['resource'], r['resource'])})" if r.get("resource")
+                                                    else "") + " with " + ", ".join(sorted(names.get(p, p) for p in ps)))
+    if not same:
+        return ""
+    more = len(same) - most
+    words = S.say(bid, same[:most])
+    return " Unchanged: " + "; ".join(words) + (f"; and {more} more" if more > 0 else "") + "."
+
+
 def _rules(bid: uuid.UUID, sched: Dict[str, Any], request: Dict[str, Any], hours, rooms,
            extra: Tuple[Dict[str, Any], ...] = (), skip: Set[str] = frozenset()) -> List[Dict[str, Any]]:
-    """The rules a change to `sched` keeps: its rule set, the absences of its days (but `skip`), and `extra`."""
-    rs = _db(store.rule_set_by_id, bid, sched["rule_set_id"]) if sched.get("rule_set_id") else None
-    own = [r for r in (rs["rules"] if rs else sched["request"].get("rules", []))
+    """The rules a change to `sched` keeps: its rule set (or the new rules said with the request), the absences of
+    its days (but `skip`), and `extra`."""
+    new = _NEW_RULES.get()
+    rs = _db(store.rule_set_by_id, bid, sched["rule_set_id"]) if sched.get("rule_set_id") and new is None else None
+    own = [r for r in (new["op"]["rules"] if new is not None else rs["rules"] if rs else
+                       sched["request"].get("rules", []))
            if not str(r.get("id", "")).startswith(S.ABSENCE)]
     rules = S.with_absences(own, [r for r in AB.for_schedule(bid, sched) if r["id"] not in skip]) + \
         [r for r in extra if r["id"] not in skip]
@@ -1010,7 +1052,7 @@ def propose_absence(bid, setup, ctx, req) -> Dict[str, Any]:
             else:
                 rows = again.get("schedule", [])
                 request = {**request, "slots": request["slots"] + [slot_of[s]]}
-    changes = _diff_words(rows0, rows, names, {u["id"] for u in uncovered}, rooms)
+    changes = S.say(bid, _diff_words(rows0, rows, names, {u["id"] for u in uncovered}, rooms, named=True))
     items, rows_final = _new_times(bid, setup, sched, request, rows, uncovered,
                                    lambda pending, slot: _why_uncovered(pending, slot, rows, request["rules"]),
                                    away=person, note_away=name)
@@ -1021,6 +1063,8 @@ def propose_absence(bid, setup, ctx, req) -> Dict[str, Any]:
     if changes:
         words += " Changes: " + "; ".join(changes) + "."
     words += _items_words(items)
+    if mine:
+        words += _unchanged(bid, rows0, rows_final, names, w0, w1, rooms)
     return {"status": "ready", "kind": "absence", "words": words, "changes": changes, "uncovered": items,
             "emails": emails, "_base": {"request": request, "result": {**result, "schedule": rows}},
             "_expect": str(sched["id"]), "_record": record, "_left": []}
@@ -1167,6 +1211,8 @@ def _propose(bid: uuid.UUID, setup, ctx: Dict[str, Any], interp: Dict[str, Any],
     """A request read (by the model, or made by Cognex itself, e.g. a week's tested fix) -> (interpretation,
     proposal): what it adds to the business first, then the request worked out as if that existed."""
     prop = None
+    if interp["status"] == "ready" and interp["request"].get("also_rules"):
+        interp = _with_rules(bid, setup, interp, answers)
     if interp["status"] == "ready" and interp["request"].get("kind") == "rule":
         adds = [o for o in interp["request"].get("setup") or [] if o["op"] == "add_staff"]
         interp = _rule_request(bid, _pending(bid, setup, {"setup": adds})[1] if adds else setup, interp, text, answers)
@@ -1177,7 +1223,17 @@ def _propose(bid: uuid.UUID, setup, ctx: Dict[str, Any], interp: Dict[str, Any],
         ops = [{**o, "words": rule_words(bid, o["rules_was"], o["rules"], setup2) + o["words"]}
                if o["op"] == "rules" and not o.get("same") else o for o in ops]
         req = {**req, "setup": ops} if ops else req
-        prop = PROPOSE[req["kind"]](bid, setup2, ctx, req)
+        new = next((o for o in ops if o["op"] == "rules"), None) if req["kind"] in WITH_RULES else None
+        token = _NEW_RULES.set({"op": new, "saved": None}) if new is not None else None
+        try:
+            prop = PROPOSE[req["kind"]](bid, setup2, ctx, req)
+        finally:
+            if token is not None:
+                _NEW_RULES.reset(token)
+        if prop is not None and req.get("_rules_note"):
+            prop = {**prop, "words": (prop.get("words") or "") + " " + req["_rules_note"]}
+        if new is not None and prop is not None and prop.get("status") == "ready":
+            prop = {**prop, "words": prop["words"] + _other_weeks(bid, prop)}
         if ops and prop is not None and prop.get("status") == "cant" and (
                 all(o["op"] == "rules" for o in ops) or any(o["op"] in MORE for o in ops)):
             prop = {**prop, "setup": [], "_setup": ops}  # the refusal names the rules itself
@@ -1186,6 +1242,43 @@ def _propose(bid: uuid.UUID, setup, ctx: Dict[str, Any], interp: Dict[str, Any],
             prop = {**prop, "setup": said, "_setup": ops, "words": " ".join(said + ([prop["words"]] if prop.get("words")
                                                                                        else []))}
     return interp, prop
+
+
+def _with_rules(bid: uuid.UUID, setup, interp: Dict[str, Any], answers: List[Dict[str, str]]) -> Dict[str, Any]:
+    """A request with rules said along with it ("Tom is sick tomorrow. Rules to respect: ..."): the rules
+    translator reads those (its questions asked here, with the request's), and they become a rules op of the
+    request, which is then worked out with them (absence, cancel) or previewed with its own changes (setup). With
+    a booking or a move they are not kept, and the proposal says so: send them on their own."""
+    req = dict(interp["request"])
+    said = req.pop("also_rules")
+    if req["kind"] not in WITH_RULES + ("setup",):
+        req["_rules_note"] = (f"The rules in your message weren't added with this "
+                              f"{_KIND_WORD.get(req['kind'], 'request')}: send them as a message of their own.")
+        return {**interp, "request": req}
+    got = _rule_request(bid, setup, {**interp, "request": {"kind": "rule"}}, said, answers)
+    if got["status"] == "needs_answers":
+        return {**interp, "status": "needs_answers", "request": req, "questions": got["questions"]}
+    if got["status"] != "ready":
+        req["_rules_note"] = "Rules: " + (got.get("message") or "none could be kept.")
+        return {**interp, "request": req}
+    op = got["request"]["setup"][0]
+    return {**interp, "request": {**req, "setup": list(req.get("setup") or []) + [op]}}
+
+
+_KIND_WORD = {"add": "booking", "move": "move"}
+
+
+def _other_weeks(bid: uuid.UUID, prop: Dict[str, Any]) -> str:
+    """The published weeks a rules change with a request doesn't touch: they keep the old rules until the owner
+    updates them (needs-you then lists them)."""
+    today = P.now_local(_db(store.business, bid)["time_zone"]).date()
+    others = [w for w in _db(store.published_schedules, bid, today) if str(w) != prop.get("_expect")]
+    if not others:
+        return ""
+    n = len(others)
+    weeks = f"{n} published week" + ("s" if n > 1 else "")
+    return (f" The new rules apply to this week now; your other {weeks} keep the old rules until you update "
+            "them (Cognex asks you next).")
 
 
 def confirm_proposal(bid: uuid.UUID, pid: uuid.UUID, option: int = 0,
@@ -1202,15 +1295,28 @@ def confirm_proposal(bid: uuid.UUID, pid: uuid.UUID, option: int = 0,
         raise AppError(409, "needs_answers", "answer the questions first")
     if prop["status"] != "ready":
         raise AppError(409, "nothing_to_confirm", prop.get("words") or "nothing fits")
+    new = next((o for o in prop.get("_setup") or [] if o["op"] == "rules"), None) \
+        if prop["kind"] in WITH_RULES else None
+    if new is not None:
+        rs = _db(store.rule_set, bid)
+        if (rs["rules"] if rs else []) != new["rules_was"]:
+            raise AppError(409, "changed", "your rules changed since this was proposed; nothing was done, ask again")
     created = _apply_setup(bid, prop.get("_setup") or [])
+    token = _NEW_RULES.set({"op": new, "saved": None}) if new is not None else None
     try:
         if prop["kind"] == "setup":
             out: Dict[str, Any] = _confirm_setup(bid, p, prop)
         else:
             out = _confirm(bid, p, prop, option, choices)
+            held = _NEW_RULES.get()
+            if held is not None and held["saved"] is None:   # nothing published to repair: the rules alone
+                held["saved"] = _db(store.save_rule_set, bid, new["rules"], new.get("text") or None)
     except BaseException:
         _undo_setup(bid, created)
         raise
+    finally:
+        if token is not None:
+            _NEW_RULES.reset(token)
     if created:
         said = [w for w in prop.get("setup") or [] if w not in (out.get("words") or "")]   # said once
         out = {**out, "created": [{"kind": "resource" if s.get("_kind") == "rooms" else "staff", "id": str(s["id"]),
@@ -1452,6 +1558,11 @@ def commit(bid: uuid.UUID, setup, pid: Optional[uuid.UUID], *, day: str, base: O
         raise AppError(409, "taken", "that no longer keeps every rule with the schedule as it is now; ask again")
     if pid is not None and not _db(store.use_proposal, bid, pid):
         raise AppError(409, "used", "this request was already confirmed")
+    rid = cur["rule_set_id"]
+    new = _NEW_RULES.get()
+    if new is not None and new.get("saved") is None:      # the rules said with the request: this week follows them
+        new["saved"] = _db(store.save_rule_set, bid, new["op"]["rules"], new["op"].get("text") or None)
+        rid = new["saved"]["id"]
     saved = [_db(store.save_appointment, bid, a) for a in saves]
     new_rows = rows + [r for s in new_slots for r in P.rows_for(p, s["id"], assign[s["id"]])]
     new_rows.sort(key=lambda x: (x["start"], x["slot"], x["person"]))
@@ -1461,7 +1572,7 @@ def commit(bid: uuid.UUID, setup, pid: Optional[uuid.UUID], *, day: str, base: O
     request = {**breq, "slots": req_slots + new_slots, "rules": rules}
     result = {**bres, "schedule": new_rows, "changes": [{"words": w} for w in changes],
               "rules_met": rep["rules_met"], "soft_score": rep["soft_score"]}
-    sid = _db(store.save_schedule, bid, cur["from"], cur["to"], cur["rule_set_id"], "draft", request, result)
+    sid = _db(store.save_schedule, bid, cur["from"], cur["to"], rid, "draft", request, result)
     jid = _db(publish.start, bid, sid, "repair")
     return {"scheduled": True, "schedule_id": str(sid), "job_id": str(jid) if jid else None, "changes": changes,
             "saved": saved, "touched": sorted(_touched(old_rows, new_rows))}
