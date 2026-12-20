@@ -174,3 +174,69 @@ def test_an_answer_never_turns_the_request_into_another_one(fake, cal, monkeypat
     assert kinds and all(k == ["add"] for k in kinds), kinds
     assert m["text"].startswith("Add Zara to your staff: hygienist") and \
         "Book Ben Test for a cleaning: Cleaning with Zara" in m["text"], m
+
+
+def test_a_model_error_never_kills_the_thread(fake, cal, monkeypatch):  # noqa: F811
+    """The model refuses the conversation (a 400 because of something in it): the message is read again without
+    it; when even that fails, Cognex says sorry and the next message works. Each message counts once."""
+    from app.scheduling import translate as T
+    h, staff, rooms = clinic(fake, cal, monkeypatch)
+    send(h, monkeypatch, "hello", says(kind="other"))
+    used = client.get("/app/v1/me", headers=h).json()["ai_today"]["used"]
+    seen = []
+
+    def model(system, messages, schema, timeout):    # rejects any request that carries the conversation
+        with_history = "Owner: hello" in messages[0]["content"]
+        seen.append(with_history)
+        return None if with_history else says(type="cleaning", customer="new", customer_words="Ben Test",
+                                              new_customer_name="Ben Test", new_customer_email=BEN,
+                                              from_day="2026-03-03", to_day="2026-03-03", day_part="afternoon")
+    monkeypatch.setattr(T, "ask_claude", model)
+    r = client.post("/app/v1/thread", headers=h, json={"text": f"book Ben Test ({BEN}) for a cleaning on Tuesday "
+                                                               "afternoon"})
+    assert r.status_code == 200 and r.json()["request"]["status"] == "ready", r.text
+    assert seen == [True, False]
+    # the model fails every time: sorry, the thread lives on
+    monkeypatch.setattr(T, "ask_claude", lambda *a: None)
+    r = client.post("/app/v1/thread", headers=h, json={"text": "and another one on Wednesday"})
+    assert r.status_code == 200 and r.json()["messages"][-1]["text"] == "Something went wrong on our side, try again."
+    m, _ = send(h, monkeypatch, "hello again", says(kind="other"))
+    assert not m["open"] and m["text"] != "Something went wrong on our side, try again.", m
+    me = client.get("/app/v1/me", headers=h).json()
+    assert me["ai_today"]["used"] == used + 3, me    # the booking, the failed one, hello again: once each
+
+
+def test_after_a_model_error_the_request_resumes_with_what_was_said(fake, cal, monkeypatch):  # noqa: F811
+    """The credit outage: answers the model never read are applied when the request resumes, in order, a retry
+    counted once and the request said again taken as no answer; and a detail question the thread already answered
+    ("What does Tom do?") is never asked again, even in a request started over."""
+    from app.scheduling import translate as T
+    h, staff, rooms = clinic(fake, cal, monkeypatch)
+    tom = says(kind="setup", new_staff_name="Tom")
+    m, _ = send(h, monkeypatch, "Tom is new in my staff", tom)
+    assert m["text"].startswith("What does Tom do?"), m
+    monkeypatch.setattr(T, "ask_claude", lambda *a: None)            # the outage
+    for text in ("dentist", "dentist", "Tom is new in my staff"):
+        r = client.post("/app/v1/thread", headers=h, json={"text": text})
+        assert r.json()["messages"][-1]["text"] == "Something went wrong on our side, try again.", r.text
+    seen = []
+
+    def model(system, messages, schema, timeout):
+        seen.append(messages[0]["content"])
+        return {**tom, "continues": True}
+    monkeypatch.setattr(T, "ask_claude", model)
+    r = client.post("/app/v1/thread", headers=h, json={"text": "Tom is new in my staff"})
+    m = r.json()["messages"][-1]
+    assert m["text"].startswith("What is Tom's email address?"), m               # dentist, once; not asked again
+    assert "Something went wrong" not in seen[0] and "Owner: dentist" in seen[0]     # the conversation as read
+    r = client.post("/app/v1/thread", headers=h, json={"text": "mpakaobed90+test5@gmail.com"})
+    out = r.json()
+    assert out["request"]["status"] == "ready", out
+    assert "dentist" in out["messages"][-1]["text"] and "mpakaobed90+test5@gmail.com" in out["messages"][-1]["text"]
+    # started over (a new request, not a continuation): what Tom does is known from the conversation
+    model_says(monkeypatch, {**tom, "continues": False})
+    m = client.post("/app/v1/thread", headers=h, json={"text": "add Tom to my staff"}).json()["messages"][-1]
+    assert m["text"].startswith("Add Tom to your staff: dentist; email mpakaobed90+test5@gmail.com"), m
+    # a choice within a request is never reused: only details of something new
+    from app.enduser import chat as C
+    assert C._fact("Tom", "What does Tom do?", [])["_fact"] and "_fact" not in C._q("van", "Which van?", [])

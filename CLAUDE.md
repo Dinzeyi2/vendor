@@ -122,7 +122,12 @@ one conversation (`POST/GET/DELETE /app/v1/thread`); YES / NO / numbers answer t
 model; any other message goes through `chat_api._run` with the conversation so far (`history`: the last 10 messages
 of 24 h, Cognex's without emails, each with what it was `about` by stable refs, mapped to the request's ids) and the
 model's `continues` decides whether it continues the open request (its text plus this message as an answer) or is
-a new one; a pronoun is accepted only for what the thread talked about (`ctx["recent"]`, `chat.PRONOUNS`). Tests
+a new one; a pronoun is accepted only for what the thread talked about (`ctx["recent"]`, `chat.PRONOUNS`). A message the model
+can't read (an outage) gets "Something went wrong on our side, try again." and is kept (`data.failed`, left out of
+the history): when the next message continues the open request, the unread replies are applied first, in order, each
+to the question asked at that point (a retry once, the request said again no answer: `thread._earlier`, `chat.fill`);
+a detail of something new (`chat._fact`: what Tom does, his email, a new service's length...) already answered in the
+thread is never asked again, even in a request started over; a choice within a request ("Which van?") is asked each time. Tests
 `tests/test_enduser_thread.py`; eval: the `th-*` cases (history, recent, open). Cognex writes first (`thread.sync`, on GET and
 from the minute loop for owners using the thread): every needs-you item is posted once (`item_key`; freed when the
 item ends, so it can come back) with buttons wired to the item's own action (`_item_reply`: actions confirm/dismiss,

@@ -18,6 +18,7 @@ Without ANTHROPIC_API_KEY the translator is off (`enabled()`).
 """
 from __future__ import annotations
 
+import contextvars
 import copy
 import json
 import logging
@@ -26,6 +27,7 @@ import re
 import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
+from app import ai_usage as AU
 from app.errors import OperationError, ServiceUnavailable
 from app.scheduling import problem as P
 from app.scheduling import rules as R
@@ -48,6 +50,19 @@ TITLES = {"dr", "doctor", "mr", "mrs", "ms", "miss", "mx", "prof", "nurse"}
 class TranslatorUnavailable(ServiceUnavailable):
     """The model could not be reached or gave no usable answer (nothing about the request is wrong)."""
     error_type = "translator_unavailable"
+
+
+PURPOSE: "contextvars.ContextVar[str]" = contextvars.ContextVar("translate_purpose", default="rules")
+LAST_ERROR: "contextvars.ContextVar[str]" = contextvars.ContextVar("translate_last_error", default="")
+
+
+def error_text(exc: Exception) -> str:
+    """The API's own error message (type and message from its body; never the request), at most 500 characters."""
+    body = getattr(exc, "body", None)
+    err = body.get("error") if isinstance(body, dict) else None
+    if isinstance(err, dict):
+        return f"{err.get('type', '')}: {err.get('message', '')}"[:500]
+    return str(getattr(exc, "message", "") or exc)[:500]
 
 
 class SchemaRejected(Exception):
@@ -373,6 +388,7 @@ def ask_claude(system: str, messages: List[Dict[str, Any]], schema: Dict[str, An
     """One structured call. None when the model declines or fails; SchemaRejected on a schema 400."""
     import anthropic
     client = anthropic.Anthropic(timeout=max(timeout, 1.0), max_retries=0)
+    LAST_ERROR.set("")
     for attempt in (1, 2):
         try:
             resp = client.messages.create(
@@ -383,7 +399,9 @@ def ask_claude(system: str, messages: List[Dict[str, Any]], schema: Dict[str, An
         except anthropic.BadRequestError as exc:
             if "schema" in str(exc).lower():
                 raise SchemaRejected(str(exc)[:300]) from None
-            log.warning("translate call failed: HTTP 400 (request %s)", getattr(exc, "request_id", ""))
+            why = error_text(exc)
+            LAST_ERROR.set(f"HTTP 400: {why}")
+            log.warning("translate call failed: HTTP 400 (request %s): %s", getattr(exc, "request_id", ""), why)
             return None
         except (anthropic.APIStatusError, anthropic.APIConnectionError) as exc:
             status = getattr(exc, "status_code", None)
@@ -392,6 +410,7 @@ def ask_claude(system: str, messages: List[Dict[str, Any]], schema: Dict[str, An
                 timeout -= 5
                 continue
             return None
+        AU.record(resp, PURPOSE.get())
         if resp.stop_reason in ("refusal", "max_tokens"):
             log.warning("translate call stopped: %s", resp.stop_reason)
             return None

@@ -1139,21 +1139,24 @@ def _view(pid: uuid.UUID, interp: Dict[str, Any], prop: Optional[Dict[str, Any]]
 
 
 def _run(bid: uuid.UUID, text: str, answers: List[Dict[str, str]], ctx: Optional[Dict[str, Any]] = None,
-         history: Optional[List[str]] = None, then=None, seen: Optional[Dict[str, Any]] = None,
+         history: Optional[List[str]] = None, then=None, seen: Optional[Dict[str, Any]] = None, count: bool = True,
          kind: Optional[str] = None):
     """The request in `text` (with its answers) -> (context, interpretation, proposal). In a thread (thread.py):
     `history` is the conversation so far, `then` decides from the model's reading which words the checks read
-    (the open request's plus this message, or this message alone), and `seen` gets them."""
+    (the open request's plus this message, or this message alone), and `seen` gets them. `count`: False for a
+    second try of the same message (it counts once against the daily limit)."""
     setup = A._setup_all(bid)
     ctx = ctx or context(bid, setup)
     seen = seen if seen is not None else {}
 
     def read(raw):
-        t, a = then(raw)
-        seen.update(text=t, answers=a)
-        return t, a
-    interp = _interpret(ctx, text, answers, bid, **({"history": history, "then": read} if then else {}),
+        got = then(raw)
+        seen.update(text=got[0], answers=got[1], follow=got[2] if len(got) > 2 else {})
+        return got
+    interp = _interpret(ctx, text, answers, bid if count else None, **({"history": history, "then": read} if then else {}),
                         **({"kind": kind} if kind else {}))
+    if "answers" in (seen.get("follow") or {}):          # the thread's earlier answers that were used (chat.fill)
+        seen["answers"] = seen["follow"]["answers"]
     text, answers = seen.get("text", text), seen.get("answers", answers)
     interp, prop = _propose(bid, setup, ctx, interp, text, answers)
     return ctx, interp, prop

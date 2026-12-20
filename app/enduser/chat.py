@@ -296,6 +296,13 @@ def _q(about: str, question: str, options: List[str]) -> Dict[str, Any]:
     return {"about": about, "question": question, "options": options}
 
 
+def _fact(about: str, question: str, options: List[str]) -> Dict[str, Any]:
+    """A question about a detail of something new (what Tom does, his email, how long a new service takes): its
+    answer is a fact, so the thread reuses an earlier answer to the very same question instead of asking again
+    (`fill`). Choices within one request ("Which van?", "When?") are never reused. `_fact` stays out of the views."""
+    return {**_q(about, question, options), "_fact": True}
+
+
 def _answer(answers: List[Dict[str, str]], question: str) -> str:
     """The owner's latest answer to this question ("" if none)."""
     return next((a["answer"].strip() for a in reversed(answers) if a["question"] == question), "")
@@ -338,7 +345,7 @@ def _staff_details(ctx: Dict[str, Any], name: str, raw: Dict[str, Any], all_text
     role = _answer(answers, q_role) or (raw.get("new_staff_role") or "").strip()
     skills = _roles(role, known) if role else []
     if not skills:
-        questions.append(_q(name, q_role, known))
+        questions.append(_fact(name, q_role, known))
     email, decided, wrong = None, False, False
     given = (raw.get("new_staff_email") or "").strip()
     if EMAIL.fullmatch(given) and given.lower() in all_text.lower():     # only an address the owner wrote
@@ -355,7 +362,7 @@ def _staff_details(ctx: Dict[str, Any], name: str, raw: Dict[str, Any], all_text
         else:
             decided, wrong = False, True
     if not decided:
-        questions.append(_q(name, q_again if wrong else q_email, ["No email"]))
+        questions.append(_fact(name, q_again if wrong else q_email, ["No email"]))
     if not skills or not decided:
         return None
     return {"op": "add_staff", "name": name, "skills": skills, "email": email}
@@ -571,7 +578,7 @@ def check(ctx: Dict[str, Any], raw: Dict[str, Any], text: str, answers: List[Dic
                 new = [e for e in emails if e.lower() not in {c["email"].lower() for c in customers}]
                 email = new[0] if len(new) == 1 else ""
             if not email:
-                questions.append(_q(name or "the customer", f"What is {name or 'the customer'}'s email address? "
+                questions.append(_fact(name or "the customer", f"What is {name or 'the customer'}'s email address? "
                                     "(The invite goes there.)", []))
             else:
                 cust = {"new": True, "name": name, "email": email}
@@ -1014,8 +1021,8 @@ def _add_service(ctx: Dict[str, Any], name: str, raw: Dict[str, Any], answers: L
     said_len = _answer(answers, q_len2) or _answer(answers, q_len)
     n = minutes(said_len) if said_len else int(raw.get("service_minutes") or 0)
     if not 5 <= n <= 600:
-        questions.append(_q(name, q_len2, []) if said_len else
-                         _q(name, q_len, ["30 minutes", "45 minutes", "60 minutes"]))
+        questions.append(_fact(name, q_len2, []) if said_len else
+                         _fact(name, q_len, ["30 minutes", "45 minutes", "60 minutes"]))
     q_when = f"When can a {name} be booked? (days and hours, e.g. Mon-Fri 09:00-17:00)"
     days, a, b = when(_answer(answers, q_when))
     if not _answer(answers, q_when):
@@ -1024,18 +1031,18 @@ def _add_service(ctx: Dict[str, Any], name: str, raw: Dict[str, Any], answers: L
     if not (days and a and b and _hm(a) < _hm(b)):
         seen = list(dict.fromkeys(f"{days_words(h['days'])} {h['from']}-{h['to']}" for h in hours
                                   if h.get("kind") == "bookable"))
-        questions.append(_q(name, q_when, seen[:3]))
+        questions.append(_fact(name, q_when, seen[:3]))
     q_room = f"Where is a {name} done?"
     where: Optional[List[str]] = [rooms[0]["id"]] if len(rooms) == 1 else \
         rooms_said(_answer(answers, q_room) or raw.get("service_rooms_words") or "", rooms)
     if not where:
-        questions.append(_q(name, q_room, [r["name"] for r in rooms] + (["Any of them"] if len(rooms) > 1 else [])))
+        questions.append(_fact(name, q_room, [r["name"] for r in rooms] + (["Any of them"] if len(rooms) > 1 else [])))
     q_who = f"Who does a {name}?"
     known = sorted({s for p in ctx.get("staff", []) for s in p.get("skills") or []})
     said_who = _answer(answers, q_who) or raw.get("service_role") or ""
     roles, adds, person = _who_does(ctx, said_who, answers, questions)
     if roles is None and not said_who:
-        questions.append(_q(name, q_who, known + ["Anyone"]))
+        questions.append(_fact(name, q_who, known + ["Anyone"]))
     if questions:
         return {"status": "needs_answers", "request": req,
                 "questions": [{**q, "id": f"q{i + 1}"} for i, q in enumerate(questions)]}
@@ -1159,7 +1166,11 @@ def read(ctx: Dict[str, Any], text: str, answers: List[Dict[str, str]], history:
     `kind`: what the request already is, when these are answers to Cognex's questions about it (only then)."""
     system = SYSTEM.replace("{today}", datetime.fromisoformat(ctx["today"]).strftime("%A %d %B %Y"))
     messages = [{"role": "user", "content": user_message(ctx, text, answers, history)}]
-    raw = (ask or T.ask_claude)(system, messages, schema(ctx, kind), TIMEOUT_S)
+    purpose = T.PURPOSE.set("chat")
+    try:
+        raw = (ask or T.ask_claude)(system, messages, schema(ctx, kind), TIMEOUT_S)
+    finally:
+        T.PURPOSE.reset(purpose)
     if raw is None:
         raise T.TranslatorUnavailable("the request couldn't be read just now; try again")
     return raw
@@ -1173,14 +1184,44 @@ def interpret(ctx: Dict[str, Any], text: str, answers: Optional[List[Dict[str, s
     the model says the message continues it."""
     answers = answers or []
     raw = read(ctx, text, [] if history else answers, history, ask, None if history else kind)
+    follow: Dict[str, Any] = {}
     if then is not None:
-        said, said_answers = then(raw)
-        if kind and (said, said_answers) != (text, []):   # it answers the open request's questions: read again as
+        got = then(raw)
+        said, said_answers = got[0], got[1]
+        follow = got[2] if len(got) > 2 else {}
+        if kind and (said, said_answers) != (text, answers):   # it answers the open request's questions: read again as
             raw = read(ctx, said, said_answers, None, ask, kind)   # a whole (its words and every answer), as the same
         text, answers = said, said_answers        # kind, so "Add Zara as a new staff member" never replaces what was
                                                   # asked for (a change to a ready proposal keeps the first reading)
     out = check(ctx, raw, text, answers)
+    if follow:
+        out = fill(ctx, raw, text, answers, out, follow)
     out["model"] = {k: v for k, v in raw.items() if v not in ("", [], None)}
+    return out
+
+
+def fill(ctx: Dict[str, Any], raw: Dict[str, Any], text: str, answers: List[Dict[str, str]], out: Dict[str, Any],
+         follow: Dict[str, Any]) -> Dict[str, Any]:
+    """The thread's answers the model never read, applied in order as the checks ask: `replies`, the owner's
+    messages a model error left unread (each answers the question asked at that point, as if the error never
+    happened), and `known`, what the conversation already answered (a detail question asked again takes its
+    latest answer). The answers used end up in follow["answers"]."""
+    replies, known = list(follow.get("replies") or []), follow.get("known") or []
+    for _ in range(12):
+        qs = out.get("questions") or [] if out["status"] == "needs_answers" else []
+        if not qs:
+            break
+        q = qs[0]
+        hit = next((a["answer"] for a in reversed(known) if a["question"] == q["question"]), None)             if q.get("_fact") else None
+        if hit is not None and not any(a["question"] == q["question"] and a["answer"] == hit for a in answers):
+            said = hit
+        elif replies:
+            said = replies.pop(0)
+        else:
+            break
+        answers = answers + [{"question": q["question"], "answer": said, **({"about": q["about"]} if q.get("about") else {})}]
+        out = check(ctx, raw, text, answers)
+    follow["answers"] = answers
     return out
 
 
@@ -1276,7 +1317,7 @@ def _add_resource(ctx: Dict[str, Any], raw: Dict[str, Any], answers: List[Dict[s
     q_loc = f"Where is {name}?"
     loc = _place_of(ctx, _answer(answers, q_loc) or raw.get("new_resource_location") or "")
     if not loc and len(places) > 1:
-        return _ask(req, _q(name, q_loc, places))
+        return _ask(req, _fact(name, q_loc, places))
     return _ok(req, {"op": "add_resource", "name": name,
                      "type": _kind_of(ctx, raw.get("new_resource_type") or "", name),
                      "location": loc or (places[0] if places else None)})
