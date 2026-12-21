@@ -177,6 +177,10 @@
         "type": "array",
         "description": "rules no rule block can express: {quote, why}"
       },
+      "already": {
+        "type": "array",
+        "description": "words of the text that an existing rule already says (not added again)"
+      },
       "warnings": {
         "type": "array",
         "items": {
@@ -295,6 +299,7 @@
       "questions": [],
       "not_rules": [],
       "unsupported": [],
+      "already": [],
       "warnings": [],
       "confirm": "Is this right?\nAdd:\n1. Dr. Lee works only Mon-Thu\n2. Every cleaning needs 1 hygienist"
     }

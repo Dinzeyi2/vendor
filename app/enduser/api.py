@@ -20,7 +20,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel, ConfigDict, Field
 
 from app import db
-from app.enduser import config, connection, google, store
+from app.enduser import brand, config, connection, google, store
 
 log = logging.getLogger("cognex.enduser")
 router = APIRouter(prefix="/app/v1", tags=["end-user app"])
@@ -33,7 +33,7 @@ class AppError(Exception):
 
 
 def error_response(exc: AppError) -> JSONResponse:
-    return JSONResponse(status_code=exc.status, content={"error": exc.code, "message": exc.message})
+    return JSONResponse(status_code=exc.status, content={"error": exc.code, "message": brand.say(exc.message)})
 
 
 def _configured() -> None:

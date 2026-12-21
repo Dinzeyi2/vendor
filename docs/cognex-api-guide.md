@@ -1344,7 +1344,7 @@ Output:
 - `added`, `removed`: the ids that changed.
 - `words`: each rule in plain words. `confirm`: the text to show the user.
 - `questions`: `{"id", "about", "question", "options"}`.
-- `not_rules`: sentences that aren't scheduling rules. `unsupported`: rules no rule block can express, with the reason.
+- `not_rules`: sentences that aren't scheduling rules. `unsupported`: rules no rule block can express, with the reason. `already`: words of the text that an existing rule already says (nothing added for them).
 - `warnings`: for example, two availability rules for one person.
 
 Every block is checked like a `scheduling.build` request before it is returned, and the plain words are Cognex's own, so what the user confirms is exactly what will be built. Your text and the names you send are processed by Claude, an AI model by Anthropic. Nothing else is sent. If the model can't answer, the call returns `503` `translator_unavailable` and is not charged.
@@ -1396,6 +1396,7 @@ curl -sS https://vendor-production-41cd558f.up.railway.app/v1/execute \
         "questions": [],
         "not_rules": [],
         "unsupported": [],
+        "already": [],
         "warnings": [],
         "confirm": "Is this right?\nAdd:\n1. Dr. Lee works only Mon-Thu\n2. Every cleaning needs 1 hygienist"
       },

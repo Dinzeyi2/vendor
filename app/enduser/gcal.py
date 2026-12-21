@@ -74,11 +74,17 @@ class Client:
                                                 "description": description})["id"]
 
     def calendar_exists(self, calendar_id: str) -> bool:
+        return self.calendar(calendar_id) is not None
+
+    def calendar(self, calendar_id: str) -> Optional[Dict[str, Any]]:
+        """The calendar's settings (summary, description...), or None when it was deleted."""
         try:
-            self.call("GET", f"/calendars/{_q(calendar_id)}")
-            return True
+            return self.call("GET", f"/calendars/{_q(calendar_id)}")
         except Gone:
-            return False
+            return None
+
+    def describe_calendar(self, calendar_id: str, description: str) -> None:
+        self.call("PATCH", f"/calendars/{_q(calendar_id)}", {"description": description})
 
     def rename_calendar(self, calendar_id: str, summary: str) -> None:
         self.call("PATCH", f"/calendars/{_q(calendar_id)}", {"summary": summary})

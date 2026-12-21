@@ -49,3 +49,20 @@ def test_a_long_message_is_cut_to_fit_and_keeps_its_replies():
     assert TH.sms("Reconnect Google: Cognex can't write your calendars.",
                   [{"label": "Reconnect Google", "link": "/app/v1/auth/google/start"}]).endswith(
         "Open the app to reconnect Google.")
+
+
+def test_the_owner_never_reads_another_product_name():
+    """Everything the owner reads says Breachs: thread messages (whatever wrote them), needs-you words, errors."""
+    import ast
+    import pathlib
+    from app.enduser import brand
+    assert brand.say("Reconnect Google: Cognex can't write your calendars.") == \
+        "Reconnect Google: Breachs can't write your calendars."
+    assert brand.say("Written by Cognex Scheduling") == brand.CALENDAR_DESCRIPTION == "Written by Breachs"
+    for path in pathlib.Path("app/enduser").glob("*.py"):       # no string the code writes says Cognex
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        docs = {id(n.body[0].value) for n in ast.walk(tree) if isinstance(n, (ast.Module, ast.FunctionDef,
+                ast.ClassDef, ast.AsyncFunctionDef)) and n.body and isinstance(n.body[0], ast.Expr)}
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs:
+                assert "Cognex" not in n.value, (path, n.lineno, n.value[:80])

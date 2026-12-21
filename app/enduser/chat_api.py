@@ -433,11 +433,45 @@ def plain(text: str) -> str:
 
 
 def _why(text: str) -> str:
-    """A reason as one short plain phrase: its first clause ("There is no 'advanced lesson' type, and ..." ->
-    "there is no 'advanced lesson' type")."""
-    w = re.split(r"[.;:]\s|,\s+(?:and|but|so)\s|\s+-\s", plain(text).rstrip(". "))[0].strip()
-    w = w[:1].lower() + w[1:] if w[:2] != w[:2].upper() else w
-    return w if len(w) <= 70 else w[:70].rsplit(" ", 1)[0] + "…"
+    """A reason as one short plain phrase, whole (never cut) and without quotes: its first clause ("There is no
+    'advanced lesson' type, and ..." -> "there is no advanced lesson type")."""
+    w = re.split(r"[.;:]\s|,\s+(?:and|but|so)\s|\s+-\s|\s+\(", plain(text).rstrip(". "))[0].strip()
+    if len(w) > 80:
+        w = w.split(", ")[0]
+    w = re.sub(r"[\"\u201c\u201d]|(?<!\w)['\u2018]|['\u2019](?!\w)", "", w).strip()
+    return w[:1].lower() + w[1:] if w[:2] != w[:2].upper() else w
+
+
+_NO_SUCH = re.compile(r"^(?:there (is|are) )?no (?:separate |such )?(?:an? )?(.+?)(?: types?| kinds?)?"
+                      r"(?: here| in (?:your|this) business)?$", re.I)
+
+
+def _or(items: List[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " or " + items[-1]
+
+
+def cant_line(cant: List[Dict[str, Any]]) -> str:
+    """Rules that can't apply, as one short line: "Can't apply 2 rules: there are no advanced lessons or cars
+    here." (the reasons merged, no quotes, never cut)."""
+    if not cant:
+        return ""
+    things: List[str] = []
+    other: List[str] = []
+    for c in cant:
+        why = _why(c.get("why") or "")
+        m = _NO_SUCH.match(why)
+        if m:
+            thing = _plural_words(m.group(2)) if (m.group(1) or "").lower() == "is" else m.group(2)
+            if thing not in things:
+                things.append(thing)
+        elif why and why not in other:
+            other.append(why)
+    reasons = ([f"there are no {_or(things)} here"] if things else []) + other
+    n = len(cant)
+    return f"Can't apply {'a rule' if n == 1 else f'{n} rules'}" + (": " + "; ".join(reasons) if reasons else "") + "."
+
+
+ALREADY = "Your other rules are already in place."
 
 
 def rule_words(bid: uuid.UUID, was: List[Dict[str, Any]], now: List[Dict[str, Any]], setup) -> List[str]:
@@ -477,17 +511,20 @@ def _rule_request(bid: uuid.UUID, setup, interp: Dict[str, Any], text: str, answ
         raise AppError(503, "translator_unavailable", str(exc)) from None
     if res["status"] == "needs_answers":
         return {**interp, "status": "needs_answers", "questions": [_named(q, staff, rooms) for q in res["questions"]]}
-    left = [f"\"{u['quote']}\": {plain(u['why']).rstrip('.')}" for u in res["unsupported"] if u["quote"]]
-    if res["status"] != "ready":
-        return {**interp, "status": "cant", "message": "Nothing to change: " + (
-            "Cognex can't keep this as a rule (" + "; ".join(left) + ")." if left else
-            "your rules already say that." if not res["not_rules"] else
-            "this doesn't read as a rule for every week (" + "; ".join(res["not_rules"]) + ").")}
-    words = [f"Not kept (Cognex can't do it): {'; '.join(left)}."] if left else []
-    words += [w if w.endswith(".") else w + "." for w in (plain(x) for x in res["warnings"])]
     cant = [{"quote": u["quote"], "why": _why(u["why"])} for u in res["unsupported"] if u["quote"]]
+    already = len(res.get("already") or [])
+    if res["status"] != "ready":
+        return {**interp, "status": "cant", "cant": cant, "already": already, "not_rules": res["not_rules"],
+                "message": (cant_line(cant) + (" " + ALREADY if already else "")) if cant else
+                "Nothing to change: " + ("your rules already say that." if not res["not_rules"] else
+                                         "this doesn't read as a rule for every week (" +
+                                         "; ".join(res["not_rules"]) + ").")}
+    words = [cant_line(cant)] if cant else []
+    words += [ALREADY] if already else []
+    words += [w if w.endswith(".") else w + "." for w in (plain(x) for x in res["warnings"])]
     return {**interp, "request": {"kind": "setup", "setup": [
-        {"op": "rules", "rules_was": have, "rules": res["rules"], "words": words, "text": text, "cant": cant}]}}
+        {"op": "rules", "rules_was": have, "rules": res["rules"], "words": words, "text": text, "cant": cant,
+         "already": already}]}}
 
 
 def _named(q: Dict[str, Any], staff, rooms) -> Dict[str, Any]:
@@ -1341,11 +1378,17 @@ def _first(words: str, n: int = 200) -> str:
         if out and len(out) + len(sent) + 1 > n:
             break
         out = (out + " " + sent).strip()
-    return out if len(out) <= n else out[:n].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+    return out                                  # a first sentence longer than n is kept whole, never cut
 
 
 def _plural(role: str) -> str:
     return role if role.endswith("s") else role[:-1] + "ies" if re.search(r"[^aeiou]y$", role) else role + "s"
+
+
+def _plural_words(words: str) -> str:
+    """"advanced lesson" -> "advanced lessons" (the last word)."""
+    head, _, last = words.rpartition(" ")
+    return (head + " " if head else "") + _plural(last)
 
 
 def _staff_brief(ops: List[Dict[str, Any]]) -> str:
@@ -1374,18 +1417,6 @@ def _rules_brief(o: Dict[str, Any], short: bool) -> List[str]:
     return [" and ".join(out) + "."] if out else []
 
 
-def _cant_brief(o: Dict[str, Any], short: bool) -> str:
-    """Rules that can't apply: one short line with the plain reason."""
-    cant = o.get("cant") or []
-    if not cant:
-        return ""
-    if short:
-        return f"{len(cant)} rule{'s' if len(cant) > 1 else ''} can't be kept."
-    q = lambda t: t.rstrip(". ") if len(t) <= 60 else t[:60].rsplit(" ", 1)[0] + "…"  # noqa: E731
-    return "Can't keep " + "; ".join(f"\"{q(c['quote'])}\"" + (f" ({c['why']})" if c["why"] else "")
-                                     for c in cant) + "."
-
-
 def summary(ops: List[Dict[str, Any]], staff, brief: List[str], kind: str) -> str:
     """What a proposal does, in a few plain lines (2-4, under SUMMARY_MAX characters): what is added (grouped),
     the rules as a count when there are several, the request itself, what can't be kept with its reason; the
@@ -1393,7 +1424,7 @@ def summary(ops: List[Dict[str, Any]], staff, brief: List[str], kind: str) -> st
     known = {x for p in staff for x in p.get("skills") or []}
     rules = [o for o in ops if o["op"] == "rules" and not o.get("same")]
 
-    def build(short: bool, counted: bool = False) -> str:
+    def build(short: bool, counted: bool = False, spare: bool = False) -> str:
         parts = [_staff_brief(ops)]
         for o in ops:
             if o["op"] == "edit_staff":
@@ -1404,19 +1435,20 @@ def summary(ops: List[Dict[str, Any]], staff, brief: List[str], kind: str) -> st
                 parts += o["words"][:1]
         for o in rules:
             parts += _rules_brief(o, short or counted)
+            parts += [ALREADY] if o.get("already") and not spare else []
         req = [b for b in brief if b]
         if req and (kind != "setup" or not ops):
             parts.append(_first(req[0], 90) if short else req[0])
-        parts += req[1:]
-        parts += [_cant_brief(o, short) for o in rules]
+        parts += req[1:] if not spare else req[1:2]
+        parts += [cant_line(o.get("cant") or []) for o in rules]
         return " ".join(p.strip() for p in parts if p and p.strip())
     out = build(False)
-    if len(out) > SUMMARY_MAX:                   # first the rules as a count, then everything shorter
-        out = build(False, True)
+    if len(out) > SUMMARY_MAX:                   # first the rules as a count, then everything shorter, then only
+        out = build(False, True)                 # the essentials: whole sentences, never cut
     if len(out) > SUMMARY_MAX:
         out = build(True)
     if len(out) > SUMMARY_MAX:
-        out = out[:SUMMARY_MAX].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+        out = build(True, spare=True)
     return out
 
 
@@ -1442,8 +1474,9 @@ def _with_rules(bid: uuid.UUID, setup, interp: Dict[str, Any], answers: List[Dic
     if got["status"] == "needs_answers":
         return {**interp, "status": "needs_answers", "request": req, "questions": got["questions"]}
     if got["status"] != "ready":
-        why = (got.get("message") or "").removeprefix("Nothing to change: ")
-        req["_rules_note"] = "The rules in your message: " + (why[:1].lower() + why[1:] if why else "none could be kept.")
+        req["_rules_note"] = (got["message"] if got.get("cant") else
+                              "The rules in your message are already in place." if got.get("not_rules") == [] else
+                              "The rules in your message: " + got["message"].removeprefix("Nothing to change: "))
         return {**interp, "request": req}
     op = got["request"]["setup"][0]
     return {**interp, "request": {**req, "setup": list(req.get("setup") or []) + [op]}}

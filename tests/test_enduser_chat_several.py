@@ -89,7 +89,7 @@ def test_a_sickness_and_rules_in_one_message_are_one_preview_and_one_yes(fake, c
 def test_rules_already_kept_are_said_and_the_sickness_goes_ahead(fake, cal, monkeypatch):  # noqa: F811
     h, rooms, a, b, who, other, m, req = sick_with_rules(fake, cal, monkeypatch, [], "Every cleaning needs a hygienist.")
     assert req["status"] == "ready" and req["kind"] == "absence", req
-    assert f"{who} is out Tuesday 3 Mar." in m["text"] and "The rules in your message: " in m["text"], m
+    assert f"{who} is out Tuesday 3 Mar." in m["text"] and "The rules in your message are already in place." in m["text"], m
 
 
 def test_rules_changed_before_yes_change_nothing(fake, cal, monkeypatch):  # noqa: F811

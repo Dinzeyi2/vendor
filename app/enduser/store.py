@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from app import db
-from app.enduser import config, crypto
+from app.enduser import brand, config, crypto
 
 
 def _hash(token: str) -> str:
@@ -365,6 +365,9 @@ def add_message(business_id: uuid.UUID, role: str, text: str, *, buttons=(), pro
     at a time); needs-you items (item_key, or data item / which / action_id) wait side by side and close nothing.
     With item_key, nothing is added if that item was posted already (None)."""
     side = item_key is not None or any(k in (data or {}) for k in _SIDE)
+    if role != "owner":                     # what the owner reads carries our product name only
+        text = brand.say(text)
+        buttons = [{**b, "label": brand.say(b.get("label"))} if isinstance(b, dict) else b for b in buttons or ()]
     with db.pool().connection() as conn:
         if state == "open" and not side:
             conn.execute("UPDATE app_thread SET state = 'done' WHERE business_id = %s AND state = 'open' AND "

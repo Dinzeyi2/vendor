@@ -34,7 +34,7 @@ from datetime import date, datetime, time as dtime, timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app import db
-from app.enduser import gcal, store, watch
+from app.enduser import brand, gcal, store, watch
 from app.enduser import place as P
 from app.enduser import schedule as S
 from app.enduser.api import AppError
@@ -315,7 +315,7 @@ def _appointments_calendar(bid: uuid.UUID, client: gcal.Client) -> str:
         return cid
     business = store.business(bid)
     name = S.calendar_name(business, business)
-    cid = client.create_calendar(name, business["time_zone"], "Written by Cognex Scheduling")
+    cid = client.create_calendar(name, business["time_zone"], brand.CALENDAR_DESCRIPTION)
     store.save_calendar(bid, "business", bid, cid, name)
     return cid
 
@@ -897,11 +897,11 @@ def _ask_tell(bid: uuid.UUID, a: Dict[str, Any], what: str, link: Dict[str, Any]
     who = _who(a)
     if what == "update":
         words = (f"Tell {who} about the change? You moved their {a['type']} to {_when(a['start'], a['end'])} in "
-                 f"Google Calendar; Google asked you whether to email them, and Cognex can't see what you chose. "
+                 f"Google Calendar; Google asked you whether to email them, and Breachs can't see what you chose. "
                  f"Send: they get the updated invitation.")
     else:
         words = (f"Tell {who} their {a['type']} on {_when(a['start'], a['end'])} is cancelled? You deleted it in "
-                 f"Google Calendar; Google asked you whether to email them, and Cognex can't see what you chose. "
+                 f"Google Calendar; Google asked you whether to email them, and Breachs can't see what you chose. "
                  f"Send: they get the cancellation.")
     _log(bid, "tell", "proposed", words, data={"appointment_id": a["id"], "what": what,
                                                "calendar_id": link["calendar_id"], "event_id": link["event_id"]},

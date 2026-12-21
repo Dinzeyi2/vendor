@@ -278,7 +278,27 @@ def test_what_the_owner_sees_has_no_internal_terms():
         "Your rules set different limits: the smallest counts"
     assert CA.plain("Prefer that Hana works mornings (weight 10)") == "Prefer that Hana works mornings"
     assert CA._why("There is no 'advanced lesson' slot type, and no rule block can limit it. Lisa has the skill.") == \
-        "there is no 'advanced lesson' type"
+        "there is no advanced lesson type"
     assert CA._staff_brief([{"op": "add_staff", "name": n, "skills": [r]} for n, r in
                             (("Tom", "dentist"), ("Lisa", "hygienist"), ("Sarah", "hygienist"))]) == \
         "Add Tom (dentist), Lisa and Sarah (hygienists)."
+
+
+def test_rules_that_cant_apply_are_one_short_line_and_the_others_are_said_to_be_in_place():
+    """"Can't apply 2 rules: there are no advanced lessons or cars here": the reasons merged, no quotes, never cut
+    with "..."; the rules the owner has already are said in one sentence."""
+    from app.enduser import chat_api as CA
+    cant = [{"quote": "Only Lisa and Sarah are qualified for advanced lessons",
+             "why": CA._why("There is no 'advanced lesson' type here, and no way to limit one kind of lesson.")},
+            {"quote": "Car 3 is only for Tom", "why": CA._why("there are no cars here")}]
+    assert CA.cant_line(cant) == "Can't apply 2 rules: there are no advanced lessons or cars here."
+    assert CA.cant_line(cant[:1]) == "Can't apply a rule: there are no advanced lessons here."
+    ops = [{"op": "rules", "rules_was": [{"id": "r1"}], "rules": [{"id": "r1"}, {"id": "r2"}, {"id": "r3"}],
+            "words": [], "cant": cant, "already": 2}]
+    out = CA.summary(ops, [], ["Tom is out Monday 2 Mar. Maria covers Tom's 3 lessons."], "absence")
+    assert out == ("Add 2 rules. Your other rules are already in place. Tom is out Monday 2 Mar. Maria covers "
+                   "Tom's 3 lessons. Can't apply 2 rules: there are no advanced lessons or cars here."), out
+    long = ["Tom is out Monday 2 Mar. " + " ".join(f"Maria covers Tom's lesson number {k}." for k in range(12))]
+    out = CA.summary(ops, [], long, "absence")
+    assert "…" not in out and "..." not in out and out.endswith("there are no advanced lessons or cars here."), out
+    assert '"' not in out, out

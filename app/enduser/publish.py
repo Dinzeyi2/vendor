@@ -15,10 +15,16 @@ from datetime import datetime, time as dtime, timedelta
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
-from app.enduser import connection, gcal, schedule as S, store
+from app.enduser import brand, connection, gcal, schedule as S, store
 
 log = logging.getLogger("cognex.enduser.publish")
 WORKERS = 4
+
+
+def _ours_outdated(description) -> bool:
+    """A calendar description we wrote ("Written by ...") in an older wording; the owner's own words are kept."""
+    d = (description or "").strip()
+    return d.startswith("Written by ") and d != brand.CALENDAR_DESCRIPTION
 
 
 def start(business_id: uuid.UUID, schedule_id: uuid.UUID, mode: str = "publish") -> Optional[uuid.UUID]:
@@ -115,7 +121,7 @@ def publish(business_id: uuid.UUID, schedule_id: uuid.UUID, client: gcal.Client,
         with lock:
             name = S.calendar_name(owners[(kind, owner_id)], business)
             if fresh or (kind, owner_id) not in cals:
-                cid = client.create_calendar(name, business["time_zone"], "Written by Cognex Scheduling")
+                cid = client.create_calendar(name, business["time_zone"], brand.CALENDAR_DESCRIPTION)
                 store.save_calendar(business_id, kind, uuid.UUID(owner_id), cid, name)
                 cals[(kind, owner_id)] = cid
                 named[cid] = name
@@ -130,10 +136,13 @@ def publish(business_id: uuid.UUID, schedule_id: uuid.UUID, client: gcal.Client,
 
     for kind, owner_id in owners:                       # one calendar per staff member and per room
         cid = cals.get((kind, owner_id))
-        if cid and not client.calendar_exists(cid):     # deleted by hand in Google: make it again, rewrite its events
+        info = client.calendar(cid) if cid else None
+        if cid and info is None:                        # deleted by hand in Google: make it again, rewrite its events
             calendar_for(kind, owner_id, fresh=True)
             store.drop_calendar_links(business_id, cid)
             links = {k: v for k, v in links.items() if v["calendar_id"] != cid}
+        elif info is not None and _ours_outdated(info.get("description")):   # our description, an older wording
+            client.describe_calendar(cid, brand.CALENDAR_DESCRIPTION)
         cid = calendar_for(kind, owner_id)
         name = S.calendar_name(owners[(kind, owner_id)], business)
         if named.get(cid) != name:                      # renamed business or staff member: rename the calendar

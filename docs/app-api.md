@@ -119,7 +119,7 @@ POST /app/v1/rules/describe
      "added": ["r1", "r2", "r3"], "removed": [],
      "questions": [{"id": "q1", "about": "not too many Saturdays", "question": "How many Saturdays a month at most?",
                     "options": ["1", "2", "3"]}],
-     "not_rules": [], "unsupported": [], "warnings": []}
+     "not_rules": [], "unsupported": [], "already": [], "warnings": []}
 ```
 
 Show `confirm` (or `rules[].words`) and the questions (buttons for `options`, else a text box). Answer:

@@ -403,7 +403,7 @@ def needs_you(bid: uuid.UUID) -> List[Dict[str, Any]]:
     items: List[Dict[str, Any]] = []
     conn = store.connection(bid)
     if conn is None or conn["status"] != "ok":
-        items.append({"kind": "reconnect_google", "words": "Reconnect Google: Cognex can't write your calendars "
+        items.append({"kind": "reconnect_google", "words": "Reconnect Google: Breachs can't write your calendars "
                       "until you sign in with Google again.", "action": {"method": "GET", "path": "/app/v1/auth/google/start"}})
     failed = store.last_publish_error(bid)
     if failed:
@@ -469,4 +469,5 @@ def needs_you(bid: uuid.UUID) -> List[Dict[str, Any]]:
             items.append({"kind": "left_open", "absence_id": a["id"],
                           "words": f"{P._fmt(datetime.fromisoformat(x['start']))} {x.get('type') or 'slot'} is left "
                                    f"open ({who} is {'out' if a['kind'] == AB.STAFF else 'unavailable'})."})
-    return items
+    from app.enduser import brand
+    return [{**i, "words": brand.say(i.get("words"))} for i in items]

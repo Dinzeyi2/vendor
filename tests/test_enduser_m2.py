@@ -33,7 +33,8 @@ class FakeCalendar:
         parts = path.strip("/").split("/")
         if parts == ["calendars"] and method == "POST":
             cid = f"c{len(self.cals)}-{secrets.token_hex(3)}@group.calendar.google.com"
-            self.cals[cid] = {"summary": body["summary"], "timeZone": body["timeZone"], "events": {}}
+            self.cals[cid] = {"summary": body["summary"], "timeZone": body["timeZone"], "events": {},
+                              "description": body.get("description", "")}
             return 200, {"id": cid}
         cid = parts[1]
         if cid not in self.cals:
@@ -43,10 +44,10 @@ class FakeCalendar:
             del self.cals[cid]
             return 204, {}
         if len(parts) == 2 and method == "GET":
-            return 200, {"id": cid, "summary": cal["summary"]}
+            return 200, {"id": cid, "summary": cal["summary"], "description": cal.get("description", "")}
         if len(parts) == 2 and method == "PATCH":
-            self.sent.append(("rename", cal["summary"], None, body))
-            cal["summary"] = body["summary"]
+            self.sent.append(("rename" if "summary" in body else "describe", cal["summary"], None, body))
+            cal.update({k: body[k] for k in ("summary", "description") if k in body})
             return 200, {"id": cid, "summary": cal["summary"]}
         if len(parts) == 3:
             if method == "POST":
@@ -260,3 +261,30 @@ def test_build_needs_staff_and_hours_and_a_short_window(fake, cal):  # noqa: F81
     assert "set your hours first" in r.json()["message"]
     r = client.post("/app/v1/schedule/build", headers=h, json={"from": "2026-03-02", "to": "2026-06-30"})
     assert r.status_code == 400
+
+
+def test_our_calendars_and_messages_carry_the_product_name(fake, cal, monkeypatch):  # noqa: F811
+    """New calendars say "Written by Breachs"; one we wrote under the old name is updated on the next publish (its
+    name untouched), a description the owner wrote is left alone; a message written to the owner says Breachs."""
+    from app.enduser import brand, store
+    h, staff, room = setup_clinic(fake, cal)
+    confirm_rules(h, monkeypatch)
+    first = client.post("/app/v1/schedule/build", headers=h, json={"from": WEEK[0], "to": WEEK[1]}).json()
+    assert publish(h, first["schedule_id"])["status"] == "done"
+    assert {v["description"] for v in cal.cals.values()} == {"Written by Breachs"}
+    old, mine = list(cal.cals)[:2]
+    cal.cals[old]["description"] = "Written by Cognex Scheduling"
+    cal.cals[mine]["description"] = "Front desk calendar"
+    names = {k: v["summary"] for k, v in cal.cals.items()}
+    assert publish(h, first["schedule_id"])["status"] == "done"
+    assert cal.cals[old]["description"] == brand.CALENDAR_DESCRIPTION
+    assert cal.cals[mine]["description"] == "Front desk calendar"
+    assert {k: v["summary"] for k, v in cal.cals.items()} == names
+    import uuid
+    bid = uuid.UUID(client.get("/app/v1/me", headers=h).json()["business"]["id"])
+    m = store.add_message(bid, "cognex", "Reconnect Google: Cognex can't write your calendars.",
+                          buttons=[{"label": "Ask Cognex", "reply": "x"}])
+    got = client.get("/app/v1/thread", headers=h).json()["messages"]
+    said = next(x for x in got if x["id"] == str(m["id"]))
+    assert said["text"] == "Reconnect Google: Breachs can't write your calendars." and \
+        said["buttons"][0]["label"] == "Ask Breachs", said

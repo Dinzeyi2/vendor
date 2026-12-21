@@ -175,7 +175,7 @@ def _history(ctx: Dict[str, Any], msgs: List[Dict[str, Any]]) -> List[str]:
                  for r in ab.get("appointments", []) if r in appts]
         bits += [f"staff {s}" for s in ab.get("staff", [])]
         text = C.EMAIL.sub("<email>", m["text"])
-        out.append(f"Cognex: {text}" + (f" [about: {'; '.join(bits)}]" if bits else ""))
+        out.append(f"Breachs: {text}" + (f" [about: {'; '.join(bits)}]" if bits else ""))
     return out
 
 
