@@ -416,7 +416,12 @@ def needs_you(bid: uuid.UUID) -> List[Dict[str, Any]]:
                           "words": f"The week of {P._day(f)} couldn't be scheduled: " + "; ".join(w["words"]),
                           "fixes": w.get("fixes") or [],
                           "action": "change a rule or your hours; it is tried again every hour"})
-    old = [w for w in future(bid) if w["starts_after_today"] and not w["up_to_date"]]
+    from app.enduser import horizon_api as HA
+    # while "apply to future weeks" runs (a YES that said "the new rules also apply to your other weeks" started
+    # it), those weeks are being brought up to date: not "still follow your old rules"; any it can't update are
+    # listed once it ends
+    old = [] if bid in HA._applying else \
+        [w for w in future(bid) if w["starts_after_today"] and not w["up_to_date"]]
     if old:
         what = sorted({x for w in old for x in w["follows_old"]})
         items.append({"kind": "future_weeks_outdated", "weeks": [{"from": w["from"], "to": w["to"]} for w in old],

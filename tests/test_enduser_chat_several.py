@@ -115,3 +115,41 @@ def test_rules_with_a_booking_are_not_dropped_without_a_word(fake, cal, monkeypa
     assert req["status"] == "ready", req
     assert "The rules in your message weren't added with this booking: send them as a message of their own." \
         in m["text"], m
+
+
+def test_yes_brings_the_other_weeks_to_the_new_rules_and_never_says_they_follow_the_old(fake, cal, monkeypatch):  # noqa: F811
+    """"The new rules also apply to your other weeks": while YES brings them up to date (in the background) the
+    thread never says they "still follow your old rules"; afterwards every week follows the new rules."""
+    import time
+    from test_enduser_m2 import publish
+    h, _, rooms = two_hygienists(fake, cal, monkeypatch)
+    r = client.post("/app/v1/appointments", headers=h, json={       # a booking in the next week, not published yet
+        "type": "cleaning", "start": "2026-03-10T13:00", "end": "2026-03-10T13:45", "room_id": rooms[0]["id"],
+        "customers": [{"email": BEN, "name": "Ben Test"}]})
+    assert r.status_code == 201, r.text
+    nxt = client.post("/app/v1/schedule/build", headers=h, json={"from": "2026-03-09", "to": "2026-03-15"}).json()
+    assert nxt.get("status") == "optimal", nxt
+    assert publish(h, nxt["schedule_id"])["status"] == "done"
+    a = book(h, rooms, "2026-03-03T13:00", "2026-03-03T13:45", ANNA, "Anna Test")
+    who = staff_of(h, "2026-03-03", a["id"])["staff"][0]
+    model_says(monkeypatch,
+               says(kind="absence", unavailable=f"staff:{who.lower()}", unavailable_words=who, from_day="2026-03-03",
+                    to_day="2026-03-03", also_rules="Dr. Lee works at most 5 shifts a week."),
+               blocks({"rule": "max_per_period", "person": "lee", "count": 5, "period": "week",
+                       "quote": "Dr. Lee works at most 5 shifts a week"}))
+    m, req = say(h, f"{who} is sick on Tuesday. Rules to respect: Dr. Lee works at most 5 shifts a week.")
+    assert "The new rules also apply to your 1 other week." in m["text"], m
+    r = client.post("/app/v1/thread", headers=h, json={"text": "YES"}).json()
+    assert r["messages"][-1]["text"].startswith("Done."), r
+    for _ in range(120):                                  # the other week is brought up to date meanwhile
+        texts = [x["text"] for x in client.get("/app/v1/thread", headers=h).json()["messages"]]
+        assert not any("follow your old" in t or "follows your old" in t for t in texts), texts
+        fut = client.get("/app/v1/future", headers=h).json()
+        if not fut["applying"]:
+            break
+        time.sleep(0.5)
+    assert fut["weeks"] and all(w["up_to_date"] for w in fut["weeks"]), fut
+    items = client.get("/app/v1/needs-you", headers=h).json()["items"]
+    assert not [i for i in items if i["kind"] == "future_weeks_outdated"], items
+    texts = [x["text"] for x in client.get("/app/v1/thread", headers=h).json()["messages"]]
+    assert not any("follow your old" in t or "follows your old" in t for t in texts), texts
