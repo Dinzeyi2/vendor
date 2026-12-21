@@ -226,6 +226,12 @@ def test_a_change_for_someone_it_doesnt_know_asks_who_they_are(fake, cal, monkey
     m, req = send(h, monkeypatch, "a new hygienist", {**raw, "continues": True}, raw)
     assert req["status"] == "ready" and m["text"].startswith("Add Zed (hygienist)."), m
     assert req["words"].startswith("Add Zed to your staff: hygienist; email mpakaobed90+test31@gmail.com"), req
+    edit = says(kind="setup", setup_op="edit_staff", new_staff_email="mpakaobed90+test31@gmail.com",
+                unknown_names=["Zed"])                   # read as an edit naming nobody: still the question about Zed
+    from test_enduser_chat_several import client
+    assert client.delete("/app/v1/thread", headers=h).status_code in (200, 204)   # a fresh conversation
+    m, req = send(h, monkeypatch, "Zed's new email is mpakaobed90+test31@gmail.com", edit)
+    assert m["text"] == ask("Zed"), m
 
 
 def test_yes_adds_them_all_and_their_details_are_asked_together(fake, cal, monkeypatch):  # noqa: F811

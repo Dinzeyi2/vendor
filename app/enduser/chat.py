@@ -1299,6 +1299,9 @@ def check(ctx: Dict[str, Any], raw: Dict[str, Any], text: str, answers: List[Dic
 def _setup(ctx: Dict[str, Any], raw: Dict[str, Any], all_text: str, answers: List[Dict[str, str]]) -> Dict[str, Any]:
     """A change to the business itself: a new staff member (name, role, email or none), or a change to one; a new
     service or a change to one (service())."""
+    if raw.get("setup_op") == "edit_staff" and not (raw.get("staff_words") or raw.get("staff")) and \
+            any(isinstance(n, str) and n.strip() for n in raw.get("unknown_names") or []):
+        raw = {**raw, "setup_op": ""}            # "Zed's new email is ...", Zed unknown: who is Zed? (below)
     if raw.get("setup_op") == "edit_staff":
         return _edit_staff(ctx, raw, all_text, answers)
     if raw.get("setup_op") in ("add_service", "edit_service"):
