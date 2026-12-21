@@ -182,7 +182,13 @@ does with the rest, a rule that can't be kept as one line with its plain reason 
 asked for one short plain phrase). Shortened in steps when too long (rules counted first). Nothing the owner sees
 carries internal terms (`chat_api.plain`: no rule ids, weights, slot types, blocks). Rules said with an absence or
 cancel apply to every published week on YES (`_apply_later` after the request's own week; the preview says so).
-"Done." repeats the summary.
+"Done." repeats the summary. Rules that can't apply are one line with the reasons merged (`chat_api.cant_line`: "Can't apply 2 rules: there
+are no advanced lessons or cars here", no quotes, never cut with "..."); rules the owner already has (the rules
+translator's `already`) are "Your other rules are already in place." While YES brings the other weeks up to the new
+rules they are never listed as following the old ones (`horizon_api._applying`). The product name the owner sees is
+Breachs (`app/enduser/brand.py`: chat prompts, needs-you, errors, calendar descriptions, refreshed on the next
+publish; `brand.say` is the safety net on every message written to the owner); the API fields (`role: "cognex"`)
+and the developer API keep their names.
 `explain.reasons`/`staffing` count only people not away (`explain._out`). Tests `tests/test_enduser_chat_more.py`.
 Every Cognex thread message carries `sms` (`thread.sms`: at most 320 characters, emails as a count, no addresses,
 the choices numbered, "Reply YES, 2/3 or NO"). Tests `tests/test_enduser_thread_sms.py`. Solver words the owner sees (a conflict, a change, a held edit, a week that can't be built) go through `schedule.say`: a booking's slot id becomes "Test 26's cleaning", a slot of the hours "the cleaning from your hours", a staff or room ref its name (the raw `/v1/schedule` API keeps ids). Tests `tests/test_enduser_edits.py`; real Google: `scripts/app_edits_check.py`. Plain-English requests (rules describe/answer, thread messages the model reads) are limited per business per day (the business's date): `api.ai_call` counts each one atomically before the model is asked (`app_ai_usage`, migration 20); default 100 (`APP_AI_DAILY_LIMIT`, or the business's `ai_daily_limit`); over it: 429 `ai_limit`; `GET /app/v1/me` shows `ai_today`. The business name is set at sign-up (`business_name` on `/auth/google/start`) or by `PATCH /app/v1/business` (`name_set`); it is trimmed and must be 1-60 characters with no link, web address or email (`api.business_name`, 400 `bad_business_name`, also at sign-up before Google is asked); a rename renames our calendars and quietly re-publishes (an update notifies only when its guest-visible content changed, `guest_hash`; migration 16).
