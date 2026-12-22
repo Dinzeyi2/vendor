@@ -42,6 +42,7 @@ from app.enduser import automations as AU
 from app.enduser import chat as C
 from app.enduser import chat_api as CA
 from app.enduser import horizon_api as HA
+from app.enduser import plan as PL
 from app.enduser import store
 from app.enduser.api import AppError, _db, router, signed_in
 
@@ -54,7 +55,6 @@ YES = {"yes", "y", "ok", "okay", "confirm", "sure", "yep", "yeah", "do it", "go 
 NO = {"no", "n", "nope", "cancel", "stop", "never mind", "nevermind", "forget it", "dont", "don't", "no thanks"}
 DETAILS = {"details", "detail", "more details", "show details", "the details", "full details", "show me the details",
            "details please", "more", "tell me more", "what exactly", "explain"}
-ADDED = "(the owner adds)"
 
 
 def _norm(t: str) -> str:
@@ -366,70 +366,38 @@ def _answer(bid: uuid.UUID, m: Dict[str, Any], t: str):
 
 
 def _request(bid: uuid.UUID, text: str, open_, p, force: bool = False):
-    """A message the model reads, with the conversation so far: it continues the open request or is a new one."""
+    """A message the model reads as a person would: the whole conversation (and the plan still waiting) -> one
+    complete plan (plan.py), checked, then worked out. When it continues the open request, that request becomes
+    this plan; else this is a new one. `force`: a tapped option, which always answers the open request."""
     setup = A._setup_all(bid)
     ctx = CA.context(bid, setup)
     since = datetime.now(timezone.utc) - timedelta(hours=HISTORY_HOURS)
-    msgs = [m for m in reversed(_db(store.thread, bid, HISTORY + 1)) if m["created_at"] >= since][:-1]  # not this one
-    ctx["recent"] = _recent(ctx, msgs)
-    history = _history(ctx, msgs)
-    state: Dict[str, Any] = {"continues": False}
-    asked = _question(p)
-    known, requests, unread = _earlier(bid, msgs, open_)
-
-    def then(raw):
-        if p is not None and (force or raw.get("continues")):
-            state["continues"] = True
-            # what the owner wrote since this question, in order: the replies a model error left unread, then this
-            # one; a retry of the same words counts once, and the request said again is no answer (it resumes).
-            # A tapped option (force) answers the question on screen.
-            replies: List[str] = [text] if force else []
-            for r in ([] if force else unread + [text]):
-                if (not replies or _norm(r) != _norm(replies[-1])) and _norm(r) not in requests:
-                    replies.append(r)
-            answers = list(p["request"].get("answers", []))
-            q = asked or {"question": ADDED}
-            if replies:
-                first = replies if q["question"] == ADDED else replies[:1]
-                answers += [{"question": q["question"], "answer": r, **({"about": q["about"]} if q.get("about") else {})}
-                            for r in first]
-                replies = replies[len(first):]
-            return p["request"]["text"], answers, {"replies": replies, "known": known}
-        return text, [], {"known": known}
-    seen: Dict[str, Any] = {}
-    was = (p or {}).get("result", {}).get("interpret") or {}
-    kind = was.get("request", {}).get("kind") if was.get("status") == "needs_answers" else None  # answers keep it
-    if force and p is not None:                 # an option picked: it answers the open request, read as a whole
-        t, a, _ = then({})
-        tries = [(t, a, None)]
-    else:                                       # one bad message never kills the thread: on a model error it is
-        tries = [(text, [], h) for h in ([history, []] if history else [history])]   # read again without the
-    got = None                                  # conversation (what the model rejected may be in it), then sorry
-    for i, (t, a, h) in enumerate(tries):
-        state["continues"] = False
-        seen.clear()
+    msgs = [m for m in reversed(_db(store.thread, bid, PL.HISTORY + 1)) if m["created_at"] >= since][:-1]
+    conversation = _history(ctx, msgs) + [f"Owner: {text}"]
+    so_far = ((p or {}).get("result") or {}).get("plan") if p is not None else None
+    got = None
+    for i in range(2):                          # one bad reading never kills the thread: once more, then sorry
         try:
-            got = CA._run(bid, t, a, ctx, history=h, then=then, seen=seen, count=i == 0, kind=kind)
+            got = CA.run_plan(bid, conversation, so_far, ctx=ctx, setup=setup, count=i == 0)
             break
         except AppError as exc:
             if exc.code != "translator_unavailable":
                 raise
-            log.warning("thread: the model couldn't read a message (%s)%s", exc.message,
-                        "; read again without the conversation" if h else "")
+            log.warning("thread: the model couldn't read a message (%s)", exc.message)
         except Exception:
-            log.exception("thread: reading a message failed" + ("; read again without the conversation" if h else ""))
-    if got is None:                       # what was said is kept: the next message resumes the request with it
-        return _say(bid, SORRY, data={"failed": text, **({"open": str(open_["id"])} if open_ else {}),
-                                      **({"question": asked["question"]} if asked else {})}), None
-    _, interp, prop = got
-    said = (seen.get("text", text), seen.get("answers", []))
-    if state["continues"]:
+            log.exception("thread: reading a message failed")
+    if got is None:                       # what was said stays in the thread: the next message is read with it
+        return _say(bid, SORRY, data={"failed": text, **({"open": str(open_["id"])} if open_ else {})}), None
+    interp, prop = got
+    plan = interp.get("plan") or {}
+    keep = p is not None and (force or plan.get("continues"))
+    record = {"text": text, "conversation": conversation, "context": ctx, "answers": []}
+    result = {"interpret": interp, "proposal": prop, "plan": plan}
+    if keep:
         pid = p["id"]
-        _db(store.update_proposal, pid, {"text": said[0], "context": ctx, "answers": said[1]},
-            {"interpret": interp, "proposal": prop})
+        _db(store.update_proposal, pid, record, result)
     else:
-        pid = _db(store.new_proposal, bid, "chat", {"text": text, "context": ctx, "answers": []},
-                  {"interpret": interp, "proposal": prop})
+        pid = _db(store.new_proposal, bid, "chat", record, result)
     view = CA._view(pid, interp, prop)
     words, buttons, st = _reply(view)
     about = _about(ctx, interp.get("request") or {})
@@ -446,34 +414,6 @@ def _question(p) -> Optional[Dict[str, Any]]:
     interp = p["result"]["interpret"]
     qs = interp.get("questions") or [] if interp["status"] == "needs_answers" else []
     return qs[0] if qs else None
-
-
-def _earlier(bid: uuid.UUID, msgs: List[Dict[str, Any]], open_) -> Tuple[List[Dict[str, str]], set, List[str]]:
-    """What the conversation so far already said, oldest first: (the answers to Cognex's questions, the requests'
-    own words (normalized), the owner's replies to the open message that a model error left unread)."""
-    known: List[Dict[str, str]] = []
-    requests: set = set()
-    unread: List[str] = []
-    seen: set = set()
-    for m in msgs:
-        d = m.get("data") or {}
-        if "failed" in d:
-            if d.get("question"):
-                known.append({"question": d["question"], "answer": d["failed"]})
-            if open_ is not None and d.get("open") == str(open_["id"]):
-                unread.append(d["failed"])
-            continue
-        pid = m.get("proposal_id")
-        if m["role"] != "cognex" or pid is None or pid in seen:
-            continue
-        seen.add(pid)
-        q = _db(store.proposal, bid, pid, "chat")
-        if q is None:
-            continue
-        requests.add(_norm(q["request"].get("text", "")))
-        known += [a for a in q["request"].get("answers", []) if a.get("question") != ADDED]
-    known = [a for a in known if _norm(a["answer"]) not in requests]   # the request said again is no answer
-    return known, requests, unread
 
 
 def _confirm(bid: uuid.UUID, open_, p, option: int, choices: Optional[Dict[str, Any]] = None):

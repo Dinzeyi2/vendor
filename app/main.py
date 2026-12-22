@@ -338,7 +338,10 @@ def admin_chat_interpret(body: Dict[str, Any] = Body(...)):
 
 
 def _chat_interpret(body: Dict[str, Any]) -> Dict[str, Any]:
-    from app.enduser import chat
+    """The conversation -> the checked plan (plan.py), as the thread reads it: `history` (the messages so far, as
+    "Owner: ..." / "Breachs: ..." lines) or `answers` (Q/A pairs after `text`), then `text`, the new message;
+    `plan`: the plan so far (optional)."""
+    from app.enduser import plan as PL
     from app.scheduling import translate as T
     if not T.enabled():
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="translator not configured")
@@ -346,20 +349,16 @@ def _chat_interpret(body: Dict[str, Any]) -> Dict[str, Any]:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="body must be {context, text, answers?}")
     try:
         text, ctx = body["text"][:2000], dict(body["context"])
-        if isinstance(body.get("recent"), dict):
-            ctx["recent"] = body["recent"]
-        history = [str(h)[:2000] for h in body.get("history") or []][:20]
-        kind = body.get("kind") if body.get("kind") in chat.KINDS else None   # answers to Cognex's questions
-        if not history:
-            return chat.interpret(ctx, text, list(body.get("answers") or [])[:10], kind=kind)
-        o = body.get("open") if isinstance(body.get("open"), dict) else None
-
-        def then(raw):
-            if o and raw.get("continues"):
-                return o["text"], list(o.get("answers") or []) + [
-                    {"question": o.get("question") or "(the owner adds)", "answer": text}]
-            return text, []
-        return chat.interpret(ctx, text, [], history=history, then=then, kind=kind)
+        conversation = [str(h)[:2000] for h in body.get("history") or []][-PL.HISTORY:]
+        answers = [a for a in body.get("answers") or [] if isinstance(a, dict)][:10]
+        if answers and not conversation:          # a request and the answers to its questions, in order
+            conversation = [f"Owner: {text}"]
+            for a in answers:
+                conversation += [f"Breachs: {a.get('question', '')}", f"Owner: {a.get('answer', '')}"]
+        else:
+            conversation.append(f"Owner: {text}")
+        so_far = body.get("plan") if isinstance(body.get("plan"), dict) else None
+        return PL.interpret(ctx, conversation, so_far)
     except T.TranslatorUnavailable as exc:   # the operator sees the model's own error, when there was one
         why = T.LAST_ERROR.get()
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,

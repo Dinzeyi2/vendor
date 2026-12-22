@@ -328,7 +328,7 @@ def _setup_all(bid: uuid.UUID):
 def run_place(bid: uuid.UUID, kind: str, w0: datetime, w1: datetime, customers: List[Dict[str, Any]],
               preferred: Optional[str] = None, why: str = "", *, room_ids: Optional[List[str]] = None,
               length: Optional[int] = None, part: Optional[Dict[str, str]] = None, schedule_for=None,
-              rules_for=None, closed_for=None, setup=None) -> Dict[str, Any]:
+              rules_for=None, closed_for=None, setup=None, extra_rules=()) -> Dict[str, Any]:
     """B's placing for one request (also used by the plain-English requests, step C): with no preferred person,
     a returning customer's last one under a same-person rule. `schedule_for`/`rules_for` default to the published
     schedules and their rules (absences included); `closed_for` the resources unavailable then."""
@@ -361,7 +361,7 @@ def run_place(bid: uuid.UUID, kind: str, w0: datetime, w1: datetime, customers: 
             cache[key] = built["rules"] if built else sched["request"].get("rules", [])
         if ("absences", sched["id"]) not in cache:
             cache[("absences", sched["id"])] = _absence_rules(bid, sched)
-        return S.with_absences(cache[key], cache[("absences", sched["id"])])
+        return S.with_absences(cache[key] + list(extra_rules), cache[("absences", sched["id"])])
 
     def published_closures(sched):
         if ("closed", sched["id"]) not in cache:

@@ -357,6 +357,9 @@ def _pending(bid: uuid.UUID, setup, req: Dict[str, Any]):
                             "location": o.get("location")} for o in added]
     if added and req.get("new_resource") is not None:
         req = {**req, "resource": added[req["new_resource"]]["ref"]}
+    by_name = {f"@new:{o['name']}": o["ref"] for o in added}
+    ops = [{**o, "hours": [{**h, "room_ids": [by_name.get(i, i) for i in h["room_ids"]]} if h.get("kind") == "bookable"
+                           else h for h in o["hours"]]} if o["op"] == "hours" else o for o in ops]
     for o in ops:
         if o["op"] == "hours":
             hours = hours_ids(o["hours"], rooms)
@@ -800,6 +803,50 @@ def _bare(r: Dict[str, Any]) -> str:
     return json.dumps({k: v for k, v in r.items() if k != "id"}, sort_keys=True)
 
 
+def _service_rules(ops: List[Dict[str, Any]], have: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The rules a new service brings: "a <role> does every <service>" (requires, one per role), ids after `have`."""
+    from app.scheduling import translate as T
+    want = [(t, r) for o in ops if o["op"] == "hours" for t, roles in
+            (o.get("roles_by_type") or {o["type"]: o.get("roles") or []}).items() for r in roles]
+    ids = T._ids(have, len(want))
+    return [{"id": i, "rule": "requires", "slot_type": t, "count": 1, "skill": r} for i, (t, r) in zip(ids, want)]
+
+
+def _save_service(bid: uuid.UUID, prop: Dict[str, Any]) -> Optional[Tuple[Any, Any]]:
+    """A request that brings a new service with it (a booking of it, an absence...): its hours and who may do it are
+    saved before the request itself, exactly as previewed (409 changed otherwise). -> what to put back if the
+    request then fails, or None."""
+    ops = [o for o in prop.get("_setup") or [] if o["op"] == "hours"]
+    if not ops or prop["kind"] == "setup":
+        return None
+    rooms = _db(store.list_items, "rooms", bid)
+    was = _db(store.hours, bid)
+    known = {r["ref"] for r in rooms}
+    if [h for h in hours_refs(was, rooms)] != [h for h in ops[0]["hours_was"]
+                                                  if all(i in known for i in h.get("room_ids", []))]:
+        raise AppError(409, "changed", "your hours changed since this was proposed; nothing was done, ask again")
+    rs = _db(store.rule_set, bid)
+    have = rs["rules"] if rs else []
+    _db(store.set_hours, bid, S.check_hours(hours_ids(ops[-1]["hours"], rooms), {r["id"] for r in rooms}))
+    new = _service_rules(ops, have)
+    if new:
+        _db(store.save_rule_set, bid, have + new, " ".join(f"{t}: done by " + " and ".join(r)
+                                                           for o in ops for t, r in
+                                                           (o.get("roles_by_type") or {}).items() if r))
+    return was, rs
+
+
+def _unsave_service(bid: uuid.UUID, saved: Optional[Tuple[Any, Any]]) -> None:
+    if saved is None:
+        return
+    was, rs = saved
+    rooms = _db(store.list_items, "rooms", bid)
+    _db(store.set_hours, bid, S.check_hours(was, {r["id"] for r in rooms}))
+    now = _db(store.rule_set, bid)
+    if (now["rules"] if now else []) != (rs["rules"] if rs else []):
+        _db(store.save_rule_set, bid, rs["rules"] if rs else [], "put back")
+
+
 def _apply_setup(bid: uuid.UUID, ops: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Creates what the proposal adds, exactly as previewed (409 changed otherwise, nothing left behind)."""
     from app.enduser import api
@@ -867,7 +914,7 @@ def propose_add(bid, setup, ctx, req) -> Dict[str, Any]:
         else:
             note = f"no earlier appointment for {_cname(cust)}: booked with whoever is free"
     out = A.run_place(bid, kind, w0, w1, [cust], preferred, why, part=part, setup=setup,
-                      schedule_for=_published(bid, req))
+                      schedule_for=_published(bid, req), extra_rules=_service_rules(req.get("setup") or [], []))
     if out["status"] != "fits":
         return {"status": "nothing_fits", "kind": "add", "why": out["why"],
                 "words": f"Nothing fits for {_cname(cust)}'s {kind} {_span(req)}."}
@@ -1276,6 +1323,27 @@ def _interpret(ctx: Dict[str, Any], text: str, answers: List[Dict[str, str]], bi
         raise AppError(503, "translator_unavailable", str(exc)) from None
 
 
+def run_plan(bid: uuid.UUID, conversation: List[str], so_far: Optional[Dict[str, Any]] = None, *,
+             ctx: Optional[Dict[str, Any]] = None, setup=None, count: bool = True):
+    """The conversation (oldest first, the new message last) -> (interpretation, proposal): the model's one complete
+    plan (plan.py), checked against the business, then worked out like any request (the rules said are read by the
+    rules translator; nothing changes before YES)."""
+    from app.enduser import plan as PL
+    from app.scheduling import translate as T
+    if not T.enabled():
+        raise AppError(503, "translator_not_configured", "the plain-English requests aren't set up on this server")
+    setup = setup or A._setup_all(bid)
+    ctx = ctx or context(bid, setup)
+    if count:
+        ai_call(bid)
+    try:
+        interp = PL.interpret(ctx, conversation, so_far)
+    except T.TranslatorUnavailable as exc:
+        raise AppError(503, "translator_unavailable", str(exc)) from None
+    text = interp["request"].get("text") or ""
+    return _propose(bid, setup, ctx, interp, text, [])
+
+
 def _view(pid: uuid.UUID, interp: Dict[str, Any], prop: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     out: Dict[str, Any] = {"proposal_id": str(pid), "kind": interp["request"].get("kind")}
     if interp["status"] != "ready" or prop is None:
@@ -1522,6 +1590,11 @@ def confirm_proposal(bid: uuid.UUID, pid: uuid.UUID, option: int = 0,
         if (rs["rules"] if rs else []) != new["rules_was"]:
             raise AppError(409, "changed", "your rules changed since this was proposed; nothing was done, ask again")
     created = _apply_setup(bid, prop.get("_setup") or [])
+    try:
+        service = _save_service(bid, prop)
+    except BaseException:
+        _undo_setup(bid, created)
+        raise
     token = _NEW_RULES.set({"op": new, "saved": None}) if new is not None else None
     try:
         if prop["kind"] == "setup":
@@ -1532,6 +1605,7 @@ def confirm_proposal(bid: uuid.UUID, pid: uuid.UUID, option: int = 0,
             if held is not None and held["saved"] is None:   # nothing published to repair: the rules alone
                 held["saved"] = _db(store.save_rule_set, bid, new["rules"], new.get("text") or None)
     except BaseException:
+        _unsave_service(bid, service)
         _undo_setup(bid, created)
         raise
     finally:
@@ -1586,13 +1660,12 @@ def _confirm_setup(bid: uuid.UUID, p: Dict[str, Any], prop: Dict[str, Any]) -> D
     today = P.now_local(_db(store.business, bid)["time_zone"]).date()
     for o in hours_ops:
         _db(store.set_hours, bid, S.check_hours(hours_ids(o["hours"], rooms), {r["id"] for r in rooms}))
-        if o["roles"]:
-            from app.scheduling import translate as T
-            have = rs["rules"] if rs else []
-            ids = T._ids(have, len(o["roles"]))
-            _db(store.save_rule_set, bid, have + [{"id": i, "rule": "requires", "slot_type": o["type"], "count": 1,
-                                                  "skill": r} for i, r in zip(ids, o["roles"])],
-                f"{o['type']}: done by " + " and ".join(o["roles"]))
+        if o["roles"] or any((o.get("roles_by_type") or {}).values()):
+            cur = _db(store.rule_set, bid)
+            have = cur["rules"] if cur else []
+            _db(store.save_rule_set, bid, have + _service_rules([o], have),
+                " ".join(f"{t}: done by " + " and ".join(r)
+                         for t, r in (o.get("roles_by_type") or {o["type"]: o["roles"]}).items() if r))
     new_rs = None
     for o in rules_ops:
         new_rs = _db(store.save_rule_set, bid, o["rules"], o.get("text") or None)
@@ -1667,7 +1740,10 @@ def _confirm(bid: uuid.UUID, p: Dict[str, Any], prop: Dict[str, Any], option: in
         else:
             a = dict(prop["_appointment"])
             remove = {S.slot_id(a["id"])} if prop.get("_in_home") else set()
-        a.update({"start": o["start"], "end": o["end"], "room_id": o["room_id"]})
+        room = o["room_id"]
+        if str(room).startswith("new:"):                 # a resource this YES created: its real id
+            room = next(r["id"] for r in setup[2] if r["ref"] == str(room)[4:])
+        a.update({"start": o["start"], "end": o["end"], "room_id": room})
         done = commit(bid, setup, p["id"], day=o["start"], remove=remove, add=[(a, o["staff_refs"])], saves=[a])
         return {**_public(done), "appointment": done["saved"][0], "words": o["words"], "emails": o["emails"],
                 "emails_words": email_words(o["emails"])}
