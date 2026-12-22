@@ -147,3 +147,11 @@ class Says:
 
     def keys(self):
         return self.kw.keys()
+
+
+def check(ctx, raw, text, answers=()):
+    """The plan checker on a fake written with the request's fields (what plan.request makes of the model's plan)."""
+    from app.enduser import plan as PL
+    conversation = [f"Owner: {text}"] + [f"Owner: {a['answer']}" for a in answers]
+    p = plan_from(dict(raw), PL.user_message(ctx, conversation, None))
+    return PL.request(ctx, p, "\n".join(conversation))

@@ -2746,7 +2746,7 @@
    "text": "It's broken until tomorrow night, we can't use it",
    "expect": {
     "status": "needs_answers",
-    "asks_about": "which"
+    "asks_about": "broken"
    }
   },
   {

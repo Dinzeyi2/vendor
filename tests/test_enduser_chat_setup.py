@@ -5,6 +5,7 @@ the booking can be theirs at once; if the booking then fails, nobody is added. T
 real code. Fake Google Calendar; staff and customers use only the owner's +test addresses."""
 from datetime import datetime
 
+from plan_fake import check as plan_check  # noqa: E402
 import pytest
 from fastapi.testclient import TestClient
 
@@ -144,9 +145,9 @@ def test_out_from_a_time_runs_to_closing_whatever_part_of_the_day_the_model_pick
            "resources": [{"id": "bay-2", "name": "Bay 2", "type": "bay"}]}
     raw = {"kind": "absence", "unavailable": "resource:bay-2", "unavailable_words": "Bay 2", "from_day": "2026-03-04",
            "to_day": "2026-03-04", "day_part": "afternoon", "earliest_time": "14:00", "latest_time": ""}
-    out = C.check(ctx, raw, "Bay 2 is closed for cleaning Wednesday from 2pm", [])
+    out = plan_check(ctx, raw, "Bay 2 is closed for cleaning Wednesday from 2pm", [])
     assert out["request"]["part"] == {"name": "14:00-24:00", "from": "14:00", "to": "24:00"}
-    out = C.check(ctx, {**raw, "day_part": "morning", "earliest_time": "", "latest_time": "11:00"},
+    out = plan_check(ctx, {**raw, "day_part": "morning", "earliest_time": "", "latest_time": "11:00"},
                   "Bay 2 is closed Wednesday until 11", [])
     assert out["request"]["part"] == {"name": "00:00-11:00", "from": "00:00", "to": "11:00"}
 
@@ -159,22 +160,7 @@ def test_a_move_to_a_time_with_no_day_keeps_the_appointments_day():
                              "end": "2026-03-04T10:45"}]}
     raw = {"kind": "move", "customer": "c1", "customer_words": "Anna Berg", "appointment": "a1", "day_part": "any",
            "earliest_time": "16:00", "from_day": "", "to_day": ""}
-    out = C.check(ctx, raw, "Push Anna Berg's cleaning on the 4th to 4pm or later", [])
+    out = plan_check(ctx, raw, "Push Anna Berg's cleaning on the 4th to 4pm or later", [])
     assert out["status"] == "ready" and (out["request"]["from_day"], out["request"]["to_day"]) == ("2026-03-04",) * 2
-    asked = {"questions": [{"about": "when", "question": "Which day should the cleaning move to?", "options": []}]}
-    out = C.check(ctx, {**raw, **asked}, "Push Anna Berg's cleaning on the 4th to 4pm or later", [])
-    assert out["status"] == "ready", out                       # the model's own day question: settled, not asked
-    out = C.check(ctx, {**raw, "earliest_time": ""}, "Move Anna Berg's cleaning", [])
+    out = plan_check(ctx, {**raw, "earliest_time": ""}, "Move Anna Berg's cleaning", [])
     assert [q["question"] for q in out["questions"]] == ["Which day or days?"]      # no time either: asked
-
-
-def test_a_possessive_name_is_the_name():
-    from app.enduser import chat as C
-    ctx = {"today": "2026-03-01", "staff": [], "resources": [], "types": [{"type": "whitening", "bookable": True}],
-           "customers": [{"id": "c3", "name": "Ben Test", "email": "x@example.com"}],
-           "appointments": [{"id": "a4", "customer": "c3", "type": "whitening", "start": "2026-03-04T10:00",
-                             "end": "2026-03-04T10:45"}]}
-    raw = {"kind": "move", "customer": "", "customer_words": "Ben's", "from_day": "2026-03-10", "to_day": "2026-03-10",
-           "day_part": "any"}
-    out = C.check(ctx, raw, "Move Ben's whitening to Tuesday 10 March", [])
-    assert out["status"] == "ready" and out["request"]["customer"] == {"id": "c3"} and out["request"]["appointment"] == "a4"

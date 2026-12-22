@@ -324,12 +324,10 @@ def admin_app_connection(email: str):
 
 @app.post("/v1/admin/app/chat-interpret", dependencies=[Depends(require_operator)], include_in_schema=False)
 def admin_chat_interpret(body: Dict[str, Any] = Body(...)):
-    """The end-user app's plain-English appointment requests, read only (operator; the eval set runs through it):
-    {context, text, answers} -> what chat.interpret makes of them. Nothing is booked or stored. In a conversation
-    (the thread): history (the messages so far, as the thread shows them to the model), recent (what they talked
-    about: {customers, appointments} ids) and open ({text, answers, question?}: the request Cognex waits on, which
-    the message continues when the model says so); kind (optional): the open request's kind, which answers keep.
-    `usage`: each model call's tokens and cost, and their sum."""
+    """The end-user app's messages, read only (operator; the eval set runs through it): {context, text, history?
+    | answers?, plan?} -> the checked plan (plan.py): the request it makes, the questions for what is truly missing,
+    and the model's plan itself. Nothing is booked or stored. `usage`: each model call's tokens and cost, and their
+    sum."""
     from app import ai_usage
     calls = ai_usage.collect()       # every model call of this reading: tokens and cost (operator only)
     out = _chat_interpret(body)

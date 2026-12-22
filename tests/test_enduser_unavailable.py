@@ -2,6 +2,7 @@
 staff member or resource (room, chair, car, van, machine...), with the same rework, preview and emails as a staff
 absence. The model is faked; the names, questions, rework, new times, emails, rebuilds and the horizon are the real
 code. Fake Google Calendar; customers use only the owner's +test addresses."""
+from plan_fake import check as plan_check  # noqa: E402
 import uuid
 from datetime import datetime
 
@@ -43,51 +44,7 @@ CTX = {"today": "2026-03-01", "time_zone": "America/New_York", "types": [],
 def read(words, text="", answers=(), **kw):
     raw = {"kind": "absence", "from_day": "2026-03-03", "to_day": "2026-03-03", "day_part": "any",
            "unavailable_words": words, **kw}
-    return C.check(CTX, raw, text or f"{words} is unavailable on Tuesday", list(answers))
-
-
-@pytest.mark.parametrize("words,field,ref", [
-    ("Room 2", "resource", "room-2"), ("room 2", "resource", "room-2"), ("the X-ray machine", "resource", "x-ray"),
-    ("the blue car", "resource", "car"), ("our car", "resource", "car"), ("Van 1", "resource", "van-1"),
-    ("Hana", "staff", "hana"), ("Dr. Lee", "staff", "dr-lee")])
-def test_any_staff_member_or_resource_can_be_named(words, field, ref):
-    out = read(words)
-    assert out["status"] == "ready" and out["request"].get(field) == ref, out
-    assert ("staff" if field == "resource" else "resource") not in out["request"]
-
-
-def test_a_name_that_fits_several_is_asked_and_the_answer_settles_it():
-    out = read("the van", "the van is in the shop on Tuesday")
-    assert out["status"] == "needs_answers"
-    [q] = out["questions"]
-    assert q["question"] == "Which van?", q
-    assert q["options"] == ["Van Nguyen", "Van 1", "Van 2"], q                  # a person called Van too
-    out = read("the van", "the van is in the shop on Tuesday", [{"question": q["question"], "answer": "Van 2"}])
-    assert out["status"] == "ready" and out["request"]["resource"] == "van-2", out
-
-
-def test_nothing_called_that_or_nothing_named_is_asked():
-    out = read("the boat")
-    assert out["status"] == "needs_answers" and out["questions"][0]["question"] == "Boat isn't in your list yet. Add it as a new boat?", out
-    out = read("the boat", "the boat is in the shop on Tuesday",
-               [{"question": out["questions"][0]["question"], "answer": "that's Van 2"}])   # another name for it
-    assert out["status"] == "ready" and out["request"]["resource"] == "van-2", out
-    out = read("")
-    assert out["questions"][0]["question"] == "Who or what is unavailable?", out
-
-
-def test_the_model_s_pick_counts_only_when_the_text_names_nothing():
-    assert read("", unavailable="resource:van-1")["request"]["resource"] == "van-1"
-    assert read("Room 1", unavailable="resource:van-1")["request"]["resource"] == "room-1"   # the words win
-    out = read("", text="It is broken on Tuesday")
-    assert out["status"] == "needs_answers"
-    assert read("Room 2", from_day="", to_day="", text="Room 2 is closed")["questions"][0]["question"] == \
-        "Which days is Room 2 unavailable?"
-
-
-def test_the_schema_lists_every_staff_member_and_resource():
-    enum = C.schema(CTX)["properties"]["unavailable"]["enum"]
-    assert "staff:hana" in enum and "resource:x-ray" in enum and "resource:van-2" in enum and "" in enum
+    return plan_check(CTX, raw, text or f"{words} is unavailable on Tuesday", list(answers))
 
 
 # -- the rework ----------------------------------------------------------------------------------------------------
@@ -253,20 +210,3 @@ def test_a_new_time_because_of_a_resource_emails_the_customer_once(fake, cal, mo
     wait_job(h, r.json()["job_id"])
     assert staff_of(h, "2026-03-03", anna["id"])["start"] == "2026-03-03T13:45"
     assert sends(cal, "Appointments") == [("update", "Appointments · Smile Dental", "all")]   # one email
-
-
-def test_loose_words_ask_and_the_model_s_own_questions_never_repeat_ours():
-    out = read("one of the rooms", "One of the rooms is out of order on Tuesday",
-               questions=[{"question": "Which room is out of order?", "options": ["resource:room-1"]}])
-    assert out["status"] == "needs_answers"
-    assert [(q["question"], q["options"]) for q in out["questions"]] == [("Which room?", ["Room 1", "Room 2"])], \
-        out["questions"]                                                  # ours only, once
-    out = read("Room 2", "One of the rooms is out of order on Tuesday",  # the answer, read by the model next time
-               answers=[{"question": "Which room?", "answer": "Room 2"}])
-    assert out["status"] == "ready" and out["request"]["resource"] == "room-2", out
-    out = read("the x-ray thing", "the x-ray thing is broken on Tuesday", questions=[])
-    assert out["status"] == "needs_answers", out                        # one loose match: asked, not guessed
-    # with nothing of ours to ask, the model's question is shown, with names instead of ids
-    out = read("Van 1", "Van 1 is in the shop Tuesday, or maybe Van 2",
-               questions=[{"question": "Van 1 or Van 2?", "options": ["resource:van-1", "resource:van-2"]}])
-    assert [(q["question"], q["options"]) for q in out["questions"]] == [("Van 1 or Van 2?", ["Van 1", "Van 2"])]

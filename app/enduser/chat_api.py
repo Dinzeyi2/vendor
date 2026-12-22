@@ -1315,19 +1315,6 @@ PROPOSE = {"add": propose_add, "move": propose_move, "cancel": propose_cancel, "
 
 
 # -- endpoints -------------------------------------------------------------------------------------------------
-def _interpret(ctx: Dict[str, Any], text: str, answers: List[Dict[str, str]], bid: Optional[uuid.UUID] = None,
-               **kw) -> Dict[str, Any]:
-    from app.scheduling import translate as T
-    if not T.enabled():
-        raise AppError(503, "translator_not_configured", "the plain-English requests aren't set up on this server")
-    if bid is not None:
-        ai_call(bid)
-    try:
-        return C.interpret(ctx, text, answers, **kw)
-    except T.TranslatorUnavailable as exc:
-        raise AppError(503, "translator_unavailable", str(exc)) from None
-
-
 def run_plan(bid: uuid.UUID, conversation: List[str], so_far: Optional[Dict[str, Any]] = None, *,
              ctx: Optional[Dict[str, Any]] = None, setup=None, count: bool = True):
     """The conversation (oldest first, the new message last) -> (interpretation, proposal): the model's one complete
@@ -1369,30 +1356,6 @@ def _view(pid: uuid.UUID, interp: Dict[str, Any], prop: Optional[Dict[str, Any]]
         if out.get("summary"):
             out["summary"] += " " + emails_brief(prop["emails"])
     return out
-
-
-def _run(bid: uuid.UUID, text: str, answers: List[Dict[str, str]], ctx: Optional[Dict[str, Any]] = None,
-         history: Optional[List[str]] = None, then=None, seen: Optional[Dict[str, Any]] = None, count: bool = True,
-         kind: Optional[str] = None):
-    """The request in `text` (with its answers) -> (context, interpretation, proposal). In a thread (thread.py):
-    `history` is the conversation so far, `then` decides from the model's reading which words the checks read
-    (the open request's plus this message, or this message alone), and `seen` gets them. `count`: False for a
-    second try of the same message (it counts once against the daily limit)."""
-    setup = A._setup_all(bid)
-    ctx = ctx or context(bid, setup)
-    seen = seen if seen is not None else {}
-
-    def read(raw):
-        got = then(raw)
-        seen.update(text=got[0], answers=got[1], follow=got[2] if len(got) > 2 else {})
-        return got
-    interp = _interpret(ctx, text, answers, bid if count else None, **({"history": history, "then": read} if then else {}),
-                        **({"kind": kind} if kind else {}))
-    if "answers" in (seen.get("follow") or {}):          # the thread's earlier answers that were used (chat.fill)
-        seen["answers"] = seen["follow"]["answers"]
-    text, answers = seen.get("text", text), seen.get("answers", answers)
-    interp, prop = _propose(bid, setup, ctx, interp, text, answers)
-    return ctx, interp, prop
 
 
 def _propose(bid: uuid.UUID, setup, ctx: Dict[str, Any], interp: Dict[str, Any], text: str,
