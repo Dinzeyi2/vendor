@@ -77,6 +77,8 @@ appointment: continues false. "her" or "it" with nobody or nothing talked about:
   service's new hours, a resource moved or renamed, a customer's new email or name, removing someone or something).
   target is the id (staff id, resource id, the service's type, the customer id). Leave a field empty when it
   doesn't change.
+- Who works when ("Dr. Lee now works Fridays too", "Hana never works Mondays", "Mia can't work after 17:00") is a
+  rule (kind rule, or rules with another request).
 - rules: the scheduling rules the owner states for every week, one rule per line, as clear sentences in the
   business's own names (who may do what, limits, never together, availability...). Apply the conversation's answers
   in them. Empty when none.
@@ -84,7 +86,8 @@ appointment: continues false. "her" or "it" with nobody or nothing talked about:
 - Dates come only from the calendar list (never compute them). from_day/to_day: the days the request is about
   (for a move: the new day). "Next week" or "the week after X" is that whole week, Monday to Sunday;
   "in two weeks" is the one day two weeks from today. A weekday
-  ("on Thursday") is the next one; don't ask whether it means every week. A time like "4pm" is earliest_time only. day_part and earliest_time/latest_time (HH:MM) narrow the time of day: morning =
+  ("on Thursday", "no, Friday") is the next one from today, whatever day the conversation talked about; don't ask
+  whether it means every week. A time like "4pm" is earliest_time only. day_part and earliest_time/latest_time (HH:MM) narrow the time of day: morning =
   before 12:00, afternoon = 12:00-17:00, evening = from 17:00.
 - Leave anything unknown empty ("" or []); never guess a role, a length, hours, an email or a date.
 - missing: a short question only for something needed that nobody said and that the plan's fields can't hold (two
@@ -469,6 +472,10 @@ def request(ctx: Dict[str, Any], plan: Dict[str, Any], said: str) -> Dict[str, A
     adds = ck.staff_ops + ck.res_ops + ([ck.hours_op] if ck.hours_op else [])
     if kind == "other" and (adds or changes):
         kind = req["kind"] = "setup"
+    own = [q for q in plan.get("missing") or [] if (q.get("question") or "").strip()]
+    if kind == "other" and own and not (plan.get("cant") or "").strip():      # its one question ("Which chair?")
+        return {"status": "needs_answers", "request": {"kind": "setup"}, "questions": [
+            {**C._q(q.get("about") or "", q["question"], []), "id": f"q{i + 1}"} for i, q in enumerate(own)]}
     if kind == "other" and (plan.get("cant") or "").strip():
         return {"status": "cant", "request": {"kind": "other"}, "questions": [], "message": plan["cant"].strip()}
     if kind == "other":
