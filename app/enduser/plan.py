@@ -23,6 +23,10 @@ from app.scheduling import translate as T
 TIMEOUT_S = 40.0
 HISTORY = 16
 KINDS = ("add", "move", "cancel", "absence", "setup", "rule", "other")
+DAYS_TEXT = "the days as two-letter ids separated by spaces, e.g. \"MO TU WE TH FR\""
+CHANGE_FIELDS = ("only the fields that change, as one JSON object: name, email, remove_email (true), roles (list), "
+                 "role_change (replace|add|remove), resource_type, location, minutes, days (list of MO..SU), "
+                 "days_change (replace|add|remove), from, to (HH:MM), rooms (list of resource ids)")
 GENERIC = {"customer", "when", "who", "type", "appointment", "time", "rule"}   # what the model's question replaces
 CHANGES = ("edit_staff", "edit_resource", "edit_service", "edit_customer", "remove_staff", "remove_resource",
            "remove_service")
@@ -84,7 +88,6 @@ def schema(ctx: Dict[str, Any]) -> Dict[str, Any]:
     text = {"type": "string"}
     ids = lambda values: {"type": "string", "enum": list(values) + [""]}   # noqa: E731
     days = {"type": "string", "description": "YYYY-MM-DD from the calendar list, or \"\""}
-    weekdays = {"type": "array", "items": {"type": "string", "enum": list(C.DAY_IDS)}}
     strs = {"type": "array", "items": text}
     obj = lambda props: {"type": "object", "additionalProperties": False, "properties": props,   # noqa: E731
                          "required": sorted(props)}
@@ -95,15 +98,12 @@ def schema(ctx: Dict[str, Any]) -> Dict[str, Any]:
                                                      "no_email": {"type": "boolean"}})},
         "new_resources": {"type": "array", "items": obj({"name": text, "type": text, "location": text})},
         "new_services": {"type": "array", "items": obj({
-            "name": text, "minutes": {"type": "integer"}, "days": weekdays, "from": text, "to": text,
-            "rooms": strs, "any_room": {"type": "boolean"}, "roles": strs, "anyone": {"type": "boolean"}})},
+            "name": text, "minutes": {"type": "integer"}, "days": {"type": "string", "description": DAYS_TEXT},
+            "from": text, "to": text, "rooms": strs, "any_room": {"type": "boolean"}, "roles": strs,
+            "anyone": {"type": "boolean"}})},
         "changes": {"type": "array", "items": obj({
-            "op": {"type": "string", "enum": list(CHANGES)}, "target": text, "name": text, "email": text,
-            "remove_email": {"type": "boolean"}, "roles": strs,
-            "role_change": {"type": "string", "enum": ["", "replace", "add", "remove"]},
-            "resource_type": text, "location": text, "minutes": {"type": "integer"}, "days": weekdays,
-            "days_change": {"type": "string", "enum": ["", "replace", "add", "remove"]}, "from": text, "to": text,
-            "rooms": strs})},
+            "op": {"type": "string", "enum": list(CHANGES)}, "target": text,
+            "fields_json": {"type": "string", "description": CHANGE_FIELDS}})},
         "rules": text,
         "customer": ids([c["id"] for c in ctx.get("customers", [])] + ["new"]),
         "new_customer_name": text, "new_customer_email": text,
@@ -151,6 +151,15 @@ def _same(a: str, b: str) -> bool:
     return bool(C._tokens(a)) and C._tokens(a) == C._tokens(b)
 
 
+def _role(value: str, known: List[str]) -> str:
+    """A role as the business writes it: "a hygienist" / "Hygienists" -> "hygienist" when it has that role."""
+    r = " ".join(t for t in (value or "").lower().split() if t not in ("a", "an", "the"))
+    for k in known:
+        if r in (k, k + "s", k + "es") or (r.endswith("ies") and r[:-3] + "y" == k):
+            return k
+    return r
+
+
 def _email(value: str, said: str) -> str:
     """An address the owner wrote (never one the model made up), else ""."""
     v = (value or "").strip()
@@ -174,12 +183,16 @@ class _Checks:
     def new_staff(self) -> None:
         staff, seen = self.ctx.get("staff", []), set()
         no_role, no_mail = [], []
+        have = sorted({s for p in staff for s in p.get("skills") or []})
         for p in self.plan.get("new_staff") or []:
             name = C._clean_name(p.get("name") or "")
-            if not name or name.lower() in seen or any(_same(name, s["name"]) for s in staff):
+            same = next((s for s in staff if _same(name, s["name"])), None)
+            if same and self.plan.get("kind") == "setup" and not self.cant:     # "add Jon" with a Jon already
+                self.cant = f"{same['name']} is already on your staff. If this is someone else, use their full name."
+            if not name or name.lower() in seen or same:
                 continue                                 # one they have is never new
             seen.add(name.lower())
-            roles = [r.strip().lower() for r in p.get("roles") or [] if r.strip()]
+            roles = [_role(r, have) for r in p.get("roles") or [] if r.strip()]
             email = _email(p.get("email"), self.said)
             if not roles:
                 no_role.append(name)
@@ -191,11 +204,11 @@ class _Checks:
         if no_role:
             self.ask(C._and(no_role), f"What do{'es' if len(no_role) == 1 else ''} {C._and(no_role)} do?" +
                      (f" (e.g. {known[0]})" if len(known) == 1 else ""), known if len(known) > 1 else ())
-        if no_mail:
-            self.ask(C._and(no_mail), f"What is {no_mail[0]}'s email address? Their shifts go to their own calendar; "
-                     "say \"none\" for no calendar invites." if len(no_mail) == 1 else
-                     f"What are the email addresses of {C._and(no_mail)}? Shifts go to their own calendars; say "
-                     "\"none\" for no calendar invites.")
+        if len(no_mail) == 1:
+            self.ask(no_mail[0], C.staff_questions(no_mail[0])[1], ["No email"])
+        elif no_mail:
+            self.ask(C._and(no_mail), f"What are the email addresses of {C._and(no_mail)}? Shifts go to their own "
+                     "calendars; say \"none\" for no calendar invites.")
 
     def staff_ref(self, value: str) -> Tuple[Optional[str], Optional[int]]:
         """(an existing staff id, or the index of a new one), from an id or a new staff member's name."""
@@ -212,16 +225,22 @@ class _Checks:
     def new_resources(self) -> None:
         rooms = self.ctx.get("resources", [])
         places = sorted({r["location"] for r in rooms if r.get("location")})
+        used = {(x or "").lower() for s in self.plan.get("new_services") or [] for x in s.get("rooms") or []}
         for r in self.plan.get("new_resources") or []:
-            name = " ".join((r.get("name") or "").split())
-            if not name or any(_same(name, x["name"]) for x in rooms) or \
-                    any(_same(name, o["name"]) for o in self.res_ops):
+            name = C._clean_name(r.get("name") or "")
+            same = next((x for x in rooms if _same(name, x["name"])), None)
+            if same and self.plan.get("kind") == "setup" and not self.cant:
+                self.cant = (f"You already have {same['name']}. If this is another one, give it another name "
+                             f"(e.g. {name} 2).")
+            if not name or same or any(_same(name, o["name"]) for o in self.res_ops):
                 continue
             loc = next((p for p in places if _same(p, r.get("location") or "")), None) or \
                 (" ".join((r.get("location") or "").split()) or None)
             if not loc and len(places) > 1:
                 self.ask(name, f"Where is {name}?", places)
-            self.res_ops.append({"op": "add_resource", "name": name, "with_request": True,
+            linked = self.plan.get("kind") != "setup" or name.lower() in used or bool(
+                next((s for s in self.plan.get("new_services") or [] if s.get("any_room")), None))
+            self.res_ops.append({"op": "add_resource", "name": name, **({"with_request": True} if linked else {}),
                                  "type": (r.get("type") or "").strip().lower() or C._kind_of(self.ctx, "", name),
                                  "location": loc or (places[0] if places else None)})
 
@@ -252,17 +271,20 @@ class _Checks:
             n = int(s.get("minutes") or 0)
             if not 5 <= n <= 600:
                 self.ask(name, f"How long is one {name}?", ["30 minutes", "45 minutes", "60 minutes"])
-            days = [d for d in s.get("days") or [] if d in C.DAY_IDS]
+            days = _weekdays(s.get("days"))
             a, b = C._time(s.get("from")), C._time(s.get("to"))
             if not (days and a and b and C._hm(a) < C._hm(b)):
-                self.ask(name, f"When can a {name} be booked? (days and hours, e.g. Mon-Fri 09:00-17:00)")
+                seen = list(dict.fromkeys(f"{C.days_words(h['days'])} {h['from']}-{h['to']}" for h in hours
+                                          if h.get("kind") == "bookable"))
+                self.ask(name, f"When can a {name} be booked? (days and hours, e.g. Mon-Fri 09:00-17:00)", seen[:3])
             where = [self.room(x) for x in s.get("rooms") or []]
             where = [w for w in where if w]
             if s.get("any_room") or (not where and len(rooms) + len(self.res_ops) == 1):
                 where = [r["id"] for r in rooms] + [f"@new:{o['name']}" for o in self.res_ops]
             if not where:
-                self.ask(name, f"Where is a {name} done?", [r["name"] for r in rooms] + [o["name"] for o in self.res_ops])
-            roles = [r.strip().lower() for r in s.get("roles") or [] if r.strip()]
+                every = [r["name"] for r in rooms] + [o["name"] for o in self.res_ops]
+                self.ask(name, f"Where is a {name} done?", every + (["Any of them"] if len(every) > 1 else []))
+            roles = [_role(r, roles_known) for r in s.get("roles") or [] if r.strip()]
             if not roles and not s.get("anyone"):
                 self.ask(name, f"Who does a {name}?", roles_known + ["Anyone"])
             entry = {"kind": "bookable", "type": name, "room_ids": where, "days": days, "from": a, "to": b,
@@ -356,8 +378,28 @@ class _Checks:
                        ("any" if (t0, t1) == ("00:00", "24:00") else f"{t0}-{t1}"), "from": t0, "to": t1}
 
 
+def _weekdays(v) -> List[str]:
+    items = v if isinstance(v, list) else str(v or "").replace(",", " ").split()
+    return [d for d in (str(x).upper()[:2] for x in items) if d in C.DAY_IDS]
+
+
+def _fields(c: Dict[str, Any]) -> Dict[str, Any]:
+    """A change's fields: its JSON text (the plan's), or the fields themselves."""
+    if "fields_json" not in c:
+        return c
+    try:
+        got = json.loads(c.get("fields_json") or "{}")
+    except ValueError:
+        got = {}
+    return {**(got if isinstance(got, dict) else {}), "op": c.get("op"), "target": c.get("target")}
+
+
 def _change(ctx: Dict[str, Any], c: Dict[str, Any], said: str) -> Dict[str, Any]:
     """One edit or removal of what exists, worked out by the code that already checks it (by id)."""
+    c = _fields(c)
+    c = {**c, "days": _weekdays(c.get("days")), "roles": [str(r) for r in c.get("roles") or []]
+         if isinstance(c.get("roles"), list) else [r.strip() for r in str(c.get("roles") or "").split(",") if r.strip()],
+         "rooms": c.get("rooms") if isinstance(c.get("rooms"), list) else [x.strip() for x in str(c.get("rooms") or "").split(",") if x.strip()]}
     op, t = c.get("op"), (c.get("target") or "").strip()
     staff = {s["id"]: s for s in ctx.get("staff", [])}
     rooms = {r["id"]: r for r in ctx.get("resources", [])}
@@ -464,6 +506,8 @@ def request(ctx: Dict[str, Any], plan: Dict[str, Any], said: str) -> Dict[str, A
     setup = adds + changes
     if setup:
         req["setup"] = setup
+    elif kind == "setup" and not rules and not ck.questions:
+        return {"status": "cant", "request": req, "questions": [], "message": "Nothing to change."}
     if rules and kind != "rule":
         req["also_rules"] = rules[:2000]
     if kind == "rule":

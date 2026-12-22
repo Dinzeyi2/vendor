@@ -100,7 +100,10 @@ def test_a_new_service_asks_what_it_needs(fake, cal, monkeypatch):  # noqa: F811
         ("When can a whitening be booked? (days and hours, e.g. Mon-Fri 09:00-17:00)", ["Mon-Fri 13:00-17:00"]),
         ("Where is a whitening done?", ["Chair 1", "Chair 2", "Any of them"]),
         ("Who does a whitening?", ["dentist", "hygienist", "Anyone"])]
-    out = answer(h, monkeypatch, out, svc("add_service", service_name="whitening"), **{
+    told = svc("add_service", service_name="whitening", service_minutes=60, service_days=["TU", "WE", "TH"],
+               service_from="14:00", service_to="18:00", service_rooms_words="Chair 2", service_role="Anyone",
+               continues=True)                    # the answers, read by the model with the conversation
+    out = answer(h, monkeypatch, out, told, **{
         "How long is one whitening?": "an hour",
         "When can a whitening be booked? (days and hours, e.g. Mon-Fri 09:00-17:00)": "Tue-Thu 2pm-6pm",
         "Where is a whitening done?": "Chair 2", "Who does a whitening?": "Anyone"})

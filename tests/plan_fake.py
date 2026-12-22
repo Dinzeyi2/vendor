@@ -34,6 +34,15 @@ def _find(words: str, items: List[Dict[str, str]]) -> List[Dict[str, str]]:
     return exact or [x for x in items if w <= set(_tok(x["name"]))]
 
 
+def _rooms(said: str, rooms: List[Dict[str, str]]) -> List[str]:
+    """The rooms the words name, as the model gives them: ids, or the words for one the business doesn't have."""
+    from app.enduser import chat as C
+    if not said or "any" in said.lower():
+        return []
+    got = C.rooms_said(said, rooms)
+    return list(got) if got else [said]
+
+
 def plan_from(kw: Dict[str, Any], msg: str) -> Dict[str, Any]:
     staff, rooms = _items(msg, "Staff"), _items(msg, "Resources")
     customers = _items(msg, "Known customers")
@@ -93,7 +102,7 @@ def plan_from(kw: Dict[str, Any], msg: str) -> Dict[str, Any]:
                                    "location": kw.get("new_resource_location", "")})
     elif op == "add_service":
         said = kw.get("service_rooms_words", "")
-        where = [r["id"] for r in rooms if r["name"].lower() in said.lower()]
+        where = _rooms(said, rooms)
         p["new_services"].append({"name": kw.get("service_name", ""), "minutes": int(kw.get("service_minutes") or 0),
                                   "days": [d for d in kw.get("service_days") or [] if d in DAYS],
                                   "from": kw.get("service_from", ""), "to": kw.get("service_to", ""),
@@ -116,7 +125,7 @@ def plan_from(kw: Dict[str, Any], msg: str) -> Dict[str, Any]:
                              "location": kw.get("new_resource_location", ""), "minutes": int(kw.get("service_minutes") or 0),
                              "days": kw.get("service_days") or [], "days_change": kw.get("days_change", ""),
                              "from": kw.get("service_from", ""), "to": kw.get("service_to", ""),
-                             "rooms": [r["id"] for r in rooms if r["name"].lower() in kw.get("service_rooms_words", "").lower()]})
+                             "rooms": _rooms(kw.get("service_rooms_words", ""), rooms)})
     return p
 
 

@@ -59,11 +59,9 @@ def test_a_staff_member_added_in_chat_asks_the_email_and_joins_the_published_wee
     out = chat(h, monkeypatch, "add Jon as a hygienist", raw)
     assert out["status"] == "needs_answers", out
     assert [(q["question"], q["options"]) for q in out["questions"]] == [(EMAIL_Q, ["No email"])]
-    wrong = answer(h, monkeypatch, out, raw, (EMAIL_Q, "jon at the clinic"))        # not an address: asked again
-    assert [q["question"] for q in wrong["questions"]] == [
-        "That isn't an email address. What is Jon's email address? (Or \"No email\": then they get no calendar "
-        "invites.)"]
-    ready = answer(h, monkeypatch, wrong, raw, (wrong["questions"][0]["question"], "No email"))
+    wrong = answer(h, monkeypatch, out, says(**raw.kw, continues=True), (EMAIL_Q, "jon at the clinic"))
+    assert [q["question"] for q in wrong["questions"]] == [EMAIL_Q]             # not an address: still missing
+    ready = answer(h, monkeypatch, wrong, says(**raw.kw, no_email=True, continues=True), (EMAIL_Q, "No email"))
     assert ready["status"] == "ready" and ready["kind"] == "setup", ready
     assert ready["setup"] == ["Add Jon to your staff: hygienist; no email: they get no calendar invites."]
     assert ready["words"] == "Add Jon to your staff: hygienist; no email: they get no calendar invites. Nobody is emailed."
@@ -88,13 +86,11 @@ def test_a_booking_with_someone_unknown_adds_them_and_books_with_them(fake, cal,
                staff_words="Jon")
     text = f"book Anna Test ({ANNA}) with Jon for a cleaning on Tuesday afternoon"
     out = chat(h, monkeypatch, text, raw)
-    assert out["status"] == "needs_answers", out
-    who = out["questions"][0]
-    assert (who["question"], who["options"]) == ("Jon isn't on your staff yet. Add them as new staff?", [])
-    out = answer(h, monkeypatch, out, raw, (who["question"], "yes"))
+    assert out["status"] == "needs_answers", out           # Jon is new staff: only what is missing is asked
     assert [(q["question"], q["options"]) for q in out["questions"]] == [(ROLE_Q, ["dentist", "hygienist"]),
                                                                          (EMAIL_Q, ["No email"])]
-    ready = answer(h, monkeypatch, out, raw, (ROLE_Q, "hygienist"), (EMAIL_Q, JON))
+    told = says(**raw.kw, people=[{"name": "Jon", "role": "hygienist", "email": JON}], continues=True)
+    ready = answer(h, monkeypatch, out, told, (ROLE_Q, f"hygienist, {JON}"))
     assert ready["status"] == "ready" and ready["kind"] == "add", ready
     assert ready["setup"] == [f"Add Jon to your staff: hygienist; email {JON}: their shifts go to their calendar."]
     assert ready["words"] == (f"Add Jon to your staff: hygienist; email {JON}: their shifts go to their calendar. "
@@ -117,8 +113,8 @@ def test_a_new_person_is_not_added_when_the_booking_then_fails(fake, cal, monkey
                new_customer_email=ANNA, from_day="2026-03-03", to_day="2026-03-03", day_part="afternoon",
                staff_words="Jon")
     out = chat(h, monkeypatch, f"book Anna Test ({ANNA}) with Jon for a cleaning on Tuesday afternoon", raw)
-    out = answer(h, monkeypatch, out, raw, (out["questions"][0]["question"], "New staff"))
-    ready = answer(h, monkeypatch, out, raw, (ROLE_Q, "a hygienist"), (EMAIL_Q, "no email"))
+    told = says(**raw.kw, people=[{"name": "Jon", "role": "hygienist", "no_email": True}], continues=True)
+    ready = answer(h, monkeypatch, out, told, (ROLE_Q, "a hygienist, no email"))
     assert ready["status"] == "ready" and ready["options"][0]["start"] == "2026-03-03T13:00", ready
     book(h, rooms, "2026-03-03T13:00", "2026-03-03T13:45", BEN, "Ben Test")       # the time is taken meanwhile
     r = confirm(h, ready)
@@ -126,13 +122,13 @@ def test_a_new_person_is_not_added_when_the_booking_then_fails(fake, cal, monkey
     assert "Jon" not in staff_names(h) and "jon" not in people_of_the_week(h)      # nothing half done
 
 
-def test_an_unknown_name_can_be_someone_already_on_the_staff(fake, cal, monkeypatch):  # noqa: F811
+def test_a_name_the_model_reads_as_someone_on_the_staff_adds_nobody(fake, cal, monkeypatch):  # noqa: F811
+    """"with Hanna": the model reads it as Hana (on the staff), so nobody new is added and nothing is asked."""
     h, staff, rooms = clinic(fake, cal, monkeypatch)
     raw = says(type="cleaning", customer="new", customer_words="Anna Test", new_customer_name="Anna Test",
                new_customer_email=ANNA, from_day="2026-03-03", to_day="2026-03-03", day_part="afternoon",
-               staff_words="Hanna")
-    out = chat(h, monkeypatch, f"book Anna Test ({ANNA}) with Hanna on Tuesday afternoon", raw)
-    ready = answer(h, monkeypatch, out, raw, (out["questions"][0]["question"], "Hana"))
+               staff="hana")
+    ready = chat(h, monkeypatch, f"book Anna Test ({ANNA}) with Hanna on Tuesday afternoon", raw)
     assert ready["status"] == "ready" and "setup" not in ready and "with Hana" in ready["words"], ready
 
 

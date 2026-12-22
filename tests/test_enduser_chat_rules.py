@@ -102,14 +102,19 @@ def test_the_translators_questions_are_asked_in_the_chat(fake, cal, monkeypatch)
 
     def fake_model(system, messages, schema, timeout):
         seen.append(messages[-1]["content"])
-        return [rule(), blocks({"rule": "max_per_period", "count": 2, "period": "month", "unit": "days",
-                                "days": ["SA"], "quote": "limit Saturdays"})][len(seen) - 1]
+        if len(seen) == 1:                           # the plan: the rule as it now stands, with the answer in it
+            from plan_fake import plan_from
+            return plan_from({"kind": "rule", "continues": True,
+                              "also_rules": "At most 2 Saturdays a month for each person."}, messages[-1]["content"])
+        return blocks({"rule": "max_per_period", "count": 2, "period": "month", "unit": "days",
+                       "days": ["SA"], "quote": "At most 2 Saturdays a month"})
     from app.scheduling import translate as T
     monkeypatch.setattr(T, "ask_claude", fake_model)
     r = CC.answer(h, out["proposal_id"], [{"question_id": out["questions"][0]["id"], "answer": "2"}])
     assert r.status_code == 200, r.text
     out = r.json()
-    assert out["status"] == "ready" and "How many Saturdays a month at most?" in seen[1] and "2" in seen[1], out
+    assert out["status"] == "ready" and "How many Saturdays a month at most?" in seen[0], out   # read with it
+    assert "At most 2 Saturdays a month" in seen[1], seen[1]          # the rules translator reads the rule as it stands
     assert out["words"] == ('Add the rule "At most 2 Sats per month for each person". From the week of Mon 2 Mar (the '
                             "week already running keeps its rules): 1 week without bookings rebuilt quietly; nobody's "
                             "booked work changes. Nobody is emailed."), out
