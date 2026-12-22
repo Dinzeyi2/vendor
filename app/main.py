@@ -359,6 +359,8 @@ def _chat_interpret(body: Dict[str, Any]) -> Dict[str, Any]:
             conversation.append(f"Owner: {text}")
         so_far = body.get("plan") if isinstance(body.get("plan"), dict) else None
         return PL.interpret(ctx, conversation, so_far)
+    except T.SchemaRejected as exc:          # the operator sees why the model's service refused the plan's schema
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"schema rejected: {exc}") from None
     except T.TranslatorUnavailable as exc:   # the operator sees the model's own error, when there was one
         why = T.LAST_ERROR.get()
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
