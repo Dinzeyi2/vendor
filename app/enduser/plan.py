@@ -27,6 +27,8 @@ DAYS_TEXT = "the days as two-letter ids separated by spaces, e.g. \"MO TU WE TH 
 CHANGE_FIELDS = ("only the fields that change, as one JSON object: name, email, remove_email (true), roles (list), "
                  "role_change (replace|add|remove), resource_type, location, minutes, days (list of MO..SU), "
                  "days_change (replace|add|remove), from, to (HH:MM), rooms (list of resource ids)")
+AWAY = ("absence only: who or what is unavailable: \"staff:<id>\" or \"resource:<id>\", or the name of a new staff "
+        "member or resource of this plan (\"Tom\"); never the reason (sick, closed)")
 GENERIC = {"customer", "when", "who", "type", "appointment", "time", "rule"}   # what the model's question replaces
 CHANGES = ("edit_staff", "edit_resource", "edit_service", "edit_customer", "remove_staff", "remove_resource",
            "remove_service")
@@ -60,6 +62,8 @@ the latest words winning. When the new message is a new request, set continues f
   "12:00", rooms ["Chair 3"], roles ["hygienist"]}. A name the business has is never new: use its id.
 - A person the owner names who isn't on the staff (and isn't a customer) is new staff ("Tom is sick" with no Tom:
   new staff Tom; "Mia is Maria" means Mia is the staff member Maria: use Maria's id, never new).
+- An absence names who or what is unavailable in away ("staff:<id>", "resource:<id>", or the name of someone or
+  something new in this plan, e.g. "Tom"), never the reason; staff is only for a booking or a move.
 - What to do uses ids, or the name of something new in this plan: staff "nora" when Nora is new staff, type
   "whitening" when whitening is a new service, rooms of a new service as resource ids or new resources' names.
 - changes: edits or removals of what exists (a new email or name for a staff member, a role added or removed, a
@@ -108,7 +112,8 @@ def schema(ctx: Dict[str, Any]) -> Dict[str, Any]:
         "customer": ids([c["id"] for c in ctx.get("customers", [])] + ["new"]),
         "new_customer_name": text, "new_customer_email": text,
         "appointment": ids(a["id"] for a in ctx.get("appointments", [])),
-        "type": text, "staff": text, "same_as_last": {"type": "boolean"}, "away": text,
+        "type": text, "staff": text, "same_as_last": {"type": "boolean"},
+        "away": {"type": "string", "description": AWAY},
         "from_day": days, "to_day": days,
         "day_part": {"type": "string", "enum": ["any", "morning", "afternoon", "evening"]},
         "earliest_time": text, "latest_time": text,
@@ -472,6 +477,8 @@ def request(ctx: Dict[str, Any], plan: Dict[str, Any], said: str) -> Dict[str, A
                 ck.appointment(kind, cust, req)
     if kind == "absence":
         away = (plan.get("away") or "").strip()
+        if not (ck.staff_ref(away.removeprefix("staff:")) != (None, None) or ck.room(away.removeprefix("resource:"))):
+            away = (plan.get("staff") or "").strip()       # who is away, in the field for who (the reason in away)
         sid, si = ck.staff_ref(away.removeprefix("staff:"))
         rid = away.removeprefix("resource:") if away.startswith("resource:") else ck.room(away)
         if away.startswith("resource:") and rid in {r["id"] for r in ctx.get("resources", [])}:
