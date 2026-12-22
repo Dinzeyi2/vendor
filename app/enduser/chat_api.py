@@ -833,17 +833,16 @@ def _save_service(bid: uuid.UUID, prop: Dict[str, Any]) -> Optional[Tuple[Any, A
     have = rs["rules"] if rs else []
     _db(store.set_hours, bid, S.check_hours(hours_ids(ops[-1]["hours"], rooms), {r["id"] for r in rooms}))
     new = _service_rules(ops, have)
-    if new:
-        _db(store.save_rule_set, bid, have + new, " ".join(f"{t}: done by " + " and ".join(r)
-                                                           for o in ops for t, r in
-                                                           (o.get("roles_by_type") or {}).items() if r))
-    return was, rs
+    saved = _db(store.save_rule_set, bid, have + new, " ".join(f"{t}: done by " + " and ".join(r)
+                                                               for o in ops for t, r in
+                                                               (o.get("roles_by_type") or {}).items() if r))         if new else None
+    return was, rs, saved
 
 
 def _unsave_service(bid: uuid.UUID, saved: Optional[Tuple[Any, Any]]) -> None:
     if saved is None:
         return
-    was, rs = saved
+    was, rs, _ = saved
     rooms = _db(store.list_items, "rooms", bid)
     _db(store.set_hours, bid, S.check_hours(was, {r["id"] for r in rooms}))
     now = _db(store.rule_set, bid)
@@ -1602,6 +1601,8 @@ def confirm_proposal(bid: uuid.UUID, pid: uuid.UUID, option: int = 0,
         _undo_setup(bid, created)
         raise
     token = _NEW_RULES.set({"op": new, "saved": None}) if new is not None else None
+    if token is None and service is not None and service[2] is not None:   # the week booked follows the rules the
+        token = _NEW_RULES.set({"op": {"rules": service[2]["rules"]}, "saved": service[2]})   # new service brought
     try:
         if prop["kind"] == "setup":
             out: Dict[str, Any] = _confirm_setup(bid, p, prop)
@@ -1867,8 +1868,9 @@ def commit(bid: uuid.UUID, setup, pid: Optional[uuid.UUID], *, day: str, base: O
         raise AppError(409, "used", "this request was already confirmed")
     rid = cur["rule_set_id"]
     new = _NEW_RULES.get()
-    if new is not None and new.get("saved") is None:      # the rules said with the request: this week follows them
-        new["saved"] = _db(store.save_rule_set, bid, new["op"]["rules"], new["op"].get("text") or None)
+    if new is not None:                                   # the rules said with the request: this week follows them
+        if new.get("saved") is None:
+            new["saved"] = _db(store.save_rule_set, bid, new["op"]["rules"], new["op"].get("text") or None)
         rid = new["saved"]["id"]
     saved = [_db(store.save_appointment, bid, a) for a in saves]
     new_rows = rows + [r for s in new_slots for r in P.rows_for(p, s["id"], assign[s["id"]])]

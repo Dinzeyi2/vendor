@@ -34,7 +34,7 @@ def test_a_question_reads_as_one_plain_question(fake, cal, monkeypatch):  # noqa
     assert m["sms"].startswith("Done.") and "1) " not in m["sms"], m["sms"]
     m, _ = send(h, monkeypatch, "Zoe is off on Wednesday",
                 says(kind="absence", unavailable_words="Zoe", from_day="2026-03-04", to_day="2026-03-04"))
-    assert m["sms"] == m["text"] + "\nReply YES or NO" and m["text"] == "Zoe isn't on your staff yet. Add them as new staff?", m
+    assert m["text"] == "What does Zoe do: dentist or hygienist?" and m["sms"] == m["text"], m   # one plain question
 
 
 def test_a_long_message_is_cut_to_fit_and_keeps_its_replies():

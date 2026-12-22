@@ -459,6 +459,11 @@ def request(ctx: Dict[str, Any], plan: Dict[str, Any], said: str) -> Dict[str, A
     rules = " ".join((plan.get("rules") or "").split()).strip()
     if kind == "rule" and not rules:
         ck.ask("rule", "Which rule should be added or changed?")
+    if kind in ("move", "cancel") and not plan.get("customer") and not plan.get("new_customer_name"):
+        a = next((x for x in ctx.get("appointments", []) if x["id"] == plan.get("appointment")), None)
+        if a:                                     # "actually make it 4pm": the appointment named is theirs
+            plan = {**plan, "customer": a["customer"]}
+            ck.plan = plan
     if kind in ("add", "move", "cancel"):
         cust = ck.customer(kind, req)
         if cust:

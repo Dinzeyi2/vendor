@@ -66,6 +66,8 @@ def test_the_whitening_message_is_one_plan_and_one_yes_does_it_all(fake, cal, mo
     assert (w["days"], w["from"], w["to"], w["length_minutes"], w["room_ids"]) == (
         ["MO", "TU", "WE", "TH", "FR"], "09:00", "12:00", 60, [rooms["Chair 3"]["id"]]), w
     assert "Every whitening needs 1 hygienist" in [r["words"] for r in client.get("/app/v1/rules", headers=h).json()["rules"]]
+    fut = client.get("/app/v1/future", headers=h).json()                # the booked week follows the new rules
+    assert all(w["up_to_date"] for w in fut["weeks"]), fut
     got = client.get("/app/v1/appointments", headers=h, params={"from": "2026-03-05", "to": "2026-03-05"}).json()
     [dan] = [a for a in got["appointments"] if a["customers"][0]["email"] == DANIEL]
     assert (dan["type"], dan["start"], dan["staff"], dan["room_id"]) == (

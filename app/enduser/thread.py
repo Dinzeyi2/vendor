@@ -376,10 +376,10 @@ def _request(bid: uuid.UUID, text: str, open_, p, force: bool = False):
     conversation = _history(ctx, msgs) + [f"Owner: {text}"]
     so_far = ((p or {}).get("result") or {}).get("plan") if p is not None else None
     got = None
-    for i in range(2):                          # one bad reading never kills the thread: once more, then sorry
-        try:
-            got = CA.run_plan(bid, conversation, so_far, ctx=ctx, setup=setup, count=i == 0)
-            break
+    for i, said in enumerate([conversation, conversation[-1:]]):   # one bad reading never kills the thread: the new
+        try:                                                        # message alone once more (what the model
+            got = CA.run_plan(bid, said, so_far, ctx=ctx, setup=setup, count=i == 0)   # refused may be earlier),
+            break                                                   # then sorry
         except AppError as exc:
             if exc.code != "translator_unavailable":
                 raise
