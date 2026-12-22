@@ -332,7 +332,8 @@ def test_the_evaluation_sets_expected_blocks_are_valid():
         if c["category"] == "appointments":         # appointment requests (step C): the ids they expect exist
             want = c["expect"].get("request", {})
             ids = {"appointment": {a["id"] for a in ctx["appointments"]}, "staff": {p["id"] for p in ctx["staff"]},
-                   "type": {t["type"] for t in ctx["types"]}, "resource": {r["id"] for r in ctx.get("resources", [])}}
+                   "type": {t["type"] for t in ctx["types"]} | set(c["expect"].get("new_types", [])),   # new in the plan
+                   "resource": {r["id"] for r in ctx.get("resources", [])}}
             for k, allowed in ids.items():
                 assert k not in want or want[k] in allowed, (c["id"], k)
             cust = want.get("customer")

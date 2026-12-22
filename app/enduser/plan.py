@@ -86,8 +86,8 @@ appointment: continues false. "her" or "it" with nobody or nothing talked about:
 - Dates come only from the calendar list (never compute them). from_day/to_day: the days the request is about
   (for a move: the new day). "Next week" or "the week after X" is that whole week, Monday to Sunday;
   "in two weeks" is the one day two weeks from today. A weekday
-  ("on Thursday", "no, Friday") is the next one from today, whatever day the conversation talked about; don't ask
-  whether it means every week. A time like "4pm" is earliest_time only. day_part and earliest_time/latest_time (HH:MM) narrow the time of day: morning =
+  ("on Thursday", "no, Friday") is the next one after today (said on a Thursday, "on Thursday" is next week's; today
+  is "today"), whatever day the conversation talked about; don't ask whether it means every week. A time like "4pm" is earliest_time only. day_part and earliest_time/latest_time (HH:MM) narrow the time of day: morning =
   before 12:00, afternoon = 12:00-17:00, evening = from 17:00.
 - Leave anything unknown empty ("" or []); never guess a role, a length, hours, an email or a date.
 - missing: a short question only for something needed that nobody said and that the plan's fields can't hold (two
@@ -541,7 +541,11 @@ def request(ctx: Dict[str, Any], plan: Dict[str, Any], said: str) -> Dict[str, A
     if setup:
         req["setup"] = setup
     elif kind == "setup" and not rules and not ck.questions and not plan.get("missing"):
-        return {"status": "cant", "request": req, "questions": [], "message": "Nothing to change."}
+        who = C._clean_name(plan.get("new_customer_name") or "")
+        if who:                                   # "Zed's new email is ..." with no Zed: who is that?
+            ck.ask(who, f"{who} isn't on your staff or one of your customers. Who is {who}?")
+        else:
+            return {"status": "cant", "request": req, "questions": [], "message": "Nothing to change."}
     if rules and kind != "rule":
         req["also_rules"] = rules[:2000]
     if kind == "rule":

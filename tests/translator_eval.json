@@ -3016,7 +3016,7 @@
    "text": "Zed's new email is mpakaobed90+test31@gmail.com",
    "expect": {
     "status": "needs_answers",
-    "asks_about": "what does zed do"
+    "asks_about": "zed"
    }
   },
   {
@@ -5021,7 +5021,10 @@
      "from_day": "2026-12-10",
      "to_day": "2026-12-10",
      "part": "morning"
-    }
+    },
+    "new_types": [
+     "whitening"
+    ]
    }
   },
   {
