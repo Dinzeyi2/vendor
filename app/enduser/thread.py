@@ -1,4 +1,4 @@
-"""The owner's conversation with Cognex as one thread, read the way a text thread is read (SMS later).
+"""The owner's conversation with Cognex as one thread, read the way a text thread is read (texts too: sms.py).
 
     POST   /app/v1/thread {text}     the owner's message -> Cognex's reply (and the request behind it)
     GET    /app/v1/thread            the messages, newest last (?before=<seq> for older ones)
@@ -64,6 +64,7 @@ def _norm(t: str) -> str:
 def _public(m: Dict[str, Any]) -> Dict[str, Any]:
     return {"id": str(m["id"]), "seq": m["seq"], "role": m["role"], "text": m["text"], "buttons": m["buttons"],
             **({"sms": sms(m["text"], m["buttons"])} if m["role"] == "cognex" else {}),
+            **({"via": "sms"} if (m.get("data") or {}).get("via") == "sms" else {}),
             "open": m["state"] == "open", "created_at": m["created_at"].isoformat(),
             **({"proposal_id": str(m["proposal_id"])} if m.get("proposal_id") else {})}
 
@@ -611,6 +612,8 @@ def sync_quietly(bid: uuid.UUID, force: bool = False) -> None:
         sync(bid, force)
     except Exception:  # noqa: BLE001 - the thread still answers; the next tick posts what is missing
         log.exception("posting needs-you items failed for %s", bid)
+    from app.enduser import sms                     # what was posted is texted to a linked phone
+    sms.flush_quietly(bid)
 
 
 def _again(bid: uuid.UUID, m: Dict[str, Any], text: str):

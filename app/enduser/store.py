@@ -413,9 +413,10 @@ def item_messages(business_id: uuid.UUID) -> List[Dict[str, Any]]:
 
 
 def thread_businesses() -> List[uuid.UUID]:
-    """The businesses whose owner has used the thread (needs-you items are posted into theirs)."""
+    """The businesses whose owner has used the thread or linked a phone (needs-you items are posted into theirs)."""
     with db.pool().connection() as conn:
-        return [r[0] for r in conn.execute("SELECT DISTINCT business_id FROM app_thread WHERE role = 'owner'")]
+        return [r[0] for r in conn.execute("SELECT DISTINCT business_id FROM app_thread WHERE role = 'owner' UNION "
+                                           "SELECT business_id FROM app_phones WHERE verified_at IS NOT NULL")]
 
 
 def update_message(business_id: uuid.UUID, mid: uuid.UUID, **fields) -> None:

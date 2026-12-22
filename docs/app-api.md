@@ -557,6 +557,38 @@ so none can be confirmed any more; what needs the owner is posted again on the n
 What the model reads: the business's types, staff, resources, known customers by name (a customer's email only
 when the owner's own words contain it), upcoming appointments, and the text. Nothing else is sent anywhere.
 
+### Texting Breachs (the same thread by SMS)
+
+The owner can also text Breachs. It is the same conversation: a text is a message in the thread (shown with
+`"via": "sms"`), read exactly like one typed in the app, and Breachs's reply is texted back in its short form (the
+`sms` field). What Breachs writes first (needs-you items) is texted too. Replies to messages typed in the app stay in
+the app.
+
+A settings screen links the owner's mobile:
+
+```
+GET    /app/v1/phone                 -> {"phone": "+14155550100" | null, "verified": bool, "opted_out": bool,
+                                         "code_pending": bool, "breachs_number": "+1...", "texts_today": {"sent", "limit", "day"}}
+PUT    /app/v1/phone {"phone": "+1 415 555 0100"}   -> the same, plus "code_sent": true, "expires_in": 600
+POST   /app/v1/phone/verify {"code": "123456"}      -> the same, "verified": true
+DELETE /app/v1/phone                 -> {"unlinked": true}
+```
+
+1. The owner types their mobile (with its country code; a US/Canada business may leave out +1). Breachs texts it a
+   6-digit code (valid 10 minutes, 5 tries, 5 codes a day, one every 30 seconds).
+2. The owner types the code; the phone is linked and gets a "this phone is linked" text. Show `breachs_number`: the
+   number to text.
+
+Errors: `bad_phone` (400, write it with its country code), `phone_taken` (409, linked to another account),
+`phone_opted_out` (409, that phone texted STOP: text START to `breachs_number` first), `too_many_codes` / `wait` /
+`too_many_tries` (429), `bad_code` / `code_expired` / `no_code` (400), `sms_limit` (429), `sms_failed` (502),
+`sms_not_configured` (503: texting is not set up on this server; hide the screen).
+
+By text: YES / NO / a number answer like the buttons; DETAILS gives the full preview. STOP (or CANCEL, END, QUIT,
+UNSUBSCRIBE) stops every text until START; HELP says who we are. `opted_out` shows it: say "You texted STOP. Text
+START to <breachs_number> to turn texts back on." Texts per day are limited (`texts_today`); the last one says so, and
+the conversation keeps working in the app.
+
 ## 7. Absences
 
 Staff away and resources unavailable, from today on (`kind`: `staff` or `resource`; `name` is what the owner

@@ -760,6 +760,51 @@ ALTER TABLE app_week_status ADD COLUMN fixes JSONB NOT NULL DEFAULT '[]';
 """
 
 
+V28_ENDUSER_SMS = """
+-- End-user app: texting Breachs. The owner links one mobile (E.164) with a 6-digit code we text (only its hash is
+-- kept, with its expiry and tries); only a verified phone can text, and a phone is linked to one business at most.
+-- opted_out: the phone said STOP (nothing is texted until START). texted_seq: the last thread message handled for
+-- texting (replies to texts and needs-you items are texted, messages before the link never). Texts sent per
+-- business per day against a limit (sms_daily_limit, NULL = APP_SMS_DAILY_LIMIT or 50). Inbound texts are kept by
+-- Twilio's message id (a repeat is ignored) until read; strangers: numbers told once that they aren't linked
+-- (only a hash of the number).
+ALTER TABLE app_businesses ADD COLUMN sms_daily_limit INTEGER CHECK (sms_daily_limit >= 0);
+CREATE TABLE app_phones (
+    business_id  UUID PRIMARY KEY REFERENCES app_businesses (id) ON DELETE CASCADE,
+    phone        TEXT NOT NULL,
+    verified_at  TIMESTAMPTZ,
+    code_hash    TEXT,
+    code_expires TIMESTAMPTZ,
+    code_tries   INTEGER NOT NULL DEFAULT 0,
+    codes_day    DATE,
+    codes_sent   INTEGER NOT NULL DEFAULT 0,
+    code_sent_at TIMESTAMPTZ,
+    opted_out    BOOLEAN NOT NULL DEFAULT false,
+    texted_seq   BIGINT NOT NULL DEFAULT 0,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX app_phones_linked ON app_phones (phone) WHERE verified_at IS NOT NULL;
+CREATE TABLE app_sms_usage (
+    business_id UUID NOT NULL REFERENCES app_businesses (id) ON DELETE CASCADE,
+    day         DATE NOT NULL,
+    sent        INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (business_id, day)
+);
+CREATE TABLE app_sms_inbound (
+    sid         TEXT PRIMARY KEY,
+    business_id UUID NOT NULL REFERENCES app_businesses (id) ON DELETE CASCADE,
+    body        TEXT,
+    state       TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'working', 'done')),
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX app_sms_inbound_pending ON app_sms_inbound (business_id, created_at) WHERE state <> 'done';
+CREATE TABLE app_sms_strangers (
+    phone_hash TEXT PRIMARY KEY,
+    told_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+"""
+
+
 V16_ENDUSER_BUSINESS_NAME = """
 -- End-user app: the business name the owner sets (at sign-up or later; until then "<name>'s business",
 -- name_set false), the calendar names we last wrote (renamed in Google when the business is renamed), and a
@@ -799,6 +844,7 @@ MIGRATIONS: List[Tuple[int, str, str]] = [
     (25, "enduser_hand_edits", V25_ENDUSER_HAND_EDITS),
     (26, "enduser_thread", V26_ENDUSER_THREAD),
     (27, "enduser_week_fixes", V27_ENDUSER_WEEK_FIXES),
+    (28, "enduser_sms", V28_ENDUSER_SMS),
 ]
 
 

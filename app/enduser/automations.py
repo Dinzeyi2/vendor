@@ -1261,6 +1261,11 @@ def tick() -> Dict[str, Any]:
                     log.exception("automations failed for %s", bid)
                     out[str(bid)] = "error"
             _post_items(store.thread_businesses())
+            from app.enduser import sms
+            try:
+                sms.recover()                    # texts whose reading never finished (a restart)
+            except Exception:  # noqa: BLE001
+                log.exception("texts: recovering failed")
         finally:
             conn.execute("SELECT pg_advisory_unlock(727302)")
     return out
