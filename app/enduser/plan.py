@@ -52,8 +52,8 @@ appointment: continues false. "her" or "it" with nobody or nothing talked about:
 
 ## The plan: everything it mentions, and what to do
 - kind: the one thing to do: add (book an appointment), move, cancel, absence (someone or something is unavailable:
-  sick, away, closed, in the shop), rule (only rules for every week), setup (only changes to the business: staff,
-  resources, services, a customer's details), other (nothing Breachs does).
+  sick, away, closed, in the shop), rule (only rules for every week: adding, changing or dropping one), setup
+  (only changes to the business: staff, resources, services, a customer's details), other (nothing Breachs does).
 - Everything the owner mentions that the business doesn't have yet is part of the plan, with what the owner said
   about it: new_staff (name, roles, email or no_email), new_resources (rooms, chairs, cars, machines...: name,
   type, location), new_services (a new kind of appointment: name, minutes, days, from, to, rooms, roles), a new
@@ -62,8 +62,13 @@ appointment: continues false. "her" or "it" with nobody or nothing talked about:
   new staff {name "Nora", roles ["hygienist"], email X}; "we now offer teeth whitening, 60 minutes, weekdays 9 to
   12, in Chair 3, done by a hygienist" is a new service {name "whitening", minutes 60, days MO-FR, from "09:00", to
   "12:00", rooms ["Chair 3"], roles ["hygienist"]}. A name the business has is never new: use its id.
-- A person the owner names who isn't on the staff (and isn't a customer) is new staff ("Tom is sick" with no Tom:
-  new staff Tom; "Mia is Maria" means Mia is the staff member Maria: use Maria's id, never new).
+- Every person the owner names anywhere in the conversation (the rules included) who isn't on the staff and isn't a
+  customer is new staff ("Tom is sick" with no Tom: new staff Tom; "Mia is Maria" means Mia is the staff member
+  Maria: use Maria's id, never new).
+- A customer the business doesn't have: customer "new" with their name in new_customer_name, for a move or a cancel
+  too (Breachs then says nothing of theirs is booked).
+- Who does a service ("cleanings are now done by dentists") is a change: edit_service of that service with roles
+  and role_change "replace" (never a rule).
 - An absence names who or what is unavailable in away ("staff:<id>", "resource:<id>", or the name of someone or
   something new in this plan, e.g. "Tom"), never the reason; staff is only for a booking or a move.
 - What to do uses ids, or the name of something new in this plan: staff "nora" when Nora is new staff, type
@@ -463,9 +468,10 @@ def request(ctx: Dict[str, Any], plan: Dict[str, Any], said: str) -> Dict[str, A
     adds = ck.staff_ops + ck.res_ops + ([ck.hours_op] if ck.hours_op else [])
     if kind == "other" and (adds or changes):
         kind = req["kind"] = "setup"
+    if kind == "other" and (plan.get("cant") or "").strip():
+        return {"status": "cant", "request": {"kind": "other"}, "questions": [], "message": plan["cant"].strip()}
     if kind == "other":
         return {"status": "not_understood", "request": {"kind": "other"}, "questions": [], "message": (
-            (plan.get("cant") or "").strip() + " " if (plan.get("cant") or "").strip() else "") + (
             "I can book, move or cancel an appointment, note that someone or something is unavailable, add or "
             "change your staff, services and resources, or add, change or drop a rule. Try e.g. \"book Anna for "
             "a cleaning next Tuesday afternoon\".")}

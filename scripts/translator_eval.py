@@ -124,7 +124,8 @@ def judge_appt(case: dict, res: dict, context: dict) -> dict:
                        for q in res.get("questions", []))
     invalid = []
     ids = {"customer": {c["id"] for c in context["customers"]}, "appointment": {a["id"] for a in context["appointments"]},
-           "staff": {p["id"] for p in context["staff"]}, "type": {t["type"] for t in context["types"]},
+           "staff": {p["id"] for p in context["staff"]}, "type": {t["type"] for t in context["types"]} |
+           {h["type"] for o in req.get("setup") or [] if o.get("op") == "hours" for h in o.get("hours", [])},
            "resource": {r["id"] for r in context.get("resources", [])}}
     for k, allowed in ids.items():
         v = req.get(k)

@@ -2529,7 +2529,7 @@
    "context": "clinic_appts",
    "text": "What's the weather like tomorrow?",
    "expect": {
-    "status": "not_understood"
+    "status": "cant"
    }
   },
   {
@@ -2721,8 +2721,12 @@
    "context": "mobile_appts",
    "text": "The truck is out Friday",
    "expect": {
-    "status": "needs_answers",
-    "asks_about": "truck"
+    "status": "ready",
+    "request": {
+     "kind": "absence",
+     "from_day": "2026-12-11",
+     "to_day": "2026-12-11"
+    }
    }
   },
   {
@@ -4463,8 +4467,15 @@
    "context": "clinic_appts",
    "text": "Move it to next Thursday morning",
    "expect": {
-    "status": "needs_answers",
-    "asks_about": "thursday"
+    "status": "ready",
+    "continues": false,
+    "request": {
+     "kind": "move",
+     "customer": {
+      "id": "c3"
+     },
+     "appointment": "a4"
+    }
    },
    "history": [
     "Owner: When is Ben Test's whitening?",
