@@ -25,12 +25,9 @@ def before_the_week(monkeypatch):
 
 
 def says(**kw):
-    out = {"kind": "add", "type": "", "customer": "", "customer_words": "", "new_customer_name": "",
-           "new_customer_email": "", "appointment": "", "from_day": "", "to_day": "", "day_part": "any",
-           "earliest_time": "", "latest_time": "", "staff": "", "staff_words": "", "same_as_last": False,
-           "questions": []}
-    out.update(kw)
-    return out
+    """What the model makes of a message, by the request's fields: the plan it returns (tests/plan_fake.py)."""
+    from plan_fake import Says
+    return Says({"kind": "add", **kw})
 
 
 def chat(h, monkeypatch, text, *answers):
@@ -87,37 +84,35 @@ def test_a_new_customer_without_an_email_is_asked_for_it(fake, cal, monkeypatch)
                from_day="2026-03-04", to_day="2026-03-04")
     out = chat(h, monkeypatch, "book Zoe for a cleaning on Wednesday", raw)
     assert out["status"] == "needs_answers"
-    q = out["questions"][0]
-    assert q["question"] == "Zoe isn't one of your customers yet. Add them as a new customer?", q
-    assert q["options"] == [] and q["yes_no"]
-    model_says(monkeypatch, raw)
-    out = CC.answer(h, out["proposal_id"], [{"question_id": q["id"], "answer": "A customer"}]).json()
-    q = out["questions"][0]
+    [q] = out["questions"]                               # only what is missing: her email
     assert q["question"] == "What is Zoe's email address? (The invite goes there.)", q
-    model_says(monkeypatch, raw)
+    model_says(monkeypatch, says(**{**raw.kw, "new_customer_email": ZOE, "continues": True}))
     r = CC.answer(h, out["proposal_id"], [{"question_id": q["id"], "answer": ZOE}])
     assert r.status_code == 200, r.text
     ready = r.json()
     assert ready["status"] == "ready" and f"Zoe <{ZOE}> (invite)" in ready["words"], ready
 
 
-def test_a_name_two_customers_share_is_asked_whatever_the_model_guessed(fake, cal, monkeypatch):  # noqa: F811
+def test_a_name_two_customers_share_is_the_models_question_and_its_pick_is_used(fake, cal, monkeypatch):  # noqa: F811
+    """The model reads the names: two Annas is its one question; the customer it then picks is the one booked."""
     h, _, rooms = clinic(fake, cal, monkeypatch)
     book(h, rooms, "2026-03-02T13:00", "2026-03-02T13:45", ANNA, "Anna Test")
     book(h, rooms, "2026-03-02T14:00", "2026-03-02T14:45", BEN, "Anna Berg")
-    raw = says(type="cleaning", customer="c2", customer_words="Anna", from_day="2026-03-05", to_day="2026-03-05")
+    raw = says(type="cleaning", from_day="2026-03-05", to_day="2026-03-05",
+               questions=[{"about": "Anna", "question": "Which Anna: Anna Test or Anna Berg?"}])
     out = chat(h, monkeypatch, "book Anna for a cleaning on Thursday", raw)
     assert out["status"] == "needs_answers"
-    q = out["questions"][0]
-    assert q["question"] == "Which Anna?" and q["options"] == [f"Anna Berg <{BEN}>", f"Anna Test <{ANNA}>"], q
-    model_says(monkeypatch, raw)
+    [q] = out["questions"]
+    assert q["question"] == "Which Anna: Anna Test or Anna Berg?", q
+    model_says(monkeypatch, says(type="cleaning", customer_words="Anna Test", from_day="2026-03-05",
+                                 to_day="2026-03-05", continues=True))
     r = CC.answer(h, out["proposal_id"], [{"question_id": q["id"], "answer": "Anna Test"}])
     assert r.json()["status"] == "ready" and r.json()["words"].startswith("Book Anna Test for a cleaning"), r.json()
 
 
 def test_same_as_last_time_when_that_person_is_out(fake, cal, monkeypatch):  # noqa: F811
     h, staff, rooms = two_hygienists(fake, cal, monkeypatch)
-    first = chat(h, monkeypatch, "book Anna with Mia on Monday",
+    first = chat(h, monkeypatch, f"book Anna Test ({ANNA}) with Mia on Monday",
                  says(type="cleaning", customer="new", customer_words="Anna Test", new_customer_name="Anna Test",
                       new_customer_email=ANNA, from_day="2026-03-02", to_day="2026-03-02", staff="mia", staff_words="Mia"))
     assert first["options"][0]["staff"] == ["Mia"]
@@ -320,16 +315,20 @@ def test_the_day_a_request_names_is_computed_not_left_to_the_model():
     assert said_day("next Thursday", thu) == (date(2026, 12, 17), None)
 
 
-def test_next_weekday_still_this_week_is_asked_and_the_answer_settles_it(fake, cal, monkeypatch):  # noqa: F811
+def test_the_models_own_question_is_asked_when_nothing_else_is_missing(fake, cal, monkeypatch):  # noqa: F811
+    """"next Wednesday" while Wednesday is still this week: two readings, the model's one question; the answer
+    read with the conversation settles it."""
     monkeypatch.setattr(P, "now_local", lambda tz: datetime(2026, 3, 1, 8, 0))   # Sunday 1 March
     h, _, _ = clinic(fake, cal, monkeypatch)
+    text = f"book Anna Test ({ANNA}) for a cleaning next Wednesday"
     raw = says(type="cleaning", customer="new", customer_words="Anna Test", new_customer_name="Anna Test",
-               new_customer_email=ANNA, from_day="2026-03-11", to_day="2026-03-11")
-    out = chat(h, monkeypatch, "book Anna Test for a cleaning next Wednesday", raw)
+               new_customer_email=ANNA, questions=[{"about": "next Wednesday", "question": "Wed 4 Mar or Wed 11 Mar?"}])
+    out = chat(h, monkeypatch, text, raw)
     assert out["status"] == "needs_answers"
     [q] = out["questions"]
-    assert q["question"] == "Wed 4 Mar or Wed 11 Mar?" and q["options"] == ["Wed 4 Mar", "Wed 11 Mar"], q
-    model_says(monkeypatch, raw)
+    assert q["question"] == "Wed 4 Mar or Wed 11 Mar?", q
+    model_says(monkeypatch, says(**{**raw.kw, "questions": [], "from_day": "2026-03-04", "to_day": "2026-03-04",
+                                    "continues": True}))
     r = CC.answer(h, out["proposal_id"], [{"question_id": q["id"], "answer": "Wed 4 Mar"}])
     assert r.json()["status"] == "ready" and "Wed 4 Mar" in r.json()["words"], r.json()
 

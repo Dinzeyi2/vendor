@@ -23,6 +23,7 @@ from app.scheduling import translate as T
 TIMEOUT_S = 40.0
 HISTORY = 16
 KINDS = ("add", "move", "cancel", "absence", "setup", "rule", "other")
+GENERIC = {"customer", "when", "who", "type", "appointment", "time", "rule"}   # what the model's question replaces
 CHANGES = ("edit_staff", "edit_resource", "edit_service", "edit_customer", "remove_staff", "remove_resource",
            "remove_service")
 
@@ -82,7 +83,7 @@ def _days(ctx: Dict[str, Any]) -> List[str]:
 def schema(ctx: Dict[str, Any]) -> Dict[str, Any]:
     text = {"type": "string"}
     ids = lambda values: {"type": "string", "enum": list(values) + [""]}   # noqa: E731
-    days = {"type": "string", "enum": _days(ctx) + [""]}
+    days = {"type": "string", "description": "YYYY-MM-DD from the calendar list, or \"\""}
     weekdays = {"type": "array", "items": {"type": "string", "enum": list(C.DAY_IDS)}}
     strs = {"type": "array", "items": text}
     obj = lambda props: {"type": "object", "additionalProperties": False, "properties": props,   # noqa: E731
@@ -322,7 +323,8 @@ class _Checks:
                      [f"{a['type']} {datetime.fromisoformat(a['start']):%a %d %b %H:%M}" for a in mine])
 
     def when(self, kind: str, req: Dict[str, Any]) -> None:
-        d0, d1 = self.plan.get("from_day") or "", self.plan.get("to_day") or ""
+        listed = set(_days(self.ctx))                  # a date only from the dated list (never computed)
+        d0, d1 = [d if d in listed else "" for d in (self.plan.get("from_day") or "", self.plan.get("to_day") or "")]
         if kind == "move" and not d0 and not d1 and req.get("appointment") and (
                 C.HHMM.match((self.plan.get("earliest_time") or "").strip()) or
                 C.HHMM.match((self.plan.get("latest_time") or "").strip())):
@@ -466,8 +468,11 @@ def request(ctx: Dict[str, Any], plan: Dict[str, Any], said: str) -> Dict[str, A
         req["also_rules"] = rules[:2000]
     if kind == "rule":
         req["text"] = rules
-    qs = ck.questions or [C._fact(q.get("about") or "", q["question"], []) for q in plan.get("missing") or []
-                          if (q.get("question") or "").strip()]
+    own = [C._q(q.get("about") or "", q["question"], []) for q in plan.get("missing") or []
+           if (q.get("question") or "").strip()]
+    # the model's own question about what to do ("Which Anna: ...?", "Wed 4 Mar or Wed 11 Mar?") is the better one:
+    # it replaces the generic "Who is the appointment for?" / "Which day?"; the details of something new stay
+    qs = own + [q for q in ck.questions if not own or q["about"] not in GENERIC]
     qs = [{**q, "id": f"q{i + 1}"} for i, q in enumerate(qs)]
     return {"status": "needs_answers" if qs else "ready", "request": req, "questions": qs}
 

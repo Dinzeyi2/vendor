@@ -84,8 +84,11 @@ def cal(monkeypatch, fake):  # noqa: F811
 
 
 def model_says(monkeypatch, *answers):
-    queue = list(answers)
-    monkeypatch.setattr(T, "ask_claude", lambda *a: queue.pop(0))
+    """The model's answers in order: rule blocks (the rules translator) or a request's fields, which become the
+    complete plan the chat model returns (tests/plan_fake.py)."""
+    from plan_fake import Says
+    queue = [Says(dict(x)) if isinstance(x, dict) and "kind" in x and "add" not in x else x for x in answers]
+    monkeypatch.setattr(T, "ask_claude", lambda *a: (lambda x: x(*a) if callable(x) else x)(queue.pop(0)))
 
 
 def blocks(*items, questions=()):

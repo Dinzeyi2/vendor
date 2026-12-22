@@ -37,9 +37,10 @@ def ask(h: Dict[str, str], text: str) -> Result:
     """A new request: what would change, in words, or questions, or why nothing fits."""
     def run():
         bid = _bid(h)
-        ctx, interp, prop = CA._run(bid, text, [])
-        pid = _db(store.new_proposal, bid, "chat", {"text": text, "context": ctx, "answers": []},
-                  {"interpret": interp, "proposal": prop})
+        conversation = [f"Owner: {text}"]
+        interp, prop = CA.run_plan(bid, conversation)
+        pid = _db(store.new_proposal, bid, "chat", {"text": text, "conversation": conversation, "answers": []},
+                  {"interpret": interp, "proposal": prop, "plan": interp.get("plan")})
         return CA._view(pid, interp, prop)
     return _call(run)
 
@@ -60,8 +61,12 @@ def answer(h: Dict[str, str], proposal_id: str, answers: List[Dict[str, str]]) -
             {"question": asked[a["question_id"]]["question"], "answer": a["answer"],
              **({"about": asked[a["question_id"]]["about"]} if asked[a["question_id"]].get("about") else {})}
             for a in answers]
-        _, interp, prop = CA._run(bid, req["text"], req["answers"], req["context"])
-        _db(store.update_proposal, p["id"], req, {"interpret": interp, "proposal": prop})
+        conversation = list(req.get("conversation") or [f"Owner: {req['text']}"])
+        for a in answers:
+            conversation += [f"Breachs: {asked[a['question_id']]['question']}", f"Owner: {a['answer']}"]
+        req["conversation"] = conversation
+        interp, prop = CA.run_plan(bid, conversation, p["result"].get("plan"))
+        _db(store.update_proposal, p["id"], req, {"interpret": interp, "proposal": prop, "plan": interp.get("plan")})
         return CA._view(p["id"], interp, prop)
     return _call(run)
 
