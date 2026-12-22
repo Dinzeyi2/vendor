@@ -46,7 +46,9 @@ owner said in it as one story. When the new message answers a question Breachs a
 plan so far ("actually make it 4pm", "her email is ...", "tom is dentist, but lisa and mia are hygienists",
 "none"), set continues true and return the WHOLE plan as it now stands: the plan so far with this message applied,
 the latest words winning. When the new message is a new request, set continues false and plan only that request
-(use the conversation only to know who or what the words point to: "her", "that one", "same time").
+(use the conversation only to know who or what the words point to: "her", "that one", "same time"). A booking
+already made that the owner changes ("actually make it 4pm" after Breachs said it is booked) is a move of that
+appointment: continues false. "her" or "it" with nobody or nothing talked about: ask who or what (missing).
 
 ## The plan: everything it mentions, and what to do
 - kind: the one thing to do: add (book an appointment), move, cancel, absence (someone or something is unavailable:
@@ -70,11 +72,13 @@ the latest words winning. When the new message is a new request, set continues f
   service's new hours, a resource moved or renamed, a customer's new email or name, removing someone or something).
   target is the id (staff id, resource id, the service's type, the customer id). Leave a field empty when it
   doesn't change.
-- rules: the scheduling rules the owner states for every week, as clear sentences in the business's own names (who
-  may do what, limits, never together, availability...). Apply the conversation's answers in them. Empty when none.
+- rules: the scheduling rules the owner states for every week, one rule per line, as clear sentences in the
+  business's own names (who may do what, limits, never together, availability...). Apply the conversation's answers
+  in them. Empty when none.
 - Emails: only addresses the owner wrote. no_email true when the owner said someone has none ("none", "no email").
 - Dates come only from the calendar list (never compute them). from_day/to_day: the days the request is about
-  (for a move: the new day). day_part and earliest_time/latest_time (HH:MM) narrow the time of day: morning =
+  (for a move: the new day). "Next week" or "the week after X" is that whole week, Monday to Sunday. A weekday
+  ("on Thursday") is the next one; don't ask whether it means every week. A time like "4pm" is earliest_time only. day_part and earliest_time/latest_time (HH:MM) narrow the time of day: morning =
   before 12:00, afternoon = 12:00-17:00, evening = from 17:00.
 - Leave anything unknown empty ("" or []); never guess a role, a length, hours, an email or a date.
 - missing: a short question only for something needed that nobody said and that the plan's fields can't hold (two
@@ -308,7 +312,8 @@ class _Checks:
         if entries:
             first = entries[0]["type"]
             self.hours_op = {"op": "hours", "type": first, "new": True, "hours_was": hours, "hours": hours + entries,
-                             "roles": all_roles[first], "roles_by_type": all_roles, "words": words}
+                             "roles": all_roles[first], **({"roles_by_type": all_roles} if len(entries) > 1 else {}),
+                             "words": words}
 
     # what to do ------------------------------------------------------------------------------------------------
     def customer(self, kind: str, req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -369,6 +374,8 @@ class _Checks:
         part = self.plan.get("day_part") or "any"
         t0, t1 = C.PARTS.get(part, ("00:00", "24:00"))
         e, l_ = (self.plan.get("earliest_time") or "").strip(), (self.plan.get("latest_time") or "").strip()
+        if C.HHMM.match(e) and C.HHMM.match(l_) and l_ <= e:      # "4pm" as both: from 4pm
+            l_ = ""
         if kind == "absence" and C.HHMM.match(e) and not C.HHMM.match(l_):
             t1 = "24:00"
         if kind == "absence" and C.HHMM.match(l_) and not C.HHMM.match(e):
@@ -438,8 +445,8 @@ def _change(ctx: Dict[str, Any], c: Dict[str, Any], said: str) -> Dict[str, Any]
 def request(ctx: Dict[str, Any], plan: Dict[str, Any], said: str) -> Dict[str, Any]:
     """The plan -> the request chat_api works out, or the questions for what is truly missing (all together)."""
     kind = plan.get("kind") if plan.get("kind") in KINDS else "other"
-    if plan.get("cant") and kind == "other":
-        return {"status": "cant", "request": {"kind": "other"}, "questions": [], "message": plan["cant"]}
+    if (plan.get("cant") or "").strip() and kind != "other":
+        return {"status": "cant", "request": {"kind": kind}, "questions": [], "message": plan["cant"].strip()}
     ck = _Checks(ctx, plan, said)
     ck.new_staff()
     ck.new_resources()
@@ -458,10 +465,11 @@ def request(ctx: Dict[str, Any], plan: Dict[str, Any], said: str) -> Dict[str, A
         kind = req["kind"] = "setup"
     if kind == "other":
         return {"status": "not_understood", "request": {"kind": "other"}, "questions": [], "message": (
+            (plan.get("cant") or "").strip() + " " if (plan.get("cant") or "").strip() else "") + (
             "I can book, move or cancel an appointment, note that someone or something is unavailable, add or "
             "change your staff, services and resources, or add, change or drop a rule. Try e.g. \"book Anna for "
             "a cleaning next Tuesday afternoon\".")}
-    rules = " ".join((plan.get("rules") or "").split()).strip()
+    rules = "\n".join(" ".join(x.split()) for x in (plan.get("rules") or "").splitlines() if x.strip())
     if kind == "rule" and not rules:
         ck.ask("rule", "Which rule should be added or changed?")
     if kind in ("move", "cancel") and not plan.get("customer") and not plan.get("new_customer_name"):
@@ -518,7 +526,7 @@ def request(ctx: Dict[str, Any], plan: Dict[str, Any], said: str) -> Dict[str, A
     setup = adds + changes
     if setup:
         req["setup"] = setup
-    elif kind == "setup" and not rules and not ck.questions:
+    elif kind == "setup" and not rules and not ck.questions and not plan.get("missing"):
         return {"status": "cant", "request": req, "questions": [], "message": "Nothing to change."}
     if rules and kind != "rule":
         req["also_rules"] = rules[:2000]

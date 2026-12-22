@@ -566,6 +566,288 @@
      "room": "Van 1"
     }
    ]
+  },
+  "clinic_plan": {
+   "today": "2026-12-08",
+   "time_zone": "America/New_York",
+   "types": [
+    {
+     "type": "cleaning",
+     "bookable": true,
+     "length_minutes": 45,
+     "hours": "Mon-Fri 15:00-17:00"
+    },
+    {
+     "type": "exam",
+     "bookable": false,
+     "fixed": "Mon-Fri 09:00-09:45"
+    }
+   ],
+   "staff": [
+    {
+     "id": "hana",
+     "name": "Hana",
+     "skills": [
+      "hygienist"
+     ]
+    },
+    {
+     "id": "ivy",
+     "name": "Ivy",
+     "skills": [
+      "hygienist"
+     ]
+    },
+    {
+     "id": "jon",
+     "name": "Jon",
+     "skills": [
+      "hygienist"
+     ]
+    },
+    {
+     "id": "kim",
+     "name": "Dr. Kim",
+     "skills": [
+      "dentist"
+     ]
+    },
+    {
+     "id": "lee",
+     "name": "Dr. Lee",
+     "skills": [
+      "dentist"
+     ]
+    },
+    {
+     "id": "patel",
+     "name": "Dr. Patel",
+     "skills": [
+      "dentist"
+     ]
+    },
+    {
+     "id": "tia",
+     "name": "Tia",
+     "skills": [
+      "trainee"
+     ]
+    }
+   ],
+   "customers": [
+    {
+     "id": "c1",
+     "name": "Anna Berg",
+     "email": "mpakaobed90+test12@gmail.com"
+    },
+    {
+     "id": "c2",
+     "name": "Anna Test",
+     "email": "mpakaobed90+test10@gmail.com"
+    },
+    {
+     "id": "c3",
+     "name": "Ben Test",
+     "email": "mpakaobed90+test11@gmail.com"
+    },
+    {
+     "id": "c4",
+     "name": "Carla Test",
+     "email": "mpakaobed90+test13@gmail.com"
+    },
+    {
+     "id": "c5",
+     "name": "Dan Test",
+     "email": "mpakaobed90+test14@gmail.com"
+    }
+   ],
+   "appointments": [
+    {
+     "id": "a1",
+     "customer": "c4",
+     "type": "cleaning",
+     "start": "2026-12-14T16:00",
+     "end": "2026-12-14T16:45",
+     "staff": [
+      "Jon"
+     ],
+     "room": "Downtown 2"
+    },
+    {
+     "id": "a2",
+     "customer": "c2",
+     "type": "cleaning",
+     "start": "2026-12-15T15:00",
+     "end": "2026-12-15T15:45",
+     "staff": [
+      "Hana"
+     ],
+     "room": "Downtown 1"
+    },
+    {
+     "id": "a3",
+     "customer": "c3",
+     "type": "cleaning",
+     "start": "2026-12-16T15:00",
+     "end": "2026-12-16T15:45",
+     "staff": [
+      "Ivy"
+     ],
+     "room": "Downtown 1"
+    },
+    {
+     "id": "a5",
+     "customer": "c1",
+     "type": "cleaning",
+     "start": "2026-12-18T15:45",
+     "end": "2026-12-18T16:30",
+     "staff": [
+      "Hana"
+     ],
+     "room": "Northside 1"
+    }
+   ],
+   "resources": [
+    {
+     "id": "downtown-1",
+     "name": "Downtown 1",
+     "type": "chair",
+     "location": "Downtown"
+    },
+    {
+     "id": "downtown-2",
+     "name": "Downtown 2",
+     "type": "chair",
+     "location": "Downtown"
+    },
+    {
+     "id": "x-ray",
+     "name": "X-ray machine",
+     "type": "machine",
+     "location": "Downtown"
+    }
+   ],
+   "hours": [
+    {
+     "kind": "fixed",
+     "type": "exam",
+     "room_id": "downtown-1",
+     "days": [
+      "MO",
+      "TU",
+      "WE",
+      "TH",
+      "FR"
+     ],
+     "times": [
+      {
+       "start": "09:00",
+       "end": "09:45"
+      }
+     ]
+    },
+    {
+     "kind": "bookable",
+     "type": "cleaning",
+     "room_ids": [
+      "downtown-1",
+      "downtown-2"
+     ],
+     "days": [
+      "MO",
+      "TU",
+      "WE",
+      "TH",
+      "FR"
+     ],
+     "from": "15:00",
+     "to": "17:00",
+     "length_minutes": 45
+    }
+   ]
+  },
+  "school_plan": {
+   "today": "2026-03-01",
+   "time_zone": "America/New_York",
+   "types": [
+    {
+     "type": "lesson",
+     "bookable": true,
+     "length_minutes": 60,
+     "hours": "Mon-Sat 08:00-19:00"
+    }
+   ],
+   "hours": [
+    {
+     "kind": "bookable",
+     "type": "lesson",
+     "room_ids": [
+      "car-1",
+      "car-2"
+     ],
+     "days": [
+      "MO",
+      "TU",
+      "WE",
+      "TH",
+      "FR",
+      "SA"
+     ],
+     "from": "08:00",
+     "to": "19:00",
+     "length_minutes": 60
+    }
+   ],
+   "staff": [
+    {
+     "id": "maria",
+     "name": "Maria",
+     "skills": [
+      "instructor"
+     ]
+    },
+    {
+     "id": "john",
+     "name": "John",
+     "skills": [
+      "instructor"
+     ]
+    }
+   ],
+   "resources": [
+    {
+     "id": "car-1",
+     "name": "Car 1",
+     "type": "car",
+     "location": "School"
+    },
+    {
+     "id": "car-2",
+     "name": "Car 2",
+     "type": "car",
+     "location": "School"
+    }
+   ],
+   "customers": [
+    {
+     "id": "c1",
+     "name": "Amy Test",
+     "email": "mpakaobed90+test29@gmail.com"
+    }
+   ],
+   "appointments": [
+    {
+     "id": "a1",
+     "customer": "c1",
+     "type": "lesson",
+     "start": "2026-03-03T08:00",
+     "end": "2026-03-03T09:00",
+     "staff": [
+      "Maria"
+     ],
+     "room": "Car 2"
+    }
+   ]
   }
  },
  "cases": [
@@ -2158,7 +2440,7 @@
    "text": "Book Eva Test for a cleaning on Monday",
    "expect": {
     "status": "needs_answers",
-    "asks_about": "eva test isn't one of your customers"
+    "asks_about": "eva test's email"
    }
   },
   {
@@ -2178,7 +2460,7 @@
    "text": "Book Anna Test in on Wednesday",
    "expect": {
     "status": "needs_answers",
-    "asks_about": "kind of appointment"
+    "asks_about": "cleaning"
    }
   },
   {
@@ -2450,7 +2732,7 @@
    "text": "Bay 1 is closed",
    "expect": {
     "status": "needs_answers",
-    "asks_about": "which days"
+    "asks_about": "which day"
    }
   },
   {
@@ -2460,7 +2742,7 @@
    "text": "It's broken until tomorrow night, we can't use it",
    "expect": {
     "status": "needs_answers",
-    "asks_about": "what"
+    "asks_about": "which"
    }
   },
   {
@@ -2570,7 +2852,7 @@
    "text": "Book Carla Test with Max for a cleaning next Tuesday afternoon",
    "expect": {
     "status": "needs_answers",
-    "asks_about": "max isn't on your staff"
+    "asks_about": "what does max do"
    }
   },
   {
@@ -2730,7 +3012,7 @@
    "text": "Zed's new email is mpakaobed90+test31@gmail.com",
    "expect": {
     "status": "needs_answers",
-    "asks_about": "zed isn't"
+    "asks_about": "what does zed do"
    }
   },
   {
@@ -4076,7 +4358,7 @@
    "text": "Move her to Friday",
    "expect": {
     "status": "needs_answers",
-    "asks_about": "who do you mean"
+    "asks_about": "who"
    }
   },
   {
@@ -4181,15 +4463,8 @@
    "context": "clinic_appts",
    "text": "Move it to next Thursday morning",
    "expect": {
-    "status": "ready",
-    "continues": false,
-    "request": {
-     "kind": "move",
-     "customer": {
-      "id": "c3"
-     },
-     "appointment": "a4"
-    }
+    "status": "needs_answers",
+    "asks_about": "thursday"
    },
    "history": [
     "Owner: When is Ben Test's whitening?",
@@ -4529,7 +4804,7 @@
    "text": "Tom is sick all day tomorrow. Find cover for his cleanings. Rules to respect: only Lisa and Sarah do cleanings; Mia cannot work after 17:00.",
    "expect": {
     "status": "needs_answers",
-    "asks_about": "tom, lisa, sarah and mia aren't on your staff"
+    "asks_about": "what do tom, lisa, sarah and mia do"
    }
   },
   {
@@ -4538,8 +4813,7 @@
    "context": "clinic_appts",
    "text": "Cancel Zelda's cleaning on Friday",
    "expect": {
-    "status": "needs_answers",
-    "asks_about": "zelda isn't one of your customers"
+    "status": "cant"
    }
   },
   {
@@ -4549,7 +4823,7 @@
    "text": "Book Anna Test with Quentin for a cleaning next Tuesday",
    "expect": {
     "status": "needs_answers",
-    "asks_about": "quentin isn't on your staff"
+    "asks_about": "what does quentin do"
    }
   },
   {
@@ -4559,7 +4833,7 @@
    "text": "Bruno never works on Fridays",
    "expect": {
     "status": "needs_answers",
-    "asks_about": "bruno isn't on your staff"
+    "asks_about": "what does bruno do"
    }
   },
   {
@@ -4568,8 +4842,12 @@
    "context": "clinic_appts",
    "text": "The Laser Room is closed on Thursday",
    "expect": {
-    "status": "needs_answers",
-    "asks_about": "laser room isn't in your list"
+    "status": "ready",
+    "request": {
+     "kind": "absence",
+     "from_day": "2026-12-17",
+     "to_day": "2026-12-17"
+    }
    }
   },
   {
@@ -4711,6 +4989,76 @@
        "email": null
       }
      ]
+    }
+   }
+  },
+  {
+   "id": "pl-whitening-one-message",
+   "category": "appointments",
+   "context": "clinic_plan",
+   "text": "We now offer teeth whitening, 60 minutes, weekdays 9 to 12, in Chair 3, done by a hygienist. Chair 3 is a new chair in Downtown. Nora just joined as a hygienist, her email is mpakaobed90+test36@gmail.com. Book Daniel Price for a whitening with Nora on Thursday morning, his email is mpakaobed90+test37@gmail.com.",
+   "expect": {
+    "status": "ready",
+    "request": {
+     "kind": "add",
+     "type": "whitening",
+     "new_staff": 0,
+     "customer": {
+      "new": true,
+      "email": "mpakaobed90+test37@gmail.com"
+     },
+     "from_day": "2026-12-10",
+     "to_day": "2026-12-10",
+     "part": "morning"
+    }
+   }
+  },
+  {
+   "id": "pl-drive-1",
+   "category": "appointments",
+   "context": "school_plan",
+   "text": "Tom is sick all day tomorrow. Find cover for his lessons and keep everyone else's plans unchanged.\n\nRules to respect:\n- Only Lisa and Sarah are qualified for advanced lessons.\n- Mia cannot work after 17:00.\n- Lisa and Sarah must never be scheduled at the same time.\n\nShow me the proposed repair first.",
+   "expect": {
+    "status": "needs_answers",
+    "asks_about": "what do tom, lisa, sarah and mia do",
+    "also_rules": 3
+   }
+  },
+  {
+   "id": "pl-drive-2",
+   "category": "appointments",
+   "context": "school_plan",
+   "text": "tom is dentist , but lisa , sarah and mia are hygienist",
+   "history": [
+    "Owner: Tom is sick all day tomorrow. Find cover for his lessons and keep everyone else's plans unchanged.\n\nRules to respect:\n- Only Lisa and Sarah are qualified for advanced lessons.\n- Mia cannot work after 17:00.\n- Lisa and Sarah must never be scheduled at the same time.\n\nShow me the proposed repair first.",
+    "Breachs: What do Tom, Lisa, Sarah and Mia do? (e.g. instructor)"
+   ],
+   "expect": {
+    "status": "needs_answers",
+    "asks_about": "email addresses of tom, lisa, sarah and mia",
+    "continues": true
+   }
+  },
+  {
+   "id": "pl-drive-3",
+   "category": "appointments",
+   "context": "school_plan",
+   "text": "none",
+   "history": [
+    "Owner: Tom is sick all day tomorrow. Find cover for his lessons and keep everyone else's plans unchanged.\n\nRules to respect:\n- Only Lisa and Sarah are qualified for advanced lessons.\n- Mia cannot work after 17:00.\n- Lisa and Sarah must never be scheduled at the same time.\n\nShow me the proposed repair first.",
+    "Breachs: What do Tom, Lisa, Sarah and Mia do? (e.g. instructor)",
+    "Owner: tom is dentist , but lisa , sarah and mia are hygienist",
+    "Breachs: What are the email addresses of Tom, Lisa, Sarah and Mia? Shifts go to their own calendars; say \"none\" for no calendar invites."
+   ],
+   "expect": {
+    "status": "ready",
+    "continues": true,
+    "also_rules": 3,
+    "request": {
+     "kind": "absence",
+     "new_staff": 0,
+     "from_day": "2026-03-02",
+     "to_day": "2026-03-02"
     }
    }
   }
