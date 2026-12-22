@@ -87,7 +87,8 @@ def model_says(monkeypatch, *answers):
     """The model's answers in order: rule blocks (the rules translator) or a request's fields, which become the
     complete plan the chat model returns (tests/plan_fake.py)."""
     from plan_fake import Says
-    queue = [Says(dict(x)) if isinstance(x, dict) and "kind" in x and "add" not in x else x for x in answers]
+    queue = [Says(dict(x)) if isinstance(x, dict) and "kind" in x and "add" not in x and "new_staff" not in x else x
+             for x in answers]                       # a full plan (new_staff ...) is the model's answer as is
     monkeypatch.setattr(T, "ask_claude", lambda *a: (lambda x: x(*a) if callable(x) else x)(queue.pop(0)))
 
 

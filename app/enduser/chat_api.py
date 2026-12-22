@@ -312,16 +312,17 @@ def _options(out: Dict[str, Any], staff, customer_what: List[Tuple[Dict[str, Any
 # -- setup in chat: what a request adds to the business (a new staff member), applied on confirm -----------------
 def _published(bid: uuid.UUID, req: Dict[str, Any]):
     """The published schedule of a day, as it will be once this request's new staff members have joined it."""
-    extra = req.get("_people") or []
+    extra = {"people": req.get("_people") or [], "resources": req.get("_resources") or []}
     cache: Dict[Any, Any] = {}
 
     def published(day):
         if day not in cache:
             s = _db(store.latest_schedule, bid, day, True)
-            if s is not None and extra:
-                have = {p["id"] for p in s["request"].get("people", [])}
-                s = {**s, "request": {**s["request"], "people": list(s["request"].get("people", [])) +
-                                      [p for p in extra if p["id"] not in have]}}
+            for key, more in extra.items():
+                if s is not None and more:
+                    have = {p["id"] for p in s["request"].get(key, [])}
+                    s = {**s, "request": {**s["request"], key: list(s["request"].get(key, [])) +
+                                          [p for p in more if p["id"] not in have]}}
             cache[day] = s
         return cache[day]
     return published
@@ -363,6 +364,9 @@ def _pending(bid: uuid.UUID, setup, req: Dict[str, Any]):
     for o in ops:
         if o["op"] == "hours":
             hours = hours_ids(o["hours"], rooms)
+    if added:                                    # the published weeks as they will be: with the new resources
+        req = {**req, "_resources": S.resources([{**r, "type": r.get("type"), "location": r.get("location")}
+                                                 for r in rooms if str(r["id"]).startswith("new:")])}
     ops = [o for o in ops if o["op"] in MORE] + [o for o in ops if o["op"] == "add_staff"] + list(edits.values()) + \
         [o for o in ops if o["op"] in ("hours", "rules")]
     if not any(o["op"] == "add_staff" for o in ops):
@@ -862,6 +866,8 @@ def _apply_setup(bid: uuid.UUID, ops: List[Dict[str, Any]]) -> List[Dict[str, An
                 if r["ref"] != o["ref"]:
                     raise AppError(409, "changed", "what you have changed since this was proposed; nothing was "
                                                    "done, ask again")
+                today = P.now_local(_db(store.business, bid)["time_zone"]).date()
+                _db(store.join_schedules, bid, S.resources([r])[0], today, "resources")   # usable this week
                 continue
             if o["op"] != "add_staff":
                 continue
@@ -914,7 +920,7 @@ def propose_add(bid, setup, ctx, req) -> Dict[str, Any]:
         else:
             note = f"no earlier appointment for {_cname(cust)}: booked with whoever is free"
     out = A.run_place(bid, kind, w0, w1, [cust], preferred, why, part=part, setup=setup,
-                      schedule_for=_published(bid, req), extra_rules=_service_rules(req.get("setup") or [], []))
+                      schedule_for=_published(bid, req), extra_rules=_service_rules(req.get("setup") or [], _rules_now(bid)))
     if out["status"] != "fits":
         return {"status": "nothing_fits", "kind": "add", "why": out["why"],
                 "words": f"Nothing fits for {_cname(cust)}'s {kind} {_span(req)}."}

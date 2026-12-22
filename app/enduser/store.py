@@ -460,19 +460,20 @@ def next_ref(kind: str, business_id: uuid.UUID, name: str, also_taken=()) -> str
     return ref
 
 
-def join_schedules(business_id: uuid.UUID, person: Dict[str, Any], from_day) -> int:
+def join_schedules(business_id: uuid.UUID, person: Dict[str, Any], from_day, key: str = "people") -> int:
     """A staff member who starts now becomes one of the people of every schedule still running (built or published
-    before they joined): nobody's work changes, but the next booking or change can give them work."""
+    before they joined): nobody's work changes, but the next booking or change can give them work. key "resources":
+    a new room, chair, car... the same way (the next booking can use it)."""
     n = 0
     with db.pool().connection() as conn:
         rows = conn.execute("SELECT id, request FROM app_schedules WHERE business_id = %s AND to_date >= %s FOR UPDATE",
                             (business_id, from_day)).fetchall()
         for sid, req in rows:
-            people = list((req or {}).get("people") or [])
-            if any(p.get("id") == person["id"] for p in people):
+            have = list((req or {}).get(key) or [])
+            if any(p.get("id") == person["id"] for p in have):
                 continue
             conn.execute("UPDATE app_schedules SET request = %s WHERE id = %s",
-                         (json.dumps({**req, "people": people + [person]}), sid))
+                         (json.dumps({**req, key: have + [person]}), sid))
             n += 1
     return n
 
